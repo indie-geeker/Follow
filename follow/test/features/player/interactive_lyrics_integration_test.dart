@@ -42,6 +42,34 @@ const _secondTrack = Track(
   artist: Artist(id: 'artist-1', name: 'Artist'),
 );
 
+const _thirdTrack = Track(
+  id: 'track-3',
+  title: 'Third track',
+  durationSeconds: 180,
+  artist: Artist(id: 'artist-1', name: 'Artist'),
+);
+
+const _fourthTrack = Track(
+  id: 'track-4',
+  title: 'Fourth track',
+  durationSeconds: 180,
+  artist: Artist(id: 'artist-1', name: 'Artist'),
+);
+
+const _duplicateTrackZero = Track(
+  id: 'duplicate-track',
+  title: 'Duplicate zero',
+  durationSeconds: 180,
+  artist: Artist(id: 'artist-1', name: 'Artist'),
+);
+
+const _duplicateTrackOne = Track(
+  id: 'duplicate-track',
+  title: 'Duplicate one',
+  durationSeconds: 180,
+  artist: Artist(id: 'artist-1', name: 'Artist'),
+);
+
 const _playlist = Playlist(
   id: 'playlist-1',
   name: 'Driving Mix',
@@ -66,11 +94,14 @@ final _lyrics = List.generate(
 
 class _FakeAudioPlayerService extends Fake implements AudioPlayerService {
   final seekCalls = <Duration>[];
+  final selectedQueueIndices = <int>[];
   int nextCalls = 0;
   int previousCalls = 0;
   int playCalls = 0;
   int pauseCalls = 0;
   int? selectedQueueIndex;
+  Completer<void>? pendingSelection;
+  ValueChanged<int>? onQueueSelection;
   String? selectedPlaylistId;
   List<Track>? selectedPlaylistTracks;
 
@@ -98,6 +129,9 @@ class _FakeAudioPlayerService extends Fake implements AudioPlayerService {
   @override
   Future<void> playQueueItemAt(int index) async {
     selectedQueueIndex = index;
+    selectedQueueIndices.add(index);
+    onQueueSelection?.call(index);
+    await pendingSelection?.future;
   }
 
   @override
@@ -131,6 +165,12 @@ _pumpPlayerPage(
   EdgeInsets safeAreaInsets = EdgeInsets.zero,
   bool pushAsRoute = false,
   Stream<Duration?>? positionStream,
+  List<Track>? queue,
+  int initialQueueIndex = 0,
+  PlayMode playerMode = PlayMode.sequence,
+  List<int> shuffledIndices = const [],
+  bool publishQueueSelection = false,
+  List<String>? lifecycleEvents,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = viewportSize;
@@ -152,12 +192,20 @@ _pumpPlayerPage(
       ),
       playerVolumeProvider.overrideWithValue(const AsyncData(0.65)),
       isFavoriteProvider.overrideWith(_FakeIsFavorite.new),
-      currentTrackLyricsProvider.overrideWithValue(lyrics),
+      if (lifecycleEvents == null)
+        currentTrackLyricsProvider.overrideWithValue(lyrics)
+      else
+        currentTrackLyricsProvider.overrideWith((ref) {
+          lifecycleEvents.add(
+            'lyrics:${ref.watch(currentTrackProvider)?.id ?? 'none'}',
+          );
+          return lyrics.value ?? const <LyricLine>[];
+        }),
       currentLyricIndexProvider.overrideWithValue(2),
-      playQueueProvider.overrideWithValue([
-        if (track != null) track,
-        _secondTrack,
-      ]),
+      if (playerMode != PlayMode.sequence)
+        playerModeProvider.overrideWithValue(playerMode),
+      if (shuffledIndices.isNotEmpty)
+        shuffledIndicesProvider.overrideWithValue(shuffledIndices),
       playlistsProvider.overrideWith(_FakePlaylists.new),
       playlistDetailProvider(
         'playlist-1',
@@ -165,8 +213,22 @@ _pumpPlayerPage(
     ],
   );
   addTearDown(container.dispose);
+  final initialQueue = queue ?? <Track>[if (track != null) track, _secondTrack];
+  container.read(playQueueProvider.notifier).setQueue(initialQueue);
+  container.read(currentIndexProvider.notifier).setIndex(initialQueueIndex);
   if (track != null) {
     container.read(currentTrackProvider.notifier).setTrack(track);
+  }
+  if (publishQueueSelection) {
+    audioService.onQueueSelection = (index) {
+      lifecycleEvents?.add('select:$index');
+      final latestQueue = container.read(playQueueProvider);
+      if (index < 0 || index >= latestQueue.length) return;
+      container.read(currentIndexProvider.notifier).setIndex(index);
+      container
+          .read(currentTrackProvider.notifier)
+          .setTrack(latestQueue[index]);
+    };
   }
 
   await tester.pumpWidget(
@@ -1106,7 +1168,9 @@ void main() {
 
     await tester.drag(record, const Offset(0, -120));
     await tester.pumpAndSettle();
-    expect(harness.audioService.nextCalls, 1);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, const [1]);
+    expect(harness.audioService.nextCalls, 0);
   });
 
   testWidgets('open queue consumes a downward record swipe', (tester) async {
@@ -1123,7 +1187,9 @@ void main() {
 
     await tester.drag(record, const Offset(0, 120));
     await tester.pumpAndSettle();
-    expect(harness.audioService.previousCalls, 1);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, const [1]);
+    expect(harness.audioService.previousCalls, 0);
   });
 
   testWidgets('open queue consumes a left record swipe', (tester) async {
@@ -1217,7 +1283,9 @@ void main() {
 
     await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(0, -120));
     await tester.pumpAndSettle();
-    expect(harness.audioService.nextCalls, 1);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, const [1]);
+    expect(harness.audioService.nextCalls, 0);
     harness.container
         .read(currentTrackProvider.notifier)
         .setTrack(_secondTrack);
@@ -1226,7 +1294,9 @@ void main() {
 
     await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(0, 120));
     await tester.pumpAndSettle();
-    expect(harness.audioService.previousCalls, 1);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, const [1, 0]);
+    expect(harness.audioService.previousCalls, 0);
     harness.container.read(currentTrackProvider.notifier).setTrack(_firstTrack);
     harness.container.read(currentIndexProvider.notifier).setIndex(0);
     await tester.pump();
@@ -1234,6 +1304,410 @@ void main() {
     await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(120, 0));
     await tester.pumpAndSettle();
     expect(tester.widget<Opacity>(find.byKey(foldedQueueRevealKey)).opacity, 1);
+  });
+
+  testWidgets(
+    'rapid A-B-C-D previews immediately and commits only D after idle',
+    (tester) async {
+      final harness = await _pumpPlayerPage(
+        tester,
+        lyrics: AsyncData(_lyrics),
+        queue: const [_firstTrack, _secondTrack, _thirdTrack, _fourthTrack],
+      );
+      final record = find.byKey(vinylRecordSurfaceKey);
+
+      await tester.drag(record, const Offset(0, -120));
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.drag(record, const Offset(0, -120));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.drag(record, const Offset(0, -120));
+      await tester.pump();
+
+      final cover = tester.widget<PlayerCoverArt>(find.byType(PlayerCoverArt));
+      expect(cover.visualTrack?.id, _fourthTrack.id);
+      expect(
+        tester
+            .widget<PlayerAuroraBackground>(find.byType(PlayerAuroraBackground))
+            .track
+            ?.id,
+        _fourthTrack.id,
+      );
+      expect(find.text('Fourth track'), findsOneWidget);
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+
+      await tester.pumpAndSettle();
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      await tester.pump(const Duration(milliseconds: 119));
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(harness.audioService.selectedQueueIndices, const [3]);
+      expect(harness.audioService.nextCalls, 0);
+      expect(harness.audioService.previousCalls, 0);
+    },
+  );
+
+  testWidgets(
+    'short follow-up interaction restarts the full preview idle window',
+    (tester) async {
+      final harness = await _pumpPlayerPage(
+        tester,
+        lyrics: AsyncData(_lyrics),
+        queue: const [_firstTrack, _secondTrack],
+      );
+      final record = find.byKey(vinylRecordSurfaceKey);
+
+      await tester.drag(record, const Offset(0, -120));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+
+      final gesture = await tester.startGesture(tester.getCenter(record));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      await gesture.moveBy(const Offset(0, -20));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+
+      await tester.pump(const Duration(milliseconds: 119));
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(harness.audioService.selectedQueueIndices, const [1]);
+      expect(harness.audioService.nextCalls, 0);
+      expect(harness.audioService.previousCalls, 0);
+    },
+  );
+
+  testWidgets('pending audio selection does not block another visual intent', (
+    tester,
+  ) async {
+    final harness = await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      queue: const [_firstTrack, _secondTrack, _thirdTrack],
+      publishQueueSelection: true,
+    );
+    final pendingSelection = Completer<void>();
+    harness.audioService.pendingSelection = pendingSelection;
+    addTearDown(() {
+      if (!pendingSelection.isCompleted) pendingSelection.complete();
+    });
+    final record = find.byKey(vinylRecordSurfaceKey);
+
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, const [1]);
+
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pump();
+    expect(
+      tester
+          .widget<PlayerCoverArt>(find.byType(PlayerCoverArt))
+          .visualTrack
+          ?.id,
+      _thirdTrack.id,
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, const [1, 2]);
+
+    pendingSelection.complete();
+    await tester.pump();
+  });
+
+  testWidgets('rapid A-B-A preview makes no audio selection', (tester) async {
+    final harness = await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      queue: const [_firstTrack, _secondTrack, _thirdTrack],
+    );
+    final record = find.byKey(vinylRecordSurfaceKey);
+
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.drag(record, const Offset(0, 120));
+    await tester.pump();
+
+    expect(
+      tester
+          .widget<PlayerCoverArt>(find.byType(PlayerCoverArt))
+          .visualTrack
+          ?.id,
+      _firstTrack.id,
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, isEmpty);
+  });
+
+  testWidgets(
+    'duplicate track occurrence commits by queue index without visual settle',
+    (tester) async {
+      final harness = await _pumpPlayerPage(
+        tester,
+        lyrics: AsyncData(_lyrics),
+        track: _duplicateTrackZero,
+        queue: const [_duplicateTrackZero, _duplicateTrackOne, _secondTrack],
+        publishQueueSelection: true,
+      );
+
+      await tester.drag(
+        find.byKey(vinylRecordSurfaceKey),
+        const Offset(0, -120),
+      );
+      await tester.pump();
+
+      expect(
+        tester.widget<PlayerCoverArt>(find.byType(PlayerCoverArt)).visualTrack,
+        _duplicateTrackOne,
+      );
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      await tester.pump(const Duration(milliseconds: 119));
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(harness.audioService.selectedQueueIndices, const [1]);
+      expect(harness.container.read(currentIndexProvider), 1);
+      expect(harness.audioService.nextCalls, 0);
+      expect(harness.audioService.previousCalls, 0);
+
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(harness.audioService.selectedQueueIndices, const [1]);
+    },
+  );
+
+  testWidgets('shuffle commits the hinted duplicate occurrence', (
+    tester,
+  ) async {
+    final harness = await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      track: _duplicateTrackZero,
+      queue: const [_duplicateTrackZero, _duplicateTrackOne, _secondTrack],
+      playerMode: PlayMode.shuffle,
+      shuffledIndices: const [2, 0, 1],
+      publishQueueSelection: true,
+    );
+
+    await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(0, -120));
+    await tester.pump(const Duration(milliseconds: 120));
+
+    expect(harness.audioService.selectedQueueIndices, const [1]);
+    expect(harness.container.read(currentIndexProvider), 1);
+    expect(harness.audioService.nextCalls, 0);
+    expect(harness.audioService.previousCalls, 0);
+  });
+
+  testWidgets('ambiguous duplicate occurrence resets after queue mutation', (
+    tester,
+  ) async {
+    final harness = await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      track: _duplicateTrackZero,
+      queue: const [_duplicateTrackZero, _duplicateTrackOne, _secondTrack],
+    );
+
+    await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(0, -120));
+    harness.container.read(playQueueProvider.notifier).setQueue(const [
+      _duplicateTrackZero,
+      _secondTrack,
+      _duplicateTrackOne,
+    ]);
+    await tester.pump();
+
+    expect(
+      tester.widget<PlayerCoverArt>(find.byType(PlayerCoverArt)).visualTrack,
+      _duplicateTrackZero,
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, isEmpty);
+    expect(harness.audioService.nextCalls, 0);
+    expect(harness.audioService.previousCalls, 0);
+  });
+
+  testWidgets(
+    'removing a duplicate desired occurrence resets before the next swipe',
+    (tester) async {
+      final harness = await _pumpPlayerPage(
+        tester,
+        lyrics: AsyncData(_lyrics),
+        track: _duplicateTrackZero,
+        queue: const [_duplicateTrackZero, _duplicateTrackOne, _secondTrack],
+      );
+      final record = find.byKey(vinylRecordSurfaceKey);
+
+      await tester.drag(record, const Offset(0, -120));
+      harness.container.read(playQueueProvider.notifier).setQueue(const [
+        _duplicateTrackZero,
+        _secondTrack,
+      ]);
+      await tester.pump();
+
+      expect(
+        tester.widget<PlayerCoverArt>(find.byType(PlayerCoverArt)).visualTrack,
+        _duplicateTrackZero,
+      );
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      expect(harness.audioService.nextCalls, 0);
+      expect(harness.audioService.previousCalls, 0);
+
+      await tester.drag(record, const Offset(0, -120));
+      await tester.pumpAndSettle();
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(harness.audioService.selectedQueueIndices, const [1]);
+      expect(harness.audioService.nextCalls, 0);
+      expect(harness.audioService.previousCalls, 0);
+    },
+  );
+
+  testWidgets(
+    'inserting before duplicate occurrences resets stale index aliases',
+    (tester) async {
+      final harness = await _pumpPlayerPage(
+        tester,
+        lyrics: AsyncData(_lyrics),
+        track: _duplicateTrackZero,
+        queue: const [_duplicateTrackZero, _duplicateTrackOne, _secondTrack],
+      );
+      final record = find.byKey(vinylRecordSurfaceKey);
+
+      await tester.drag(record, const Offset(0, -120));
+      harness.container.read(playQueueProvider.notifier).setQueue(const [
+        _firstTrack,
+        _duplicateTrackZero,
+        _duplicateTrackOne,
+        _secondTrack,
+      ]);
+      harness.container.read(currentIndexProvider.notifier).setIndex(1);
+      await tester.pump();
+
+      expect(
+        tester.widget<PlayerCoverArt>(find.byType(PlayerCoverArt)).visualTrack,
+        _duplicateTrackZero,
+      );
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      expect(harness.audioService.nextCalls, 0);
+      expect(harness.audioService.previousCalls, 0);
+
+      await tester.drag(record, const Offset(0, -120));
+      await tester.pump(const Duration(milliseconds: 119));
+      expect(harness.audioService.selectedQueueIndices, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(harness.audioService.selectedQueueIndices, const [2]);
+      expect(harness.audioService.nextCalls, 0);
+      expect(harness.audioService.previousCalls, 0);
+    },
+  );
+
+  testWidgets('external track change cancels a stale visual preview', (
+    tester,
+  ) async {
+    final harness = await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      queue: const [_firstTrack, _secondTrack, _thirdTrack],
+    );
+
+    await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(0, -120));
+    harness.container.read(currentIndexProvider.notifier).setIndex(2);
+    harness.container.read(currentTrackProvider.notifier).setTrack(_thirdTrack);
+    await tester.pump();
+
+    final cover = tester.widget<PlayerCoverArt>(find.byType(PlayerCoverArt));
+    expect(cover.track.id, _thirdTrack.id);
+    expect(cover.visualTrack?.id, _thirdTrack.id);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, isEmpty);
+  });
+
+  testWidgets('removing the desired track restores the committed visual', (
+    tester,
+  ) async {
+    final harness = await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      queue: const [_firstTrack, _secondTrack, _thirdTrack],
+    );
+
+    await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(0, -120));
+    harness.container.read(playQueueProvider.notifier).setQueue(const [
+      _firstTrack,
+      _thirdTrack,
+    ]);
+    await tester.pump();
+
+    expect(
+      tester
+          .widget<PlayerCoverArt>(find.byType(PlayerCoverArt))
+          .visualTrack
+          ?.id,
+      _firstTrack.id,
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, isEmpty);
+  });
+
+  testWidgets('rapid shuffle preview advances from the desired track', (
+    tester,
+  ) async {
+    final harness = await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      queue: const [_firstTrack, _secondTrack, _thirdTrack, _fourthTrack],
+      playerMode: PlayMode.shuffle,
+      shuffledIndices: const [2, 0, 3, 1],
+    );
+    final record = find.byKey(vinylRecordSurfaceKey);
+
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pump();
+
+    expect(
+      tester
+          .widget<PlayerCoverArt>(find.byType(PlayerCoverArt))
+          .visualTrack
+          ?.id,
+      _secondTrack.id,
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, const [1]);
+  });
+
+  testWidgets('opening lyrics flushes the final preview before lyrics reload', (
+    tester,
+  ) async {
+    final lifecycleEvents = <String>[];
+    final harness = await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      queue: const [_firstTrack, _secondTrack, _thirdTrack],
+      publishQueueSelection: true,
+      lifecycleEvents: lifecycleEvents,
+    );
+    final record = find.byKey(vinylRecordSurfaceKey);
+    lifecycleEvents.clear();
+
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pumpAndSettle();
+    expect(harness.audioService.selectedQueueIndices, isEmpty);
+    expect(lifecycleEvents, isEmpty);
+
+    await tester.drag(record, const Offset(-120, 0));
+    expect(harness.audioService.selectedQueueIndices, const [1]);
+    expect(lifecycleEvents, const ['select:1']);
+    await tester.pump();
+
+    expect(lifecycleEvents, const ['select:1', 'lyrics:track-2']);
+    expect(find.byKey(const ValueKey('mobile-lyrics-track-2')), findsOneWidget);
   });
 
   testWidgets('record pointer-down starts closing an open queue', (
@@ -1312,7 +1786,9 @@ void main() {
 
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(harness.audioService.nextCalls, 1);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(harness.audioService.selectedQueueIndices, const [1]);
+    expect(harness.audioService.nextCalls, 0);
   });
 
   testWidgets('player derives a safe vertical record movement boundary', (

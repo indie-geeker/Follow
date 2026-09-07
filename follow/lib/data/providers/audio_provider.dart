@@ -9,6 +9,7 @@ import 'package:follow/core/platform/platform_capabilities.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/services/api/api_client.dart';
 import 'package:follow/data/services/api/api_service.dart';
+import 'package:follow/data/services/auth/secure_token_store.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/data/providers/history_provider.dart';
 
@@ -175,6 +176,17 @@ class PlaybackFailure extends _$PlaybackFailure {
 }
 
 /// Audio Player Service
+typedef PlaybackTokenReader = Future<AuthTokenPair?> Function();
+typedef PlaybackSourceLoader =
+    Future<void> Function(Track track, AuthTokenPair? tokens);
+typedef PlaybackStarter = Future<void> Function();
+typedef PlaybackSeeker = Future<void> Function(Duration position);
+typedef PlaybackStopper = Future<void> Function();
+typedef PlaybackPlayerDisposer = Future<void> Function();
+typedef PlaybackHistoryWriter = Future<void> Function(String trackId);
+typedef PlaybackErrorObserver =
+    void Function(Object error, StackTrace stackTrace);
+
 class AudioPlayerService {
   final AudioPlayer _player = AudioPlayer(
     useProxyForRequestHeaders: shouldUseAudioProxyForRequestHeaders(
@@ -183,13 +195,45 @@ class AudioPlayerService {
   );
   final ApiService _apiService = ApiService();
   final Ref _ref;
+  late final PlaybackTokenReader _tokenReader;
+  late final PlaybackSourceLoader _sourceLoader;
+  late final PlaybackStarter _playbackStarter;
+  late final PlaybackSeeker _seeker;
+  late final PlaybackStopper _stopper;
+  late final PlaybackPlayerDisposer _playerDisposer;
+  late final PlaybackHistoryWriter _historyWriter;
+  final PlaybackErrorObserver? _errorObserver;
+  late final StreamSubscription<PlayerState> _playerStateSubscription;
+  int _playbackGeneration = 0;
+  int? _activePlaybackGeneration;
+  Future<void> _commitTail = Future<void>.value();
+  bool _disposed = false;
 
-  AudioPlayerService(this._ref) {
-    _player.playerStateStream.listen((state) {
-      if (state.processingState == ProcessingState.completed) {
-        _handlePlaybackCompletion();
-      }
-    });
+  AudioPlayerService(
+    this._ref, {
+    PlaybackTokenReader? tokenReader,
+    PlaybackSourceLoader? sourceLoader,
+    PlaybackStarter? playbackStarter,
+    PlaybackSeeker? seeker,
+    PlaybackStopper? stopper,
+    PlaybackPlayerDisposer? playerDisposer,
+    PlaybackHistoryWriter? historyWriter,
+    PlaybackErrorObserver? errorObserver,
+    Stream<PlayerState>? playerStateStream,
+  }) : _errorObserver = errorObserver {
+    _tokenReader = tokenReader ?? ApiClient.tokenStore.readTokens;
+    _sourceLoader = sourceLoader ?? _loadTrackSource;
+    _playbackStarter = playbackStarter ?? _player.play;
+    _seeker = seeker ?? ((position) => _player.seek(position));
+    _stopper = stopper ?? _player.stop;
+    _playerDisposer = playerDisposer ?? _player.dispose;
+    _historyWriter = historyWriter ?? _apiService.addToHistory;
+    _playerStateSubscription = (playerStateStream ?? _player.playerStateStream)
+        .listen((state) {
+          if (state.processingState == ProcessingState.completed) {
+            _handlePlaybackCompletion();
+          }
+        });
   }
 
   AudioPlayer get player => _player;
@@ -204,65 +248,152 @@ class AudioPlayerService {
   Duration get position => _player.position;
   Duration? get duration => _player.duration;
 
+  int _beginPlayback(Track track) {
+    final generation = ++_playbackGeneration;
+    _activePlaybackGeneration = null;
+    _ref.read(playbackFailureProvider.notifier).clear();
+    _ref.read(currentTrackProvider.notifier).setTrack(track);
+    return generation;
+  }
+
+  int _beginPlaybackRestart() {
+    final generation = ++_playbackGeneration;
+    _activePlaybackGeneration = null;
+    _ref.read(playbackFailureProvider.notifier).clear();
+    return generation;
+  }
+
+  int _invalidatePlayback() {
+    _activePlaybackGeneration = null;
+    return ++_playbackGeneration;
+  }
+
+  bool _isCurrentPlayback(int generation) {
+    return generation == _playbackGeneration;
+  }
+
+  Future<void> _enqueuePlayerMutation(
+    int generation,
+    Future<void> Function() mutation, {
+    bool requireCurrentGeneration = true,
+  }) {
+    final queued = _commitTail.then((_) async {
+      if (requireCurrentGeneration && !_isCurrentPlayback(generation)) return;
+      await mutation();
+    });
+
+    // A failed source/seek/stop operation must not poison later mutations.
+    _commitTail = queued.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return queued;
+  }
+
   void _reportPlaybackFailure(Object error, StackTrace stackTrace) {
     _ref.read(currentTrackProvider.notifier).setTrack(null);
     _ref.read(playbackFailureProvider.notifier).report(error);
+    _errorObserver?.call(error, stackTrace);
     debugPrint('Playback failed: $error\n$stackTrace');
   }
 
+  void _reportPlaybackFailureForGeneration(
+    int generation,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    if (!_isCurrentPlayback(generation)) {
+      debugPrint('Ignored stale playback failure: $error');
+      return;
+    }
+
+    _activePlaybackGeneration = null;
+    _reportPlaybackFailure(error, stackTrace);
+  }
+
+  void _handleDeferredPlaybackFailure(
+    int generation,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    if (!_isCurrentPlayback(generation) ||
+        _activePlaybackGeneration != generation) {
+      debugPrint('Ignored stale deferred playback failure: $error');
+      return;
+    }
+
+    _reportPlaybackFailureForGeneration(generation, error, stackTrace);
+  }
+
+  Future<void> _recordHistory(int generation, String trackId) async {
+    try {
+      await _historyWriter(trackId);
+      if (!_isCurrentPlayback(generation)) return;
+      _ref.invalidate(historyProvider);
+    } catch (error) {
+      debugPrint('Failed to record history: $error');
+    }
+  }
+
+  Future<void> _loadTrackSource(Track track, AuthTokenPair? tokens) async {
+    final mediaItem = MediaItem(
+      id: track.id,
+      title: track.title,
+      artist: track.artist?.name,
+      album: track.album?.title,
+      artUri: resolveCoverUri(track.coverUrl),
+      duration: track.durationSeconds > 0
+          ? Duration(seconds: track.durationSeconds)
+          : null,
+    );
+
+    if (track.isDownloaded && track.localPath != null) {
+      await _player.setAudioSource(
+        AudioSource.file(track.localPath!, tag: mediaItem),
+      );
+      return;
+    }
+
+    final url = _apiService.getStreamUrl(track.id);
+    await _player.setAudioSource(
+      AudioSource.uri(
+        Uri.parse(url),
+        headers: tokens != null
+            ? {'Authorization': 'Bearer ${tokens.accessToken}'}
+            : null,
+        tag: mediaItem,
+      ),
+    );
+  }
+
   Future<void> playTrack(Track track) async {
-    _ref.read(playbackFailureProvider.notifier).clear();
+    final generation = _beginPlayback(track);
 
     try {
-      final tokens = await publishTrackBeforePreparation(
-        track: track,
-        publish: (selectedTrack) =>
-            _ref.read(currentTrackProvider.notifier).setTrack(selectedTrack),
-        prepare: ApiClient.tokenStore.readTokens,
-      );
+      final tokens = await _tokenReader();
+      if (!_isCurrentPlayback(generation)) return;
 
-      final mediaItem = MediaItem(
-        id: track.id,
-        title: track.title,
-        artist: track.artist?.name,
-        album: track.album?.title,
-        artUri: resolveCoverUri(track.coverUrl),
-        duration: track.durationSeconds > 0
-            ? Duration(seconds: track.durationSeconds)
-            : null,
+      await _enqueuePlayerMutation(
+        generation,
+        () => _sourceLoader(track, tokens),
       );
+      if (!_isCurrentPlayback(generation)) return;
 
-      if (track.isDownloaded && track.localPath != null) {
-        await _player.setAudioSource(
-          AudioSource.file(track.localPath!, tag: mediaItem),
-        );
-      } else {
-        final url = _apiService.getStreamUrl(track.id);
-        await _player.setAudioSource(
-          AudioSource.uri(
-            Uri.parse(url),
-            headers: tokens != null
-                ? {'Authorization': 'Bearer ${tokens.accessToken}'}
-                : null,
-            tag: mediaItem,
-          ),
-        );
+      _activePlaybackGeneration = generation;
+      await startPlaybackWithoutWaitingForCompletion(
+        play: _playbackStarter,
+        onError: (error, stackTrace) =>
+            _handleDeferredPlaybackFailure(generation, error, stackTrace),
+      );
+      if (!_isCurrentPlayback(generation) ||
+          _activePlaybackGeneration != generation) {
+        return;
       }
 
-      await startPlaybackWithoutWaitingForCompletion(
-        play: _player.play,
-        onError: _reportPlaybackFailure,
-      );
-
       // Recording history must never block or fail playback.
-      _apiService
-          .addToHistory(track.id)
-          .then((_) => _ref.invalidate(historyProvider))
-          .catchError((Object error) {
-            debugPrint('Failed to record history: $error');
-          });
+      unawaited(_recordHistory(generation, track.id));
     } catch (error, stackTrace) {
-      _reportPlaybackFailure(error, stackTrace);
+      _reportPlaybackFailureForGeneration(generation, error, stackTrace);
     }
   }
 
@@ -312,7 +443,7 @@ class AudioPlayerService {
   }
 
   Future<void> play() async {
-    await _player.play();
+    await _playbackStarter();
   }
 
   Future<void> pause() async {
@@ -320,11 +451,12 @@ class AudioPlayerService {
   }
 
   Future<void> stop() async {
-    await _player.stop();
+    final generation = _invalidatePlayback();
+    await _enqueuePlayerMutation(generation, _stopper);
   }
 
   Future<void> seek(Duration position) async {
-    await _player.seek(position);
+    await _seeker(position);
   }
 
   Future<void> setVolume(double volume) async {
@@ -347,8 +479,7 @@ class AudioPlayerService {
 
     if (mode == PlayMode.single) {
       // Single loop mode, just replay current
-      await seek(Duration.zero);
-      await play();
+      await _restartCurrentTrack();
       return;
     }
 
@@ -373,8 +504,7 @@ class AudioPlayerService {
     if (queue.isEmpty) return;
 
     if (mode == PlayMode.single) {
-      await seek(Duration.zero);
-      await play();
+      await _restartCurrentTrack();
       return;
     }
 
@@ -421,7 +551,9 @@ class AudioPlayerService {
 
       if (newQueueLength == 0) {
         // Queue empty
-        await stop();
+        final generation = _invalidatePlayback();
+        await _enqueuePlayerMutation(generation, _stopper);
+        if (!_isCurrentPlayback(generation)) return;
         _ref.read(currentTrackProvider.notifier).setTrack(null);
         _ref.read(currentIndexProvider.notifier).setIndex(0);
       } else {
@@ -446,7 +578,9 @@ class AudioPlayerService {
   }
 
   Future<void> clearQueue() async {
-    await stop();
+    final generation = _invalidatePlayback();
+    await _enqueuePlayerMutation(generation, _stopper);
+    if (!_isCurrentPlayback(generation)) return;
     _ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(null);
     _ref.read(playQueueProvider.notifier).clearQueue();
     _ref.read(currentTrackProvider.notifier).setTrack(null);
@@ -454,11 +588,60 @@ class AudioPlayerService {
   }
 
   void _handlePlaybackCompletion() {
-    playNext();
+    final generation = _activePlaybackGeneration;
+    if (generation == null || !_isCurrentPlayback(generation)) return;
+
+    _activePlaybackGeneration = null;
+    unawaited(playNext());
+  }
+
+  Future<void> _restartCurrentTrack() async {
+    final generation = _beginPlaybackRestart();
+
+    try {
+      await _enqueuePlayerMutation(generation, () => _seeker(Duration.zero));
+      if (!_isCurrentPlayback(generation)) return;
+
+      _activePlaybackGeneration = generation;
+      await startPlaybackWithoutWaitingForCompletion(
+        play: _playbackStarter,
+        onError: (error, stackTrace) =>
+            _handleDeferredPlaybackFailure(generation, error, stackTrace),
+      );
+    } catch (error, stackTrace) {
+      _reportPlaybackFailureForGeneration(generation, error, stackTrace);
+    }
+  }
+
+  Future<void> _disposePlayerWhenReady(int generation) async {
+    try {
+      await _enqueuePlayerMutation(
+        generation,
+        _playerDisposer,
+        requireCurrentGeneration: false,
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Failed to dispose audio player: $error\n$stackTrace');
+    }
+  }
+
+  Future<void> _cancelPlayerStateSubscription() async {
+    try {
+      await _playerStateSubscription.cancel();
+    } catch (error, stackTrace) {
+      debugPrint(
+        'Failed to cancel player state subscription: $error\n$stackTrace',
+      );
+      _errorObserver?.call(error, stackTrace);
+    }
   }
 
   void dispose() {
-    _player.dispose();
+    if (_disposed) return;
+    _disposed = true;
+    final generation = _invalidatePlayback();
+    unawaited(_cancelPlayerStateSubscription());
+    unawaited(_disposePlayerWhenReady(generation));
   }
 }
 

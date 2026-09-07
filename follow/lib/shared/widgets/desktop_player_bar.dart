@@ -24,8 +24,9 @@ class DesktopPlayerBar extends ConsumerWidget {
       currentTrack,
       theme.brightness,
     );
+    final paletteAsync = ref.watch(playerPaletteProvider(paletteRequest));
     final palette =
-        ref.watch(playerPaletteProvider(paletteRequest)).value ??
+        paletteAsync.value ??
         PlayerPalette.fallback(brightness: theme.brightness, tokens: tokens);
     final isPlayingAsync = ref.watch(isPlayingProvider);
     final audioService = ref.watch(audioPlayerServiceProvider);
@@ -37,6 +38,7 @@ class DesktopPlayerBar extends ConsumerWidget {
       child: PlayerAuroraBackground(
         track: currentTrack,
         palette: palette,
+        paletteReady: paletteAsync.hasValue,
         child: BackdropGroup(
           child: GlassPanel(
             key: const ValueKey('desktop-player-bar-glass'),

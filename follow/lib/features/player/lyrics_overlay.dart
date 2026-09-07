@@ -79,8 +79,9 @@ class _LyricsOverlayState extends ConsumerState<LyricsOverlay>
       currentTrack,
       theme.brightness,
     );
+    final paletteAsync = ref.watch(playerPaletteProvider(paletteRequest));
     final palette =
-        ref.watch(playerPaletteProvider(paletteRequest)).value ??
+        paletteAsync.value ??
         PlayerPalette.fallback(brightness: theme.brightness, tokens: tokens);
 
     return SlideTransition(
@@ -88,6 +89,7 @@ class _LyricsOverlayState extends ConsumerState<LyricsOverlay>
       child: PlayerAuroraBackground(
         track: currentTrack,
         palette: palette,
+        paletteReady: paletteAsync.hasValue,
         child: BackdropGroup(
           child: SafeArea(
             child: Padding(

@@ -3,10 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/shared/widgets/player/player_cover_art.dart';
+import 'package:follow/shared/widgets/track_cover_image.dart';
 
 const _track = Track(id: 'track-1', title: 'Gesture Song');
 const _previousTrack = Track(id: 'track-0', title: 'Previous Song');
 const _nextTrack = Track(id: 'track-2', title: 'Next Song');
+const _thirdTrack = Track(id: 'track-3', title: 'Third Song');
+const _fourthTrack = Track(id: 'track-4', title: 'Fourth Song');
 const _trackPageSpanForTest = 292.0;
 const _palette = PlayerPalette(
   primaryControl: Color(0xFF173E89),
@@ -27,14 +30,20 @@ void main() {
     VoidCallback? onSwipeRight,
     bool Function()? onInteractionAttempt,
     VoidCallback? onInteractionStart,
+    VoidCallback? onInteractionEnd,
     VoidCallback? onTap,
     Offset restingOffset = Offset.zero,
     ValueChanged<Offset>? onVisualOffsetChanged,
+    ValueChanged<bool>? onDragStateChanged,
     double maxVerticalVisualOffset = double.infinity,
     bool isPlaying = false,
     bool isBusy = false,
+    Track track = _track,
+    Track? visualTrack,
     Track? previousTrack,
     Track? nextTrack,
+    ValueChanged<int>? onVerticalSwipeIntent,
+    ValueChanged<bool>? onVerticalSettleChanged,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -42,18 +51,23 @@ void main() {
           body: Center(
             child: PlayerCoverArt(
               palette: _palette,
-              track: _track,
+              track: track,
+              visualTrack: visualTrack,
               previousTrack: previousTrack,
               nextTrack: nextTrack,
+              onVerticalSwipeIntent: onVerticalSwipeIntent,
+              onVerticalSettleChanged: onVerticalSettleChanged,
               onSwipeUp: onSwipeUp,
               onSwipeDown: onSwipeDown,
               onSwipeLeft: onSwipeLeft,
               onSwipeRight: onSwipeRight,
               onInteractionAttempt: onInteractionAttempt,
               onInteractionStart: onInteractionStart,
+              onInteractionEnd: onInteractionEnd,
               onTap: onTap,
               restingOffset: restingOffset,
               onVisualOffsetChanged: onVisualOffsetChanged,
+              onDragStateChanged: onDragStateChanged,
               maxVerticalVisualOffset: maxVerticalVisualOffset,
               isPlaying: isPlaying,
               isBusy: isBusy,
@@ -121,6 +135,69 @@ void main() {
     await gesture.up();
     await tester.pump();
     expect(taps, 1);
+  });
+
+  testWidgets('reports one interaction end for each unconsumed pointer', (
+    tester,
+  ) async {
+    var starts = 0;
+    var ends = 0;
+    await pumpCover(
+      tester,
+      onInteractionStart: () => starts++,
+      onInteractionEnd: () => ends++,
+    );
+
+    final record = find.byKey(vinylRecordSurfaceKey);
+    final gesture = await tester.startGesture(tester.getCenter(record));
+    await gesture.moveBy(const Offset(18, -20));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    expect(starts, 1);
+    expect(ends, 1);
+  });
+
+  testWidgets(
+    'reports one interaction end when an unconsumed pointer cancels',
+    (tester) async {
+      var ends = 0;
+      await pumpCover(tester, onInteractionEnd: () => ends++);
+
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(vinylRecordSurfaceKey)),
+      );
+      await gesture.moveBy(const Offset(0, -20));
+      await tester.pump();
+      await gesture.cancel();
+      await tester.pump();
+
+      expect(ends, 1);
+    },
+  );
+
+  testWidgets('consumed pointer sequence reports neither start nor end', (
+    tester,
+  ) async {
+    var starts = 0;
+    var ends = 0;
+    await pumpCover(
+      tester,
+      onInteractionAttempt: () => true,
+      onInteractionStart: () => starts++,
+      onInteractionEnd: () => ends++,
+    );
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(vinylRecordSurfaceKey)),
+    );
+    await gesture.moveBy(const Offset(0, -80));
+    await gesture.cancel();
+    await tester.pump();
+
+    expect(starts, 0);
+    expect(ends, 0);
   });
 
   testWidgets('a record drag never also invokes tap', (tester) async {
@@ -339,7 +416,7 @@ void main() {
     const currentPageKey = ValueKey('vinyl-record-page-current');
     const nextPageKey = ValueKey('vinyl-record-page-next');
     expect(find.byKey(currentPageKey), findsOneWidget);
-    expect(find.byKey(nextPageKey), findsOneWidget);
+    expect(find.byKey(nextPageKey), findsNothing);
 
     final gesture = await tester.startGesture(
       tester.getCenter(find.byKey(vinylRecordSurfaceKey)),
@@ -349,6 +426,7 @@ void main() {
     await gesture.moveBy(const Offset(0, -70));
     await tester.pump();
 
+    expect(find.byKey(nextPageKey), findsOneWidget);
     final currentPage = tester.widget<AnimatedContainer>(
       find.byKey(currentPageKey),
     );
@@ -396,6 +474,7 @@ void main() {
       await gesture.moveBy(const Offset(0, -100));
       await tester.pump();
       await gesture.up();
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 240));
 
       expect(nextCalls, 1);
@@ -418,15 +497,470 @@ void main() {
     },
   );
 
-  testWidgets('busy vinyl ignores completed gestures', (tester) async {
+  testWidgets('second vertical intent during the 240ms settle is retained', (
+    tester,
+  ) async {
+    var visualTrack = _track;
+    Track? previousTrack = _previousTrack;
+    Track? nextTrack = _nextTrack;
+    final deltas = <int>[];
+    late StateSetter updateHarness;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              updateHarness = setState;
+              return Center(
+                child: PlayerCoverArt(
+                  track: _track,
+                  visualTrack: visualTrack,
+                  previousTrack: previousTrack,
+                  nextTrack: nextTrack,
+                  onVerticalSwipeIntent: (delta) {
+                    deltas.add(delta);
+                    updateHarness(() {
+                      if (visualTrack.id == _track.id) {
+                        visualTrack = _nextTrack;
+                        previousTrack = _track;
+                        nextTrack = _thirdTrack;
+                      } else {
+                        visualTrack = _thirdTrack;
+                        previousTrack = _nextTrack;
+                        nextTrack = _fourthTrack;
+                      }
+                    });
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    final record = find.byKey(vinylRecordSurfaceKey);
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.drag(record, const Offset(0, -120));
+    expect(deltas, const [-1, -1]);
+    await tester.pumpAndSettle();
+
+    final pages = tester.widgetList<TrackCoverImage>(
+      find.byType(TrackCoverImage),
+    );
+    expect(pages.single.track?.id, _thirdTrack.id);
+  });
+
+  testWidgets('legacy vertical swipe remains gated during settle', (
+    tester,
+  ) async {
     var calls = 0;
-    await pumpCover(tester, onSwipeUp: () => calls++, isBusy: true);
+    await pumpCover(tester, nextTrack: _nextTrack, onSwipeUp: () => calls++);
+
+    final record = find.byKey(vinylRecordSurfaceKey);
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.drag(record, const Offset(0, -120));
+    await tester.pumpAndSettle();
+
+    expect(calls, 1);
+  });
+
+  testWidgets('audio busy does not block a vertical swipe intent', (
+    tester,
+  ) async {
+    final deltas = <int>[];
+    final offsets = <Offset>[];
+    final dragStates = <bool>[];
+    await pumpCover(
+      tester,
+      isBusy: true,
+      nextTrack: _nextTrack,
+      onVerticalSwipeIntent: deltas.add,
+      onVisualOffsetChanged: offsets.add,
+      onDragStateChanged: dragStates.add,
+    );
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(vinylRecordSurfaceKey)),
+    );
+    await gesture.moveBy(const Offset(0, -120));
+    await tester.pump();
+
+    expect(offsets.last.dy, lessThan(0));
+    expect(dragStates, const [true]);
+    await gesture.up();
+
+    expect(deltas, const [-1]);
+  });
+
+  testWidgets('busy horizontal probing has no transient visual output', (
+    tester,
+  ) async {
+    final offsets = <Offset>[];
+    final dragStates = <bool>[];
+    var left = 0;
+    await pumpCover(
+      tester,
+      isBusy: true,
+      onVerticalSwipeIntent: (_) {},
+      onSwipeLeft: () => left++,
+      onVisualOffsetChanged: offsets.add,
+      onDragStateChanged: dragStates.add,
+    );
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(vinylRecordSurfaceKey)),
+    );
+    await gesture.moveBy(const Offset(-80, 0));
+    await tester.pump();
+
+    final visual = tester.widget<AnimatedContainer>(
+      find.byKey(vinylRecordVisualKey),
+    );
+    expect(visual.transform!.storage[12], 0);
+    expect(offsets, isEmpty);
+    expect(dragStates, isEmpty);
+    await gesture.up();
+    expect(left, 0);
+  });
+
+  testWidgets('busy legacy vertical probing has no transient visual output', (
+    tester,
+  ) async {
+    final offsets = <Offset>[];
+    final dragStates = <bool>[];
+    await pumpCover(
+      tester,
+      isBusy: true,
+      nextTrack: _nextTrack,
+      onSwipeUp: () {},
+      onVisualOffsetChanged: offsets.add,
+      onDragStateChanged: dragStates.add,
+    );
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(vinylRecordSurfaceKey)),
+    );
+    await gesture.moveBy(const Offset(0, -80));
+    await tester.pump();
+
+    final currentPage = tester.widget<AnimatedContainer>(
+      find.byKey(vinylCurrentRecordPageKey),
+    );
+    expect(currentPage.transform!.storage[13], 0);
+    expect(offsets, isEmpty);
+    expect(dragStates, isEmpty);
+    await gesture.up();
+  });
+
+  testWidgets('audio busy still blocks the legacy vertical callback', (
+    tester,
+  ) async {
+    var calls = 0;
+    await pumpCover(tester, isBusy: true, onSwipeUp: () => calls++);
 
     await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(0, -120));
     await tester.pumpAndSettle();
 
     expect(calls, 0);
   });
+
+  testWidgets('audio busy still suppresses a stationary tap', (tester) async {
+    var taps = 0;
+    await pumpCover(tester, isBusy: true, onTap: () => taps++);
+
+    await tester.tap(find.byKey(vinylRecordSurfaceKey));
+    await tester.pump();
+
+    expect(taps, 0);
+  });
+
+  testWidgets('audio busy still blocks horizontal callbacks', (tester) async {
+    var left = 0;
+    var right = 0;
+    await pumpCover(
+      tester,
+      isBusy: true,
+      onSwipeLeft: () => left++,
+      onSwipeRight: () => right++,
+    );
+
+    final record = find.byKey(vinylRecordSurfaceKey);
+    await tester.drag(record, const Offset(-100, 0));
+    await tester.drag(record, const Offset(100, 0));
+    await tester.pumpAndSettle();
+
+    expect((left, right), (0, 0));
+  });
+
+  testWidgets('audio busy still pauses playing record rotation', (
+    tester,
+  ) async {
+    await pumpCover(tester, isBusy: true, isPlaying: true);
+    final rotation = find.byKey(vinylRotationKey);
+    final initial = tester.widget<RotationTransition>(rotation).turns.value;
+
+    await tester.pump(const Duration(seconds: 3));
+
+    expect(
+      tester.widget<RotationTransition>(rotation).turns.value,
+      closeTo(initial, 0.001),
+    );
+  });
+
+  testWidgets(
+    'rapid A-B-C-D targets settle on D without more than two record pages',
+    (tester) async {
+      var visualTrack = _track;
+      late StateSetter updateHarness;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                updateHarness = setState;
+                return Center(
+                  child: PlayerCoverArt(
+                    track: _track,
+                    visualTrack: visualTrack,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      void expectAtMostTwoPages() {
+        expect(
+          find.byType(TrackCoverImage).evaluate().length,
+          lessThanOrEqualTo(2),
+        );
+      }
+
+      updateHarness(() => visualTrack = _nextTrack);
+      await tester.pump();
+      expectAtMostTwoPages();
+      await tester.pump(const Duration(milliseconds: 40));
+      updateHarness(() => visualTrack = _thirdTrack);
+      await tester.pump();
+      expectAtMostTwoPages();
+      await tester.pump(const Duration(milliseconds: 100));
+      updateHarness(() => visualTrack = _fourthTrack);
+      await tester.pump();
+      expectAtMostTwoPages();
+      await tester.pumpAndSettle();
+
+      final pages = tester.widgetList<TrackCoverImage>(
+        find.byType(TrackCoverImage),
+      );
+      expect(pages, hasLength(1));
+      expect(pages.single.track?.id, _fourthTrack.id);
+    },
+  );
+
+  testWidgets('rapid A-B-A reverses to the base record', (tester) async {
+    var visualTrack = _track;
+    final settling = <bool>[];
+    late StateSetter updateHarness;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              updateHarness = setState;
+              return Center(
+                child: PlayerCoverArt(
+                  track: _track,
+                  visualTrack: visualTrack,
+                  onVerticalSettleChanged: settling.add,
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    updateHarness(() => visualTrack = _nextTrack);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    updateHarness(() => visualTrack = _track);
+    await tester.pump();
+    expect(
+      find.byType(TrackCoverImage).evaluate().length,
+      lessThanOrEqualTo(2),
+    );
+    await tester.pumpAndSettle();
+
+    final pages = tester.widgetList<TrackCoverImage>(
+      find.byType(TrackCoverImage),
+    );
+    expect(pages.single.track?.id, _track.id);
+    expect(settling, const [true, false]);
+  });
+
+  testWidgets(
+    'horizontal gesture ownership remains unchanged during vertical catch-up',
+    (tester) async {
+      var visualTrack = _track;
+      var leftCalls = 0;
+      final verticalDeltas = <int>[];
+      late StateSetter updateHarness;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                updateHarness = setState;
+                return Center(
+                  child: PlayerCoverArt(
+                    track: _track,
+                    visualTrack: visualTrack,
+                    onSwipeLeft: () => leftCalls++,
+                    onVerticalSwipeIntent: verticalDeltas.add,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      updateHarness(() => visualTrack = _nextTrack);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.drag(
+        find.byKey(vinylRecordSurfaceKey),
+        const Offset(-100, 0),
+      );
+
+      expect(leftCalls, 1);
+      expect(verticalDeltas, isEmpty);
+      expect(
+        find.byType(TrackCoverImage).evaluate().length,
+        lessThanOrEqualTo(2),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TrackCoverImage>(find.byType(TrackCoverImage)).track?.id,
+        _nextTrack.id,
+      );
+    },
+  );
+
+  testWidgets(
+    'enabling reduced motion promotes the same visual target atomically',
+    (tester) async {
+      var visualTrack = _track;
+      var disableAnimations = false;
+      final settling = <bool>[];
+      late StateSetter updateHarness;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              updateHarness = setState;
+              return MediaQuery(
+                data: MediaQueryData(disableAnimations: disableAnimations),
+                child: Scaffold(
+                  body: Center(
+                    child: PlayerCoverArt(
+                      track: _track,
+                      visualTrack: visualTrack,
+                      onVerticalSettleChanged: settling.add,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      updateHarness(() => visualTrack = _nextTrack);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(TrackCoverImage), findsNWidgets(2));
+      expect(settling, const [true]);
+
+      updateHarness(() => disableAnimations = true);
+      await tester.pump();
+
+      final pages = tester.widgetList<TrackCoverImage>(
+        find.byType(TrackCoverImage),
+      );
+      expect(pages, hasLength(1));
+      expect(pages.single.track?.id, _nextTrack.id);
+      expect(settling, const [true, false]);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(TrackCoverImage), findsOneWidget);
+      expect(settling, const [true, false]);
+    },
+  );
+
+  testWidgets(
+    'reduced motion promotes the latest pending target and later transitions',
+    (tester) async {
+      var visualTrack = _track;
+      var disableAnimations = false;
+      final settling = <bool>[];
+      late StateSetter updateHarness;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              updateHarness = setState;
+              return MediaQuery(
+                data: MediaQueryData(disableAnimations: disableAnimations),
+                child: Scaffold(
+                  body: Center(
+                    child: PlayerCoverArt(
+                      track: _track,
+                      visualTrack: visualTrack,
+                      onVerticalSettleChanged: settling.add,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      updateHarness(() => visualTrack = _nextTrack);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      updateHarness(() => visualTrack = _thirdTrack);
+      await tester.pump();
+      updateHarness(() => visualTrack = _fourthTrack);
+      await tester.pump();
+
+      updateHarness(() => disableAnimations = true);
+      await tester.pump();
+      var pages = tester.widgetList<TrackCoverImage>(
+        find.byType(TrackCoverImage),
+      );
+      expect(pages, hasLength(1));
+      expect(pages.single.track?.id, _fourthTrack.id);
+      expect(settling, const [true, false]);
+
+      updateHarness(() => disableAnimations = false);
+      await tester.pump();
+      updateHarness(() => visualTrack = _track);
+      await tester.pump();
+      expect(find.byType(TrackCoverImage), findsNWidgets(2));
+      expect(settling, const [true, false, true]);
+
+      await tester.pumpAndSettle();
+      pages = tester.widgetList<TrackCoverImage>(find.byType(TrackCoverImage));
+      expect(pages, hasLength(1));
+      expect(pages.single.track?.id, _track.id);
+      expect(settling, const [true, false, true, false]);
+    },
+  );
 
   testWidgets('tonearm base stays centered and follows playback state', (
     tester,
@@ -595,6 +1129,7 @@ void main() {
           .value,
       closeTo(0, 0.001),
     );
+    await tester.pump(const Duration(milliseconds: 240));
     await tester.pump(const Duration(seconds: 1));
     expect(
       tester

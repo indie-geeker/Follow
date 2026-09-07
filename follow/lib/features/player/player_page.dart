@@ -16,6 +16,7 @@ import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/core/theme/player_palette_provider.dart';
 import 'package:follow/core/utils/duration_utils.dart';
+import 'package:follow/features/player/player_track_intent.dart';
 import 'package:follow/shared/widgets/lyrics/interactive_lyrics_view.dart';
 import 'package:follow/shared/widgets/play_queue_sheet.dart';
 import 'package:follow/shared/widgets/player/folded_track_queue.dart';
@@ -53,6 +54,8 @@ const playerPageOpaqueUnderlayKey = ValueKey('player-page-opaque-underlay');
 
 enum _PlayerVisualMode { record, lyrics }
 
+typedef _QueueOccurrence = ({String trackId, int queueIndex});
+
 @RoutePage()
 class PlayerPage extends ConsumerStatefulWidget {
   const PlayerPage({super.key});
@@ -66,6 +69,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   static const _pageDismissThreshold = 96.0;
   static const _pageDismissVelocity = 700.0;
   static const _foldedQueueIdleDuration = Duration(seconds: 2);
+  static const _trackCommitIdleDuration = Duration(milliseconds: 120);
 
   _PlayerVisualMode _visualMode = _PlayerVisualMode.record;
   double _playlistPullDistance = 0;
@@ -77,7 +81,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   bool _queueOpen = false;
   bool _recordGestureActive = false;
   bool _lyricsGestureActive = false;
-  bool _trackGestureBusy = false;
+  PlayerTrackIntent? _trackIntent;
+  Timer? _trackCommitTimer;
+  int _trackCommitGeneration = 0;
+  bool _trackVisualSettling = false;
+  final Map<int, _QueueOccurrence> _submittedOccurrences = {};
   bool _foldedQueueInteractionActive = false;
   bool _pageDismissDragActive = false;
   bool _pageDismissInProgress = false;
@@ -102,6 +110,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   @override
   void dispose() {
+    _cancelTrackCommitTimer();
     _foldedQueueAutoCloseTimer?.cancel();
     super.dispose();
   }
@@ -193,6 +202,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   void _showQueue(double revealDistance) {
+    _restoreTrackIntentToCurrent();
     setState(() {
       _playlistGalleryOpen = false;
       _playlistPullDistance = 0;
@@ -204,6 +214,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   void _showLyrics(double pageWidth) {
+    _flushTrackIntent();
     setState(() {
       _playlistGalleryOpen = false;
       _playlistPullDistance = 0;
@@ -226,6 +237,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   void _showPlayQueue(BuildContext context, PlayerPalette palette) {
+    _flushTrackIntent();
     _dismissFoldedQueueForExternalInteraction();
     showModalBottomSheet<void>(
       context: context,
@@ -262,17 +274,373 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     });
   }
 
-  Future<void> _runTrackGesture(Future<void> Function() action) async {
-    if (_trackGestureBusy) return;
-    setState(() => _trackGestureBusy = true);
-    try {
-      await action();
-    } finally {
-      if (mounted) setState(() => _trackGestureBusy = false);
+  int? _resolveTrackQueueIndex(List<Track> queue, String trackId, {int? hint}) {
+    if (hint != null &&
+        hint >= 0 &&
+        hint < queue.length &&
+        queue[hint].id == trackId) {
+      return hint;
     }
+
+    int? uniqueMatch;
+    for (var index = 0; index < queue.length; index++) {
+      if (queue[index].id != trackId) continue;
+      if (uniqueMatch != null) return null;
+      uniqueMatch = index;
+    }
+    return uniqueMatch;
+  }
+
+  PlayerTrackIntent _initialTrackIntent(
+    Track track,
+    List<Track> queue, {
+    int? currentIndex,
+  }) {
+    return PlayerTrackIntent.initial(
+      track.id,
+      queueIndex: _resolveTrackQueueIndex(queue, track.id, hint: currentIndex),
+    );
+  }
+
+  _QueueOccurrence? _currentQueueOccurrence() {
+    final track = ref.read(currentTrackProvider);
+    final queue = ref.read(playQueueProvider);
+    final index = ref.read(currentIndexProvider);
+    if (track == null ||
+        index < 0 ||
+        index >= queue.length ||
+        queue[index].id != track.id) {
+      return null;
+    }
+    return (trackId: track.id, queueIndex: index);
+  }
+
+  void _cancelTrackCommitTimer() {
+    _trackCommitTimer?.cancel();
+    _trackCommitTimer = null;
+    _trackCommitGeneration++;
+  }
+
+  void _restoreTrackIntentToCurrent({bool clearSubmissions = true}) {
+    _cancelTrackCommitTimer();
+    if (clearSubmissions) _submittedOccurrences.clear();
+    final currentTrack = ref.read(currentTrackProvider);
+    final queue = ref.read(playQueueProvider);
+    final currentIndex = ref.read(currentIndexProvider);
+    if (!mounted) return;
+    setState(() {
+      _trackIntent = currentTrack == null
+          ? null
+          : _initialTrackIntent(
+              currentTrack,
+              queue,
+              currentIndex: currentIndex,
+            );
+      _trackVisualSettling = false;
+    });
+  }
+
+  void _scheduleTrackCommit() {
+    _trackCommitTimer?.cancel();
+    _trackCommitTimer = null;
+    final intent = _trackIntent;
+    final desiredQueueIndex = intent?.desiredQueueIndex;
+    if (!mounted ||
+        _trackVisualSettling ||
+        intent == null ||
+        !intent.needsCommit ||
+        desiredQueueIndex == null) {
+      return;
+    }
+    final target = (
+      trackId: intent.desiredTrackId,
+      queueIndex: desiredQueueIndex,
+    );
+    if (_submittedOccurrences[intent.generation] == target) return;
+
+    final token = ++_trackCommitGeneration;
+    final expectedGeneration = intent.generation;
+    final expectedTrackId = intent.desiredTrackId;
+    final expectedQueueIndex = desiredQueueIndex;
+    _trackCommitTimer = Timer(_trackCommitIdleDuration, () {
+      _trackCommitTimer = null;
+      if (!mounted || token != _trackCommitGeneration) return;
+      _commitTrackIntent(
+        expectedGeneration: expectedGeneration,
+        expectedTrackId: expectedTrackId,
+        expectedQueueIndex: expectedQueueIndex,
+      );
+    });
+  }
+
+  void _commitTrackIntent({
+    required int expectedGeneration,
+    required String expectedTrackId,
+    required int expectedQueueIndex,
+  }) {
+    final intent = _trackIntent;
+    if (intent == null ||
+        intent.generation != expectedGeneration ||
+        intent.desiredTrackId != expectedTrackId ||
+        intent.desiredQueueIndex != expectedQueueIndex) {
+      return;
+    }
+    _cancelTrackCommitTimer();
+    if (!intent.needsCommit) return;
+
+    final queue = ref.read(playQueueProvider);
+    final desiredIndex = intent.resolveDesiredQueueIndex(queue);
+    if (desiredIndex == null) {
+      _restoreTrackIntentToCurrent();
+      return;
+    }
+    if (desiredIndex != expectedQueueIndex) {
+      _handleQueueChanged(null, queue);
+      return;
+    }
+
+    final target = (trackId: expectedTrackId, queueIndex: desiredIndex);
+    if (_currentQueueOccurrence() == target) {
+      final committed = intent.commit(
+        expectedGeneration: expectedGeneration,
+        expectedTrackId: expectedTrackId,
+        expectedQueueIndex: expectedQueueIndex,
+        queue: queue,
+      );
+      _submittedOccurrences.remove(expectedGeneration);
+      if (mounted && !identical(committed, intent)) {
+        setState(() => _trackIntent = committed);
+      }
+      return;
+    }
+
+    if (_submittedOccurrences[expectedGeneration] == target) return;
+    _submittedOccurrences[expectedGeneration] = target;
+    final selection = ref
+        .read(audioPlayerServiceProvider)
+        .playQueueItemAt(desiredIndex);
+    unawaited(
+      selection.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace __) {
+          if (_submittedOccurrences[expectedGeneration] == target) {
+            _submittedOccurrences.remove(expectedGeneration);
+          }
+        },
+      ),
+    );
+  }
+
+  void _flushTrackIntent() {
+    _cancelTrackCommitTimer();
+    final intent = _trackIntent;
+    if (intent == null) return;
+    _trackVisualSettling = false;
+    final expectedQueueIndex = intent.desiredQueueIndex;
+    if (expectedQueueIndex == null) {
+      _restoreTrackIntentToCurrent();
+      return;
+    }
+    _commitTrackIntent(
+      expectedGeneration: intent.generation,
+      expectedTrackId: intent.desiredTrackId,
+      expectedQueueIndex: expectedQueueIndex,
+    );
+  }
+
+  void _handleTrackInteractionStart() {
+    _cancelTrackCommitTimer();
+  }
+
+  void _handleTrackInteractionEnd() {
+    if (!mounted || _trackVisualSettling) return;
+    _scheduleTrackCommit();
+  }
+
+  void _handleVerticalTrackIntent(int direction) {
+    _cancelTrackCommitTimer();
+    _dismissFoldedQueueForExternalInteraction();
+    final currentTrack = ref.read(currentTrackProvider);
+    if (currentTrack == null) return;
+    final queue = ref.read(playQueueProvider);
+    final baseIntent =
+        _trackIntent ??
+        _initialTrackIntent(
+          currentTrack,
+          queue,
+          currentIndex: ref.read(currentIndexProvider),
+        );
+    final nextIntent = baseIntent.advance(
+      queue: queue,
+      mode: ref.read(playerModeProvider),
+      shuffledIndices: ref.read(shuffledIndicesProvider),
+      delta: direction < 0 ? 1 : -1,
+    );
+    final targetChanged =
+        nextIntent.desiredTrackId != baseIntent.desiredTrackId ||
+        nextIntent.desiredQueueIndex != baseIntent.desiredQueueIndex;
+    if (!targetChanged) return;
+
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final waitsForVisualSettle =
+        !reduceMotion && nextIntent.desiredTrackId != baseIntent.desiredTrackId;
+    setState(() {
+      _trackIntent = waitsForVisualSettle ? nextIntent : nextIntent.display();
+      _trackVisualSettling = waitsForVisualSettle;
+    });
+    if (!waitsForVisualSettle) _scheduleTrackCommit();
+  }
+
+  void _handleVerticalSettleChanged(bool settling) {
+    if (settling) {
+      _cancelTrackCommitTimer();
+      _trackVisualSettling = true;
+      return;
+    }
+
+    if (!_trackVisualSettling) return;
+    final intent = _trackIntent;
+    if (!mounted) return;
+    setState(() {
+      _trackVisualSettling = false;
+      if (intent != null) _trackIntent = intent.display();
+    });
+    _scheduleTrackCommit();
+  }
+
+  void _handleCurrentTrackChanged(Track? previous, Track? next) {
+    if (!mounted) return;
+    if (next == null) {
+      _cancelTrackCommitTimer();
+      _submittedOccurrences.clear();
+      setState(() {
+        _trackIntent = null;
+        _trackVisualSettling = false;
+      });
+      return;
+    }
+    _reconcileCommittedOccurrence();
+  }
+
+  void _handleCurrentIndexChanged(int? previous, int next) {
+    if (!mounted || previous == next) return;
+    _reconcileCommittedOccurrence();
+  }
+
+  void _reconcileCommittedOccurrence() {
+    final occurrence = _currentQueueOccurrence();
+    if (!mounted || occurrence == null) return;
+    _cancelTrackCommitTimer();
+    final queue = ref.read(playQueueProvider);
+    int? submittedGeneration;
+    for (final entry in _submittedOccurrences.entries) {
+      if (entry.value == occurrence &&
+          (submittedGeneration == null || entry.key > submittedGeneration)) {
+        submittedGeneration = entry.key;
+      }
+    }
+
+    final intent = _trackIntent;
+    if (intent != null &&
+        submittedGeneration == intent.generation &&
+        occurrence.trackId == intent.desiredTrackId &&
+        occurrence.queueIndex == intent.desiredQueueIndex) {
+      final committed = intent.commit(
+        expectedGeneration: intent.generation,
+        expectedTrackId: intent.desiredTrackId,
+        expectedQueueIndex: occurrence.queueIndex,
+        queue: queue,
+      );
+      _submittedOccurrences.removeWhere(
+        (generation, _) => generation <= submittedGeneration!,
+      );
+      setState(() {
+        _trackIntent =
+            committed.committedTrackId == occurrence.trackId &&
+                committed.committedQueueIndex == occurrence.queueIndex
+            ? committed
+            : PlayerTrackIntent.initial(
+                occurrence.trackId,
+                queueIndex: occurrence.queueIndex,
+              );
+        _trackVisualSettling = false;
+      });
+      return;
+    }
+
+    if (intent != null &&
+        submittedGeneration != null &&
+        submittedGeneration < intent.generation) {
+      _submittedOccurrences.removeWhere(
+        (generation, _) => generation <= submittedGeneration!,
+      );
+      setState(() {
+        _trackIntent = intent.copyWith(
+          committedTrackId: occurrence.trackId,
+          committedQueueIndex: occurrence.queueIndex,
+        );
+      });
+      if (!_trackVisualSettling) _scheduleTrackCommit();
+      return;
+    }
+
+    _submittedOccurrences.clear();
+    setState(() {
+      _trackIntent = PlayerTrackIntent.initial(
+        occurrence.trackId,
+        queueIndex: occurrence.queueIndex,
+      );
+      _trackVisualSettling = false;
+    });
+  }
+
+  void _handleQueueChanged(List<Track>? previous, List<Track> next) {
+    final intent = _trackIntent;
+    if (intent == null || !mounted) return;
+    _cancelTrackCommitTimer();
+    final desiredIndex = intent.resolveDesiredQueueIndex(next);
+    if (desiredIndex == null) {
+      _restoreTrackIntentToCurrent();
+      return;
+    }
+
+    final committedIndex = _resolveTrackQueueIndex(
+      next,
+      intent.committedTrackId,
+      hint: intent.committedQueueIndex,
+    );
+    final displayedIndex = _resolveTrackQueueIndex(
+      next,
+      intent.displayedTrackId,
+      hint: intent.displayedQueueIndex,
+    );
+    final desiredOccurrenceRebased = desiredIndex != intent.desiredQueueIndex;
+    final rebased = intent.copyWith(
+      generation: desiredOccurrenceRebased
+          ? intent.generation + 1
+          : intent.generation,
+      committedQueueIndex: committedIndex,
+      displayedQueueIndex: displayedIndex,
+      desiredQueueIndex: desiredIndex,
+      clearCommittedQueueIndex: committedIndex == null,
+      clearDisplayedQueueIndex: displayedIndex == null,
+    );
+    setState(() => _trackIntent = rebased);
+    if (!_trackVisualSettling) _scheduleTrackCommit();
+  }
+
+  void _runCommittedAudioAction(Future<void> Function() action) {
+    _restoreTrackIntentToCurrent();
+    unawaited(action());
+  }
+
+  void _selectCommittedQueueItem(int index) {
+    _restoreTrackIntentToCurrent();
+    unawaited(ref.read(audioPlayerServiceProvider).playQueueItemAt(index));
   }
 
   void _handlePlaylistPullStart() {
+    _restoreTrackIntentToCurrent();
     _dismissFoldedQueueForExternalInteraction();
     setState(() => _playlistDragActive = true);
   }
@@ -411,6 +779,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   Future<void> _dismissPlayerPage() async {
+    _cancelTrackCommitTimer();
+    _submittedOccurrences.clear();
     final didPop = await Navigator.of(context).maybePop();
     if (!didPop && mounted) {
       setState(() {
@@ -439,6 +809,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     String playlistId,
     AudioPlayerService audioService,
   ) async {
+    _restoreTrackIntentToCurrent();
     try {
       final playlist = await ref.read(
         playlistDetailProvider(playlistId).future,
@@ -502,6 +873,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     final shuffledIndices = ref.watch(shuffledIndicesProvider);
     final playlists = ref.watch(playlistsProvider);
     final currentPlaylistId = ref.watch(currentPlaylistIdProvider);
+    ref.listen<Track?>(currentTrackProvider, _handleCurrentTrackChanged);
+    ref.listen<int>(currentIndexProvider, _handleCurrentIndexChanged);
+    ref.listen<List<Track>>(playQueueProvider, _handleQueueChanged);
 
     if (currentTrack == null) {
       return Scaffold(
@@ -527,13 +901,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       );
     }
 
+    final intent = _trackIntent;
+    final visualQueueIndex = intent == null
+        ? _resolveTrackQueueIndex(queue, currentTrack.id, hint: currentIndex)
+        : intent.resolveDesiredQueueIndex(queue);
+    final visualTrack = visualQueueIndex == null
+        ? currentTrack
+        : queue[visualQueueIndex];
     final tokens = context.followTokens;
     final paletteRequest = PlayerPaletteRequest.fromTrack(
-      currentTrack,
+      visualTrack,
       theme.brightness,
     );
+    final paletteAsync = ref.watch(playerPaletteProvider(paletteRequest));
     final palette =
-        ref.watch(playerPaletteProvider(paletteRequest)).value ??
+        paletteAsync.value ??
         PlayerPalette.fallback(brightness: theme.brightness, tokens: tokens);
 
     final isPlaying = isPlayingAsync.when(
@@ -541,26 +923,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       loading: () => false,
       error: (_, __) => false,
     );
-    final displayedQueueIndex = queue.indexWhere(
-      (track) => track.id == currentTrack.id,
-    );
-    final previewQueueIndex = displayedQueueIndex >= 0
-        ? displayedQueueIndex
-        : currentIndex;
-    final previousIndex = resolveAdjacentQueueIndex(
-      queueLength: queue.length,
-      currentIndex: previewQueueIndex,
-      mode: playerMode,
-      shuffledIndices: shuffledIndices,
-      delta: -1,
-    );
-    final nextIndex = resolveAdjacentQueueIndex(
-      queueLength: queue.length,
-      currentIndex: previewQueueIndex,
-      mode: playerMode,
-      shuffledIndices: shuffledIndices,
-      delta: 1,
-    );
+    final previousIndex = visualQueueIndex == null
+        ? null
+        : resolveAdjacentQueueIndex(
+            queueLength: queue.length,
+            currentIndex: visualQueueIndex,
+            mode: playerMode,
+            shuffledIndices: shuffledIndices,
+            delta: -1,
+          );
+    final nextIndex = visualQueueIndex == null
+        ? null
+        : resolveAdjacentQueueIndex(
+            queueLength: queue.length,
+            currentIndex: visualQueueIndex,
+            mode: playerMode,
+            shuffledIndices: shuffledIndices,
+            delta: 1,
+          );
     Track? queueTrackAt(int? index) {
       if (index == null || index < 0 || index >= queue.length) return null;
       return queue[index];
@@ -601,7 +981,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             Icons.keyboard_arrow_down,
             color: _foregroundColor(context),
           ),
-          onPressed: () => context.router.maybePop(),
+          onPressed: () {
+            _cancelTrackCommitTimer();
+            _submittedOccurrences.clear();
+            context.router.maybePop();
+          },
         ),
         title: Text(
           _visualMode == _PlayerVisualMode.lyrics ? currentTrack.title : '',
@@ -621,8 +1005,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         ),
       ),
       body: PlayerAuroraBackground(
-        track: currentTrack,
+        track: visualTrack,
         palette: palette,
+        paletteReady: paletteAsync.hasValue,
         child: SafeArea(
           child: Column(
             children: [
@@ -635,6 +1020,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                     Expanded(
                       child: _buildVisualSurface(
                         currentTrack: currentTrack,
+                        visualTrack: visualTrack,
                         previousTrack: previousTrack,
                         nextTrack: nextTrack,
                         queue: queue,
@@ -651,7 +1037,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                       child: _visualMode == _PlayerVisualMode.lyrics
                           ? const SizedBox.shrink()
                           : _buildTrackInfo(
-                              currentTrack,
+                              visualTrack,
                               isDark,
                               compact: compactHeight,
                             ),
@@ -692,20 +1078,25 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                           ),
                         SizedBox(height: compactHeight ? 2 : 6),
                         Listener(
-                          onPointerDown: (_) =>
-                              _dismissFoldedQueueForExternalInteraction(),
+                          onPointerDown: (_) {
+                            _cancelTrackCommitTimer();
+                            _dismissFoldedQueueForExternalInteraction();
+                          },
                           child: PlayerMainControls(
                             palette: palette,
                             isPlaying: isPlaying,
                             onPlayPause: () {
                               if (isPlaying) {
-                                audioService.pause();
+                                _runCommittedAudioAction(audioService.pause);
                               } else {
-                                audioService.play();
+                                _runCommittedAudioAction(audioService.play);
                               }
                             },
-                            onPrevious: () => audioService.playPrevious(),
-                            onNext: () => audioService.playNext(),
+                            onPrevious: () => _runCommittedAudioAction(
+                              audioService.playPrevious,
+                            ),
+                            onNext: () =>
+                                _runCommittedAudioAction(audioService.playNext),
                             onShowQueue: () => _showPlayQueue(context, palette),
                           ),
                         ),
@@ -874,6 +1265,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   Widget _buildVisualSurface({
     required Track currentTrack,
+    required Track visualTrack,
     required Track? previousTrack,
     required Track? nextTrack,
     required List<Track> queue,
@@ -914,7 +1306,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                   tracks: queue,
                   currentTrackId: currentTrack.id,
                   revealProgress: _queueRevealProgress,
-                  onSelect: (index) => audioService.playQueueItemAt(index),
+                  onSelect: _selectCommittedQueueItem,
                   onInteractionStart: _handleFoldedQueueInteractionStart,
                   onInteractionSettled: _handleFoldedQueueInteractionSettled,
                   onScrollSettled: _handleFoldedQueueScrollSettled,
@@ -936,12 +1328,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                     key: _recordDismissExclusionKey,
                     palette: palette,
                     track: currentTrack,
+                    visualTrack: visualTrack,
                     previousTrack: previousTrack,
                     nextTrack: nextTrack,
                     size: recordSize,
                     maxVerticalVisualOffset: maxVerticalVisualOffset,
                     isPlaying: isPlaying,
-                    isBusy: _trackGestureBusy,
                     applyVisualOffset: false,
                     restingOffset: Offset(_queueOpen ? revealDistance : 0, 0),
                     onDragStateChanged: (active) {
@@ -950,11 +1342,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                       }
                     },
                     onInteractionAttempt: _consumeRecordInteractionIfQueueOpen,
+                    onInteractionStart: _handleTrackInteractionStart,
+                    onInteractionEnd: _handleTrackInteractionEnd,
                     onTap: () {
                       if (isPlaying) {
-                        audioService.pause();
+                        _runCommittedAudioAction(audioService.pause);
                       } else {
-                        audioService.play();
+                        _runCommittedAudioAction(audioService.play);
                       }
                     },
                     onVisualOffsetChanged: (offset) =>
@@ -963,14 +1357,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                           pageWidth: pageWidth,
                           revealDistance: revealDistance,
                         ),
-                    onSwipeUp: () {
-                      _closeQueue();
-                      _runTrackGesture(audioService.playNext);
-                    },
-                    onSwipeDown: () {
-                      _closeQueue();
-                      _runTrackGesture(audioService.playPrevious);
-                    },
+                    onVerticalSwipeIntent: _handleVerticalTrackIntent,
+                    onVerticalSettleChanged: _handleVerticalSettleChanged,
                     onSwipeLeft: () {
                       if (_queueOpen) {
                         _closeQueue();

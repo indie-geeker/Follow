@@ -219,7 +219,9 @@ class PlayerAuroraFixture extends StatelessWidget {
     return PlayerAuroraBackground(
       track: track,
       palette: palette,
+      paletteReady: true,
       imageProviderOverride: provider,
+      imageReadyOverride: (_) => true,
       child: BackdropGroup(
         child: SafeArea(
           child: LayoutBuilder(

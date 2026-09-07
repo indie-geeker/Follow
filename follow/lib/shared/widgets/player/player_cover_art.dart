@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -27,7 +28,15 @@ const _tonearmAssetPath = 'assets/images/play-bar.png';
 
 /// Large circular record surface for the mobile player.
 class PlayerCoverArt extends StatefulWidget {
+  /// The committed playback track. When [visualTrack] is supplied, this remains
+  /// the audio source while [visualTrack] exclusively drives the record pager.
   final Track track;
+
+  /// The latest visual intent supplied by the parent.
+  ///
+  /// A null value keeps the legacy contract where [track] is also the visual
+  /// track, so there is never more than one source of visual truth.
+  final Track? visualTrack;
   final Track? previousTrack;
   final Track? nextTrack;
   final double size;
@@ -35,21 +44,28 @@ class PlayerCoverArt extends StatefulWidget {
   final VoidCallback? onSwipeDown;
   final VoidCallback? onSwipeLeft;
   final VoidCallback? onSwipeRight;
+  final ValueChanged<int>? onVerticalSwipeIntent;
+  final ValueChanged<bool>? onVerticalSettleChanged;
   final Offset restingOffset;
   final ValueChanged<Offset>? onVisualOffsetChanged;
   final ValueChanged<bool>? onDragStateChanged;
   final bool applyVisualOffset;
   final double maxVerticalVisualOffset;
   final bool isPlaying;
+
+  /// Audio preparation keeps the legacy tap, horizontal swipe, vertical swipe,
+  /// and rotation gates. Only [onVerticalSwipeIntent] bypasses this gate.
   final bool isBusy;
   final bool Function()? onInteractionAttempt;
   final VoidCallback? onInteractionStart;
+  final VoidCallback? onInteractionEnd;
   final VoidCallback? onTap;
   final PlayerPalette? palette;
 
   const PlayerCoverArt({
     super.key,
     required this.track,
+    this.visualTrack,
     this.previousTrack,
     this.nextTrack,
     this.size = 280,
@@ -57,6 +73,8 @@ class PlayerCoverArt extends StatefulWidget {
     this.onSwipeDown,
     this.onSwipeLeft,
     this.onSwipeRight,
+    this.onVerticalSwipeIntent,
+    this.onVerticalSettleChanged,
     this.restingOffset = Offset.zero,
     this.onVisualOffsetChanged,
     this.onDragStateChanged,
@@ -66,6 +84,7 @@ class PlayerCoverArt extends StatefulWidget {
     this.isBusy = false,
     this.onInteractionAttempt,
     this.onInteractionStart,
+    this.onInteractionEnd,
     this.onTap,
     this.palette,
   }) : assert(maxVerticalVisualOffset >= 0);
@@ -75,13 +94,15 @@ class PlayerCoverArt extends StatefulWidget {
 }
 
 class _PlayerCoverArtState extends State<PlayerCoverArt>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const _axisLockThreshold = 10.0;
   static const _distanceThreshold = 56.0;
   static const _velocityThreshold = 700.0;
   static const _minimumFlingDistance = 16.0;
   static const _pageGap = 12.0;
   static const _pageSettleDuration = Duration(milliseconds: 240);
+  static const _pageFastFinishDuration = Duration(milliseconds: 80);
+  static const _earlyRetargetThreshold = 0.2;
   static const _tonearmSettleDuration = Duration(milliseconds: 350);
   static const _tonearmRestingTurns = -25 / 360;
   static const _tonearmPlayingTurns = -3 / 360;
@@ -96,46 +117,86 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
   bool _isDragging = false;
   bool _isSettling = false;
   bool _interactionConsumed = false;
-  bool _pendingTrackHandoff = false;
-  bool _skipNextPageAnimation = false;
+  bool _fastFinishing = false;
+  bool _rebasingPageController = false;
+  bool _awaitingLegacyHandoff = false;
+  bool _busyVerticalProbe = false;
+  bool _dragStateNotified = false;
+  bool _pointerInteractionActive = false;
+  int _lastVerticalDirection = -1;
+  int _incomingDirection = -1;
+  int _latestDirection = -1;
+  late Track _baseTrack;
+  Track? _incomingTrack;
+  Track? _latestTarget;
   late final AnimationController _rotationController;
+  late final AnimationController _pageController;
+  Timer? _legacySwipeTimer;
+  int _legacySwipeToken = 0;
+  int _settleNotificationToken = 0;
+  bool? _disableAnimations;
+
+  Track get _visualTrack => widget.visualTrack ?? widget.track;
 
   @override
   void initState() {
     super.initState();
+    _baseTrack = _visualTrack;
     _rotationController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 24),
     );
+    _pageController = AnimationController(
+      vsync: this,
+      duration: _pageSettleDuration,
+    )..addStatusListener(_handlePageAnimationStatus);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final becameReduced = _disableAnimations == false && disableAnimations;
+    _disableAnimations = disableAnimations;
+    if (becameReduced) _promoteLatestForReducedMotion();
     _syncRotation();
   }
 
   @override
   void didUpdateWidget(covariant PlayerCoverArt oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final trackChanged = oldWidget.track.id != widget.track.id;
-    final completesPendingHandoff = _pendingTrackHandoff && trackChanged;
-    if (completesPendingHandoff) {
-      _applySettledPageRebase();
-      _schedulePageAnimationRestore();
-    }
-    if (trackChanged) {
+    final oldVisualTrack = oldWidget.visualTrack ?? oldWidget.track;
+    final visualChanged = oldVisualTrack.id != _visualTrack.id;
+    if (visualChanged) {
       _rotationController.value = 0;
+      if (widget.visualTrack == null && !_awaitingLegacyHandoff) {
+        _replaceBaseImmediately(_visualTrack);
+      } else {
+        _acceptVisualTarget(
+          _visualTrack,
+          direction: _directionForTarget(_visualTrack),
+        );
+      }
+    } else {
+      _refreshMatchingTrack(_visualTrack);
+    }
+    if (!oldWidget.isBusy && widget.isBusy && _awaitingLegacyHandoff) {
+      _invalidateLegacyHandoff();
     }
     if (oldWidget.isPlaying != widget.isPlaying ||
         oldWidget.isBusy != widget.isBusy ||
-        trackChanged) {
+        visualChanged) {
       _syncRotation();
     }
   }
 
   @override
   void dispose() {
+    _legacySwipeTimer?.cancel();
+    _legacySwipeToken++;
+    _pageController
+      ..removeStatusListener(_handlePageAnimationStatus)
+      ..dispose();
     _rotationController.dispose();
     super.dispose();
   }
@@ -159,24 +220,45 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
   void _handlePanDown(DragDownDetails _) {
     _interactionConsumed = widget.onInteractionAttempt?.call() ?? false;
     if (_interactionConsumed) return;
+    _pointerInteractionActive = true;
     widget.onInteractionStart?.call();
   }
 
   void _handlePanCancel() {
-    if (_interactionConsumed) {
-      _interactionConsumed = false;
-      return;
+    try {
+      if (_interactionConsumed) {
+        _interactionConsumed = false;
+        return;
+      }
+      final shouldTap = !_isDragging && !_isSettling && !widget.isBusy;
+      final suppressFeedback =
+          widget.isBusy ||
+          (_isSettling && widget.onVerticalSwipeIntent == null);
+      _resetDrag(notify: !shouldTap && !suppressFeedback);
+      if (shouldTap) widget.onTap?.call();
+    } finally {
+      _finishPointerInteraction();
     }
-    final shouldTap = !_isDragging && !_isSettling && !widget.isBusy;
-    _resetDrag(notify: !shouldTap);
-    if (shouldTap) widget.onTap?.call();
   }
 
   void _handlePanStart(DragStartDetails _) {
     if (_interactionConsumed) return;
-    if (widget.isBusy || _isSettling) return;
+    if (_isSettling && widget.onVerticalSwipeIntent == null) return;
+    if (widget.isBusy && widget.onVerticalSwipeIntent == null) return;
+    if (widget.isBusy) {
+      setState(() {
+        _busyVerticalProbe = true;
+        _isDragging = false;
+        _rawDragOffset = Offset.zero;
+        _dragOffset = Offset.zero;
+        _lockedAxis = null;
+      });
+      return;
+    }
     setState(() {
+      _busyVerticalProbe = false;
       _isDragging = true;
+      _dragStateNotified = true;
       _rawDragOffset = Offset.zero;
       _dragOffset = Offset.zero;
       _lockedAxis = null;
@@ -187,7 +269,9 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
 
   void _handlePanUpdate(DragUpdateDetails details) {
     if (_interactionConsumed) return;
-    if (widget.isBusy || _isSettling || !_isDragging) return;
+    if (!_isDragging && !_busyVerticalProbe) return;
+    var activatedBusyVerticalDrag = false;
+    var reportsVisualOffset = false;
     setState(() {
       _rawDragOffset += details.delta;
       if (_lockedAxis == null &&
@@ -195,6 +279,16 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
         _lockedAxis = _rawDragOffset.dx.abs() > _rawDragOffset.dy.abs()
             ? Axis.horizontal
             : Axis.vertical;
+      }
+      if (_busyVerticalProbe) {
+        if (_lockedAxis != Axis.vertical) {
+          _dragOffset = Offset.zero;
+          return;
+        }
+        _busyVerticalProbe = false;
+        _isDragging = true;
+        _dragStateNotified = true;
+        activatedBusyVerticalDrag = true;
       }
       final projectedOffset = switch (_lockedAxis) {
         Axis.horizontal => Offset(_rawDragOffset.dx, 0),
@@ -210,129 +304,459 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
               ),
             )
           : projectedOffset;
+      reportsVisualOffset = true;
     });
-    widget.onVisualOffsetChanged?.call(widget.restingOffset + _dragOffset);
+    if (activatedBusyVerticalDrag) {
+      _syncRotation();
+      widget.onDragStateChanged?.call(true);
+    }
+    if (reportsVisualOffset) {
+      widget.onVisualOffsetChanged?.call(widget.restingOffset + _dragOffset);
+    }
   }
 
   void _handlePanEnd(DragEndDetails details) {
-    if (_interactionConsumed) {
-      _interactionConsumed = false;
-      return;
-    }
-    if (_isSettling) return;
-    if (widget.isBusy || !_isDragging) {
-      _resetDrag();
-      return;
-    }
-    if (_lockedAxis == null && _rawDragOffset.distance < _axisLockThreshold) {
-      _resetDrag(notify: false);
-      widget.onTap?.call();
-      return;
-    }
+    try {
+      if (_interactionConsumed) {
+        _interactionConsumed = false;
+        return;
+      }
+      if (!_isDragging) {
+        final suppressFeedback =
+            widget.isBusy ||
+            (_isSettling && widget.onVerticalSwipeIntent == null);
+        _resetDrag(notify: !suppressFeedback);
+        return;
+      }
+      if (_lockedAxis == null && _rawDragOffset.distance < _axisLockThreshold) {
+        _resetDrag(notify: false);
+        if (!widget.isBusy) widget.onTap?.call();
+        return;
+      }
 
-    final horizontal = _lockedAxis == Axis.horizontal;
-    final distance = horizontal ? _rawDragOffset.dx : _rawDragOffset.dy;
-    final velocity = horizontal
-        ? details.velocity.pixelsPerSecond.dx
-        : details.velocity.pixelsPerSecond.dy;
-    final completed =
-        distance.abs() >= _distanceThreshold ||
-        (distance.abs() >= _minimumFlingDistance &&
-            velocity.abs() >= _velocityThreshold);
+      final horizontal = _lockedAxis == Axis.horizontal;
+      final distance = horizontal ? _rawDragOffset.dx : _rawDragOffset.dy;
+      final velocity = horizontal
+          ? details.velocity.pixelsPerSecond.dx
+          : details.velocity.pixelsPerSecond.dy;
+      final completed =
+          distance.abs() >= _distanceThreshold ||
+          (distance.abs() >= _minimumFlingDistance &&
+              velocity.abs() >= _velocityThreshold);
 
-    VoidCallback? callback;
-    if (completed) {
-      callback = horizontal
+      if (completed && !horizontal) {
+        final direction = distance < 0 ? -1 : 1;
+        final legacyCallback = direction < 0
+            ? widget.onSwipeUp
+            : widget.onSwipeDown;
+        if (widget.onVerticalSwipeIntent != null ||
+            (!widget.isBusy && legacyCallback != null)) {
+          _completeVerticalPageTurn(
+            direction: direction,
+            legacyCallback: legacyCallback,
+          );
+          return;
+        }
+      }
+
+      final callback = completed && horizontal && !widget.isBusy
           ? (distance < 0 ? widget.onSwipeLeft : widget.onSwipeRight)
-          : (distance < 0 ? widget.onSwipeUp : widget.onSwipeDown);
-    }
+          : null;
+      if (callback == null && completed && !horizontal) {
+        _resetDrag();
+        return;
+      }
 
-    if (callback != null && !horizontal) {
-      _completeVerticalPageTurn(callback, distance < 0 ? -1 : 1);
-      return;
+      _resetDrag(notify: callback == null);
+      if (callback != null) {
+        HapticFeedback.selectionClick();
+        callback();
+      }
+    } finally {
+      _finishPointerInteraction();
     }
+  }
 
-    _resetDrag(notify: callback == null);
-    if (callback != null) {
-      HapticFeedback.selectionClick();
-      callback();
-    }
+  void _finishPointerInteraction() {
+    if (!_pointerInteractionActive) return;
+    _pointerInteractionActive = false;
+    widget.onInteractionEnd?.call();
   }
 
   void _handleSemanticTap() {
-    if (widget.onInteractionAttempt?.call() ?? false) return;
+    if (widget.isBusy || (widget.onInteractionAttempt?.call() ?? false)) return;
     widget.onTap?.call();
   }
 
-  Future<void> _completeVerticalPageTurn(
-    VoidCallback callback,
-    int direction,
-  ) async {
+  void _completeVerticalPageTurn({
+    required int direction,
+    required VoidCallback? legacyCallback,
+  }) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final targetOffset = direction * (widget.size + _pageGap);
     final adjacentTrack = direction < 0
         ? widget.nextTrack
         : widget.previousTrack;
+    final initialProgress = (_rawDragOffset.dy.abs() / _pageSpan).clamp(
+      0.0,
+      1.0,
+    );
+    final notifyDragState = _dragStateNotified;
+    _lastVerticalDirection = direction;
     setState(() {
+      _busyVerticalProbe = false;
       _isDragging = false;
-      _isSettling = true;
-      _pendingTrackHandoff =
-          adjacentTrack != null && adjacentTrack.id != widget.track.id;
-      _rawDragOffset = Offset(0, targetOffset);
-      _dragOffset = Offset(
-        0,
-        targetOffset.clamp(
-          -widget.maxVerticalVisualOffset,
-          widget.maxVerticalVisualOffset,
-        ),
-      );
+      _dragStateNotified = false;
+      _rawDragOffset = Offset.zero;
+      _dragOffset = Offset.zero;
+      _lockedAxis = null;
     });
-    widget.onDragStateChanged?.call(false);
-    _syncRotation();
+    if (notifyDragState) widget.onDragStateChanged?.call(false);
+    widget.onVisualOffsetChanged?.call(widget.restingOffset);
 
-    if (!reduceMotion) await Future<void>.delayed(_pageSettleDuration);
-    if (!mounted) return;
-    HapticFeedback.selectionClick();
-    callback();
-    if (adjacentTrack == null || adjacentTrack.id == widget.track.id) {
-      _rebaseSettledPage();
+    if (adjacentTrack != null) {
+      final usesLegacyHandoff =
+          widget.onVerticalSwipeIntent == null && legacyCallback != null;
+      if (usesLegacyHandoff) _cancelLegacySwipeTimer();
+      _awaitingLegacyHandoff = usesLegacyHandoff;
+      _acceptVisualTarget(
+        adjacentTrack,
+        direction: direction,
+        initialProgress: initialProgress,
+      );
     }
-  }
 
-  void _rebaseSettledPage() {
-    setState(_applySettledPageRebase);
-    _schedulePageAnimationRestore();
+    final intentCallback = widget.onVerticalSwipeIntent;
+    if (intentCallback != null) {
+      HapticFeedback.selectionClick();
+      intentCallback(direction);
+    } else if (legacyCallback != null) {
+      if (reduceMotion || adjacentTrack == null) {
+        HapticFeedback.selectionClick();
+        legacyCallback();
+        _syncRotation();
+        return;
+      }
+      _scheduleLegacySwipeCallback(legacyCallback);
+    }
     _syncRotation();
   }
 
-  void _applySettledPageRebase() {
-    _isDragging = false;
+  void _scheduleLegacySwipeCallback(VoidCallback callback) {
+    _legacySwipeTimer?.cancel();
+    final token = ++_legacySwipeToken;
+    _legacySwipeTimer = Timer(_pageSettleDuration, () {
+      _legacySwipeTimer = null;
+      if (!mounted || token != _legacySwipeToken) return;
+      if (!_awaitingLegacyHandoff) return;
+      if (widget.isBusy) {
+        _invalidateLegacyHandoff();
+        return;
+      }
+      HapticFeedback.selectionClick();
+      callback();
+    });
+  }
+
+  void _cancelLegacySwipeTimer() {
+    _legacySwipeTimer?.cancel();
+    _legacySwipeTimer = null;
+    _legacySwipeToken++;
+  }
+
+  void _invalidateLegacyHandoff() {
+    _cancelLegacySwipeTimer();
+    if (!_awaitingLegacyHandoff) return;
+    final notifySettled = _isSettling;
+    _pageController.stop();
+    _rebasingPageController = true;
+    _pageController.value = 0;
+    _rebasingPageController = false;
+    setState(() {
+      _awaitingLegacyHandoff = false;
+      _incomingTrack = null;
+      _latestTarget = null;
+      _fastFinishing = false;
+      _isSettling = false;
+    });
+    if (notifySettled) widget.onVerticalSettleChanged?.call(false);
+    _syncRotation();
+  }
+
+  double get _pageSpan => widget.size + _pageGap;
+
+  int _directionForTarget(Track target) {
+    if (widget.nextTrack?.id == target.id) return -1;
+    if (widget.previousTrack?.id == target.id) return 1;
+    return _lastVerticalDirection;
+  }
+
+  void _refreshMatchingTrack(Track target) {
+    if (_baseTrack.id == target.id) _baseTrack = target;
+    if (_incomingTrack?.id == target.id) _incomingTrack = target;
+    if (_latestTarget?.id == target.id) _latestTarget = target;
+  }
+
+  void _replaceBaseImmediately(Track target) {
+    final notifySettled = _isSettling;
+    _cancelLegacySwipeTimer();
+    _rebasingPageController = true;
+    _pageController.value = 0;
+    _rebasingPageController = false;
+    setState(() {
+      _baseTrack = target;
+      _incomingTrack = null;
+      _latestTarget = null;
+      _fastFinishing = false;
+      _awaitingLegacyHandoff = false;
+      _isSettling = false;
+    });
+    if (notifySettled) widget.onVerticalSettleChanged?.call(false);
+  }
+
+  void _promoteLatestForReducedMotion() {
+    final notifySettled = _isSettling;
+    final notifyDragState = _dragStateNotified;
+    final notifyVisualOffset =
+        _rawDragOffset != Offset.zero || _dragOffset != Offset.zero;
+    final target = widget.visualTrack != null
+        ? _visualTrack
+        : _latestTarget ?? _incomingTrack ?? _baseTrack;
+    final preserveLegacyHandoff = _awaitingLegacyHandoff;
+    if (!preserveLegacyHandoff) _cancelLegacySwipeTimer();
+    _pageController.stop();
+    _rebasingPageController = true;
+    _pageController.value = 0;
+    _rebasingPageController = false;
+    _baseTrack = target;
+    _incomingTrack = null;
+    _latestTarget = null;
+    _fastFinishing = false;
+    _awaitingLegacyHandoff = preserveLegacyHandoff;
     _isSettling = false;
-    _pendingTrackHandoff = false;
+    _busyVerticalProbe = false;
+    _isDragging = false;
+    _dragStateNotified = false;
     _rawDragOffset = Offset.zero;
     _dragOffset = Offset.zero;
     _lockedAxis = null;
-    _skipNextPageAnimation = true;
+
+    if (notifySettled) _notifySettledAfterFrame();
+    if (notifyDragState || notifyVisualOffset) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _isDragging) return;
+        if (notifyDragState) widget.onDragStateChanged?.call(false);
+        if (notifyVisualOffset) {
+          widget.onVisualOffsetChanged?.call(widget.restingOffset);
+        }
+      });
+    }
   }
 
-  void _schedulePageAnimationRestore() {
+  void _notifySettledAfterFrame() {
+    final token = ++_settleNotificationToken;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_skipNextPageAnimation) return;
-      setState(() => _skipNextPageAnimation = false);
+      if (!mounted || token != _settleNotificationToken || _isSettling) return;
+      widget.onVerticalSettleChanged?.call(false);
     });
+  }
+
+  void _acceptVisualTarget(
+    Track target, {
+    required int direction,
+    double initialProgress = 0,
+  }) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      final notifySettled = _isSettling;
+      _cancelLegacySwipeTimer();
+      _rebasingPageController = true;
+      _pageController.value = 0;
+      _rebasingPageController = false;
+      setState(() {
+        _baseTrack = target;
+        _incomingTrack = null;
+        _latestTarget = null;
+        _fastFinishing = false;
+        _awaitingLegacyHandoff = false;
+        _isSettling = false;
+      });
+      if (notifySettled) _notifySettledAfterFrame();
+      _syncRotation();
+      return;
+    }
+
+    if (_baseTrack.id == target.id) {
+      _cancelLegacySwipeTimer();
+      _baseTrack = target;
+      _latestTarget = null;
+      _awaitingLegacyHandoff = false;
+      if (_incomingTrack == null) return;
+      _fastFinishing = false;
+      final reverseMilliseconds = math.max(
+        1,
+        math.min(
+          _pageFastFinishDuration.inMilliseconds,
+          (_pageSettleDuration.inMilliseconds * _pageController.value).round(),
+        ),
+      );
+      _pageController.animateBack(
+        0,
+        duration: Duration(milliseconds: reverseMilliseconds),
+        curve: Curves.easeOutCubic,
+      );
+      return;
+    }
+
+    if (_incomingTrack?.id == target.id) {
+      if (_awaitingLegacyHandoff && _pageController.value >= 1) {
+        _awaitingLegacyHandoff = false;
+        _promoteIncomingPage();
+        return;
+      }
+      setState(() {
+        _incomingTrack = target;
+        _latestTarget = null;
+        _fastFinishing = false;
+      });
+      if (_pageController.status == AnimationStatus.reverse) {
+        _animatePageToEnd();
+      }
+      return;
+    }
+
+    if (_incomingTrack == null) {
+      _startPageTransition(
+        target,
+        direction: direction,
+        initialProgress: initialProgress,
+      );
+      return;
+    }
+
+    if (_pageController.value <= _earlyRetargetThreshold) {
+      setState(() {
+        _incomingTrack = target;
+        _incomingDirection = direction;
+        _latestTarget = null;
+        _fastFinishing = false;
+      });
+      _animatePageToEnd();
+      return;
+    }
+
+    setState(() {
+      _latestTarget = target;
+      _latestDirection = direction;
+    });
+    if (_fastFinishing) return;
+    _fastFinishing = true;
+    final naturalRemaining =
+        (_pageSettleDuration.inMilliseconds * (1 - _pageController.value))
+            .round();
+    final finishMilliseconds = math.max(
+      1,
+      math.min(_pageFastFinishDuration.inMilliseconds, naturalRemaining),
+    );
+    _pageController.animateTo(
+      1,
+      duration: Duration(milliseconds: finishMilliseconds),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _startPageTransition(
+    Track target, {
+    required int direction,
+    double initialProgress = 0,
+  }) {
+    _settleNotificationToken++;
+    final notifySettling = !_isSettling;
+    _rebasingPageController = true;
+    _pageController.value = initialProgress.clamp(0.0, 1.0);
+    _rebasingPageController = false;
+    setState(() {
+      _incomingTrack = target;
+      _incomingDirection = direction;
+      _latestTarget = null;
+      _fastFinishing = false;
+      _isSettling = true;
+    });
+    if (notifySettling) widget.onVerticalSettleChanged?.call(true);
+    _animatePageToEnd();
+    _syncRotation();
+  }
+
+  void _animatePageToEnd() {
+    _pageController.animateTo(
+      1,
+      duration: _pageSettleDuration,
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _handlePageAnimationStatus(AnimationStatus status) {
+    if (_rebasingPageController) return;
+    if (status == AnimationStatus.completed) {
+      if (_awaitingLegacyHandoff && _incomingTrack?.id != _visualTrack.id) {
+        return;
+      }
+      _promoteIncomingPage();
+    } else if (status == AnimationStatus.dismissed && _incomingTrack != null) {
+      final notifySettled = _isSettling;
+      _cancelLegacySwipeTimer();
+      setState(() {
+        _incomingTrack = null;
+        _latestTarget = null;
+        _fastFinishing = false;
+        _awaitingLegacyHandoff = false;
+        _isSettling = false;
+      });
+      if (notifySettled) widget.onVerticalSettleChanged?.call(false);
+      _syncRotation();
+    }
+  }
+
+  void _promoteIncomingPage() {
+    final promoted = _incomingTrack;
+    if (promoted == null) return;
+    final latest = _latestTarget;
+    final continues = latest != null && latest.id != promoted.id;
+    final latestDirection = _latestDirection;
+
+    _cancelLegacySwipeTimer();
+    _rebasingPageController = true;
+    _pageController.value = 0;
+    _rebasingPageController = false;
+    final notifySettled = !continues && _isSettling;
+    setState(() {
+      _baseTrack = promoted;
+      _incomingTrack = continues ? latest : null;
+      _incomingDirection = latestDirection;
+      _latestTarget = null;
+      _fastFinishing = false;
+      _awaitingLegacyHandoff = false;
+      _isSettling = continues;
+    });
+    _rotationController.value = 0;
+    if (continues) {
+      _animatePageToEnd();
+    } else {
+      if (notifySettled) widget.onVerticalSettleChanged?.call(false);
+      _syncRotation();
+    }
   }
 
   void _resetDrag({bool notify = true}) {
     if (!mounted) return;
+    final notifyDragState = _dragStateNotified;
     setState(() {
+      _busyVerticalProbe = false;
       _isDragging = false;
+      _dragStateNotified = false;
       _rawDragOffset = Offset.zero;
       _dragOffset = Offset.zero;
       _lockedAxis = null;
-      _isSettling = false;
-      _pendingTrackHandoff = false;
     });
-    widget.onDragStateChanged?.call(false);
+    if (notifyDragState) widget.onDragStateChanged?.call(false);
     _syncRotation();
     if (notify) {
       widget.onVisualOffsetChanged?.call(widget.restingOffset);
@@ -353,16 +777,6 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
         ? widget.restingOffset
         : widget.restingOffset + _dragOffset;
     final appliedOffset = widget.applyVisualOffset ? visualOffset : Offset.zero;
-    final verticalPageOffset = reduceMotion || _lockedAxis != Axis.vertical
-        ? 0.0
-        : _rawDragOffset.dy.clamp(
-            -(widget.size + _pageGap),
-            widget.size + _pageGap,
-          );
-    final pageAnimationDuration =
-        reduceMotion || _isDragging || _skipNextPageAnimation
-        ? Duration.zero
-        : _pageSettleDuration;
     final tonearmWidth = widget.size * _tonearmWidthFactor;
     final tonearmHeight = widget.size * _tonearmHeightFactor;
     final tonearmLeft = widget.size / 2 - tonearmWidth * _tonearmPivotFractionX;
@@ -372,7 +786,7 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
       button: true,
       onTap: _handleSemanticTap,
       label:
-          '唱片封面：${widget.track.title}。点击${widget.isPlaying ? '暂停' : '播放'}，上滑下一首，下滑上一首，左滑歌词，右滑播放队列',
+          '唱片封面：${_visualTrack.title}。点击${widget.isPlaying ? '暂停' : '播放'}，上滑下一首，下滑上一首，左滑歌词，右滑播放队列',
       child: GestureDetector(
         key: vinylRecordSurfaceKey,
         behavior: HitTestBehavior.opaque,
@@ -410,33 +824,9 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
             fit: StackFit.expand,
             children: [
               ClipRect(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (widget.previousTrack case final previousTrack?)
-                      _buildRecordPage(
-                        key: vinylPreviousRecordPageKey,
-                        track: previousTrack,
-                        verticalOffset:
-                            verticalPageOffset - (widget.size + _pageGap),
-                        duration: pageAnimationDuration,
-                      ),
-                    _buildRecordPage(
-                      key: vinylCurrentRecordPageKey,
-                      track: widget.track,
-                      verticalOffset: verticalPageOffset,
-                      duration: pageAnimationDuration,
-                      isCurrent: true,
-                    ),
-                    if (widget.nextTrack case final nextTrack?)
-                      _buildRecordPage(
-                        key: vinylNextRecordPageKey,
-                        track: nextTrack,
-                        verticalOffset:
-                            verticalPageOffset + widget.size + _pageGap,
-                        duration: pageAnimationDuration,
-                      ),
-                  ],
+                child: AnimatedBuilder(
+                  animation: _pageController,
+                  builder: (context, _) => _buildRecordPages(reduceMotion),
                 ),
               ),
               Positioned(
@@ -473,11 +863,60 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
     );
   }
 
+  Widget _buildRecordPages(bool reduceMotion) {
+    var baseOffset = 0.0;
+    Track? incomingTrack = _incomingTrack;
+    var incomingDirection = _incomingDirection;
+
+    if (incomingTrack != null && !reduceMotion) {
+      final progress = _pageController.value;
+      baseOffset = incomingDirection * _pageSpan * progress;
+    } else if (_isDragging && _lockedAxis == Axis.vertical && !reduceMotion) {
+      final dragOffset = _rawDragOffset.dy.clamp(-_pageSpan, _pageSpan);
+      if (dragOffset != 0) {
+        incomingDirection = dragOffset < 0 ? -1 : 1;
+        incomingTrack = incomingDirection < 0
+            ? widget.nextTrack
+            : widget.previousTrack;
+        baseOffset = dragOffset;
+      }
+    }
+
+    final incomingOffset = incomingTrack == null
+        ? 0.0
+        : incomingDirection *
+              _pageSpan *
+              ((_incomingTrack == null
+                      ? baseOffset.abs() / _pageSpan
+                      : _pageController.value) -
+                  1);
+    final incomingKey = incomingDirection < 0
+        ? vinylNextRecordPageKey
+        : vinylPreviousRecordPageKey;
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _buildRecordPage(
+          key: vinylCurrentRecordPageKey,
+          track: _baseTrack,
+          verticalOffset: baseOffset,
+          isCurrent: true,
+        ),
+        if (incomingTrack != null)
+          _buildRecordPage(
+            key: incomingKey,
+            track: incomingTrack,
+            verticalOffset: incomingOffset,
+          ),
+      ],
+    );
+  }
+
   Widget _buildRecordPage({
     required Key key,
     required Track track,
     required double verticalOffset,
-    required Duration duration,
     bool isCurrent = false,
   }) {
     final coverSize = widget.size * 0.69;
@@ -518,7 +957,7 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
 
     return AnimatedContainer(
       key: key,
-      duration: duration,
+      duration: Duration.zero,
       curve: Curves.easeOutCubic,
       transform: Matrix4.translationValues(0, verticalOffset, 0),
       child: isCurrent
