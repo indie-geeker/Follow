@@ -1,5 +1,5 @@
 # Build stage
-FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:ed034a8bf0b24ded0cbbac07e17825d8e9ebfe21e308191d0f7421eaf5ad4664 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.401@sha256:e70cdb7f80b0348f5cb85f19a8f670fca061f033d57eed12fa003d58b0e06317 AS build
 WORKDIR /src
 
 # Copy solution and project files
@@ -19,7 +19,7 @@ WORKDIR /src/src/Follow.Api
 RUN dotnet publish -c Release -o /app/publish --no-restore
 
 # Runtime stage
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:1fa23fc4872d95fd71c2833ebe65d7e84a43b2d51a31d119516852f13d9505a7 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.12@sha256:222759b391a1aaf241166672c8f99b2d4ada452e7b5319f3c6e8f265a37b5ad4 AS final
 WORKDIR /app
 
 ARG TARGETARCH
@@ -32,7 +32,7 @@ ARG CHROMAPRINT_ARM64_SHA256=7eaf5d655c4aa172ab28e3c870b8bb61dd2c327ac94de145676
 # digest-pinned runtime image so decoding support cannot silently change.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        curl=8.5.0-2ubuntu10.13 \
+        curl \
         ffmpeg=7:6.1.1-3ubuntu5 \
     && case "$TARGETARCH" in \
         amd64) fpcalc_arch='x86_64'; fpcalc_sha256="$CHROMAPRINT_AMD64_SHA256" ;; \

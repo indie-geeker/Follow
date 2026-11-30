@@ -135,9 +135,27 @@ assert_compose \
   'API container readiness must fail closed through the fingerprint-aware endpoint'
 
 assert_compose \
-  '[.services.postgres.image, .services.redis.image, .services.minio.image] |
+  '[.services.postgres.image, .services.redis.image] |
    all(test("@sha256:[0-9a-f]{64}$"))' \
   'external runtime images must be pinned by immutable digest'
+
+assert_compose \
+  '.services.minio.image == "follow-minio:RELEASE.2025-10-15T17-29-55Z" and
+   (.services.minio.build.context | endswith("/docker/minio")) and
+   .services.minio.build.dockerfile == "Dockerfile" and
+   .services.minio.pull_policy == "build"' \
+  'MinIO must build locally from the pinned official source without pulling the retired image'
+
+if ! rg -q '^FROM .*@sha256:[0-9a-f]{64} AS build$' docker/minio/Dockerfile ||
+  ! rg -q '^FROM .*@sha256:[0-9a-f]{64} AS final$' docker/minio/Dockerfile ||
+  ! rg -q '^ARG MINIO_RELEASE=RELEASE\.2025-10-15T17-29-55Z$' docker/minio/Dockerfile ||
+  ! rg -q '^ARG MINIO_SOURCE_SHA256=[0-9a-f]{64}$' docker/minio/Dockerfile ||
+  ! rg -q 'sha256sum -c -' docker/minio/Dockerfile ||
+  ! rg -q 'go mod verify' docker/minio/Dockerfile ||
+  ! rg -q '/src/LICENSE /src/NOTICE' docker/minio/Dockerfile; then
+  echo 'Docker config check failed: MinIO source/base images must be pinned, verified, and retain license notices' >&2
+  exit 1
+fi
 
 assert_compose \
   '(.services.api.ports | any(
@@ -209,9 +227,9 @@ assert_compose \
   '((.services.admin.build.args // {}) | has("VITE_API_URL")) | not' \
   'admin must not embed a browser-visible API origin at build time'
 
-if ! rg -q '^FROM mcr\.microsoft\.com/dotnet/sdk:10\.0@sha256:[0-9a-f]{64} AS build$' follow-server/Dockerfile ||
-  ! rg -q '^FROM mcr\.microsoft\.com/dotnet/aspnet:10\.0@sha256:[0-9a-f]{64} AS final$' follow-server/Dockerfile ||
-  ! rg -q '^FROM node:20-alpine@sha256:[0-9a-f]{64} AS builder$' follow-admin/Dockerfile ||
+if ! rg -q '^FROM mcr\.microsoft\.com/dotnet/sdk:10\.0\.401@sha256:[0-9a-f]{64} AS build$' follow-server/Dockerfile ||
+  ! rg -q '^FROM mcr\.microsoft\.com/dotnet/aspnet:10\.0\.12@sha256:[0-9a-f]{64} AS final$' follow-server/Dockerfile ||
+  ! rg -q '^FROM node:24\.21\.0-alpine@sha256:[0-9a-f]{64} AS builder$' follow-admin/Dockerfile ||
   ! rg -q '^FROM nginx:alpine@sha256:[0-9a-f]{64} AS production$' follow-admin/Dockerfile; then
   echo 'Docker config check failed: build/runtime base images must use stable versions pinned by digest' >&2
   exit 1
@@ -246,7 +264,8 @@ fi
 
 if ! rg -q 'client_max_body_size 500M;' follow-admin/nginx.conf ||
   ! rg -q 'location \^~ /api/ \{' follow-admin/nginx.conf ||
-  ! rg -q 'proxy_pass http://api:5000' follow-admin/nginx.conf; then
+  ! rg -q 'server api:5000 resolve;' follow-admin/nginx.conf ||
+  ! rg -q 'proxy_pass http://follow_api' follow-admin/nginx.conf; then
   echo 'Docker config check failed: admin Nginx must prioritize same-origin API proxying and allow 500M uploads' >&2
   exit 1
 fi

@@ -10,7 +10,7 @@ const nginx = readFileSync(
 
 test('proxies API media before matching frontend asset extensions', () => {
   assert.match(nginx, /location \^~ \/api\/ \{/)
-  assert.equal((nginx.match(/proxy_pass\s+http:\/\/api:5000/g) ?? []).length, 2)
+  assert.equal((nginx.match(/proxy_pass\s+http:\/\/follow_api/g) ?? []).length, 2)
   assert.match(
     nginx,
     /location ~\* \\.\(js\|css\|png\|jpg\|jpeg\|gif\|ico\|svg\|woff\|woff2\)\$/

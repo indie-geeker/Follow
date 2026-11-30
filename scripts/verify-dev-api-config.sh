@@ -29,8 +29,7 @@ FOLLOW_DEV_COMPOSE_CONTRACT='
   def exact_images($root):
     ([
       .services.postgres.image,
-      .services.redis.image,
-      .services.minio.image
+      .services.redis.image
     ] | all(type == "string" and test("@sha256:[0-9a-f]{64}$"))) and
     ([
       $root.services.postgres.image,
@@ -39,7 +38,9 @@ FOLLOW_DEV_COMPOSE_CONTRACT='
     ] | all(type == "string")) and
     .services.postgres.image == $root.services.postgres.image and
     .services.redis.image == $root.services.redis.image and
-    .services.minio.image == $root.services.minio.image;
+    .services.minio.image == $root.services.minio.image and
+    .services.minio.build == $root.services.minio.build and
+    .services.minio.pull_policy == "build";
 
   def published_ports:
     [
@@ -113,7 +114,9 @@ FOLLOW_DEV_COMPOSE_CONTRACT='
   def development_compose_contract($root):
     .name == "follow-dev" and
     (.services | keys | sort) == ["minio", "postgres", "redis"] and
-    (.services | all(.build == null and .restart == "unless-stopped")) and
+    (.services | all(.restart == "unless-stopped")) and
+    .services.postgres.build == null and
+    .services.redis.build == null and
     exact_images($root) and
     exact_ports and
     exact_volumes and

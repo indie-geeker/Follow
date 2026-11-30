@@ -61,7 +61,7 @@ JWT_SECRET=至少32字符的高熵随机值
 
 ADMIN_USERNAME=admin
 ADMIN_EMAIL=admin@example.com
-ADMIN_PASSWORD=同时包含大小写字母数字和特殊字符的强密码
+ADMIN_PASSWORD=6至128个字符且不含空白或控制字符的密码
 
 MINIO_ROOT_USER=follow
 MINIO_ROOT_PASSWORD=使用随机生成的对象存储强密码
@@ -78,10 +78,12 @@ Admin 与 API 共享 `internal` web 网络，Admin Nginx 只代理 `/api/*`；AP
 ```bash
 docker compose config --quiet
 bash scripts/verify-docker-config.sh
-docker compose build api admin
+docker compose build api admin minio
 ```
 
 任何一步失败都应停止，不要继续迁移。
+
+MinIO 社区镜像仓库当前无法公开拉取，项目通过 `docker/minio/Dockerfile` 构建官方 `RELEASE.2025-10-15T17-29-55Z` 源码。源码归档校验 SHA-256，构建与运行基础镜像固定摘要，并保留上游 LICENSE/NOTICE。首次构建需要访问 GitHub、Go 模块代理和 Alpine 软件源，耗时会增加；后续复用 Docker 构建缓存。根目录、开发依赖与后端独立 Compose 使用同一构建配置，现有 MinIO 数据卷继续挂载在 `/data`。
 
 ## 5. 备份现有数据库
 
