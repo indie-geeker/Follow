@@ -1,3 +1,47 @@
+/* Native scroll areas and teleported controls share the dark-glass palette. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports selector(::-webkit-scrollbar) {
+  /* Use pseudo-elements for matching dimensions and interaction states. */
+  * {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  *::-webkit-scrollbar {
+    width: var(--scrollbar-size);
+    height: var(--scrollbar-size);
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
+  *::-webkit-scrollbar-thumb:active { background: var(--scrollbar-thumb-active); }
+  *::-webkit-scrollbar-corner { background: transparent; }
+}
+
+/* Element Plus hides its native bars; keep that behavior to avoid duplicate bars. */
+.el-scrollbar {
+  --el-scrollbar-bg-color: var(--scrollbar-thumb);
+  --el-scrollbar-opacity: 1;
+  --el-scrollbar-hover-bg-color: var(--scrollbar-thumb-hover);
+  --el-scrollbar-hover-opacity: 1;
+}
+.el-scrollbar__bar {
+  background: var(--scrollbar-track);
+  border-radius: 999px;
+}
+.el-scrollbar__bar.is-vertical { width: var(--scrollbar-size); }
+.el-scrollbar__bar.is-horizontal { height: var(--scrollbar-size); }
+.el-scrollbar__thumb:active { background: var(--scrollbar-thumb-active); }
+
 .action-buttons .el-button {
   min-width: 44px;
   min-height: 44px;
@@ -20,5 +64,75 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Fixed table columns must occlude scrolled text while the surrounding card stays glass. */
+.el-table.el-table--layout-fixed .el-table__inner-wrapper .el-table__cell.el-table-fixed-column--right,
+.el-table.el-table--layout-fixed .el-table__inner-wrapper .el-table__cell.el-table-fixed-column--left {
+  background: #292f4c !important;
+}
+.el-table.el-table--layout-fixed .el-table__inner-wrapper tr:hover > .el-table__cell.el-table-fixed-column--right,
+.el-table.el-table--layout-fixed .el-table__inner-wrapper tr:hover > .el-table__cell.el-table-fixed-column--left {
+  background: #363b5c !important;
+}
+.el-button.is-link, .el-button.is-text { background: transparent; box-shadow: none; }
+.el-dropdown__popper.el-popper, .el-select__popper.el-popper, .el-message-box {
+  background: rgba(35,40,65,.97);
+  border: 1px solid rgba(255,255,255,.2);
+  backdrop-filter: blur(24px);
+}
+.el-dropdown-menu { background: transparent; }
+.el-dialog__body { max-height: 65dvh; overflow-y: auto; }
+.el-dialog__headerbtn { top: 10px; right: 10px; width: 44px; height: 44px; }
+.el-dialog__title { padding-right: 32px; display: block; }
+.el-form-item__label { color: #e5e1f3; }
+.el-button:focus-visible, summary:focus-visible { outline: 2px solid #ddd4ff; outline-offset: 3px; }
+/* Bright semantic fills need dark text; outlined tags keep their tinted labels. */
+.el-tag.el-tag--dark { --el-tag-text-color: #181c31; color: #181c31; }
+.el-button--danger:not(.is-plain):not(.is-link):not(.is-text):not(.is-disabled),
+.el-button--success:not(.is-plain):not(.is-link):not(.is-text):not(.is-disabled),
+.el-button--warning:not(.is-plain):not(.is-link):not(.is-text):not(.is-disabled) { color: #181c31; }
+
+/* Keep list pages within the workspace; only the results scroll. */
+.admin-list-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.admin-list-page > :not(.admin-list-card) { flex-shrink: 0; }
+.admin-list-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 160px;
+}
+.admin-list-card > .el-card__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.admin-list-card > .el-card__body > :not(.el-table):not(.track-results) {
+  flex-shrink: 0;
+}
+.admin-list-card .el-table {
+  flex: 1;
+  min-height: 0;
+}
+.admin-list-card .track-results {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.admin-list-card .el-scrollbar__wrap { overscroll-behavior-y: contain; }
+@media (max-width: 767px) {
+  .admin-list-card .mobile-tracks {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
   }
 }

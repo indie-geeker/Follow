@@ -29,25 +29,31 @@ const router = createRouter({
           path: 'tracks/imports',
           name: 'MusicImports',
           component: () => import('@/views/music/imports/MusicImportListView.vue'),
-          meta: { activeMenu: '/tracks', title: '音乐导入任务' }
+          meta: { activeMenu: '/tracks/imports', title: '音乐导入任务' }
         },
         {
           path: 'tracks/imports/new',
           name: 'MusicImportCreate',
           component: () => import('@/views/music/imports/MusicImportCreateView.vue'),
-          meta: { activeMenu: '/tracks', title: '创建导入任务' }
+          meta: { activeMenu: '/tracks/imports', title: '创建导入任务' }
         },
         {
           path: 'tracks/imports/:jobId',
           name: 'MusicImportDetail',
           component: () => import('@/views/music/imports/MusicImportDetailView.vue'),
-          meta: { activeMenu: '/tracks', title: '导入任务详情' }
+          meta: { activeMenu: '/tracks/imports', title: '导入任务详情' }
+        },
+        {
+          path: 'tracks/imports/folder-upload/:uploadId?',
+          name: 'MusicImportFolderUpload',
+          component: () => import('@/views/music/imports/MusicImportFolderUploadView.vue'),
+          meta: { activeMenu: '/tracks/imports', title: '上传音乐文件夹' }
         },
         {
           path: 'tracks/imports/:jobId/review',
           name: 'MusicImportReview',
           component: () => import('@/views/music/imports/MusicImportReviewView.vue'),
-          meta: { activeMenu: '/tracks', title: '重复曲目人工复核' }
+          meta: { activeMenu: '/tracks/imports', title: '重复曲目人工复核' }
         },
         {
           path: 'artists',

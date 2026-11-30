@@ -28,13 +28,26 @@ public class UserAccountServiceTests
     }
 
     [Fact]
-    public async Task PublicRegistration_RejectsWeakPassword()
+    public async Task PublicRegistration_AcceptsPasswordWithoutCharacterMix()
+    {
+        await using var context = CreateContext();
+        var service = CreateAuthService(context);
+
+        var response = await service.RegisterAsync(
+            new RegisterRequest("member", "member@example.com", "password"));
+
+        Assert.Equal("member", response.User.Username);
+        Assert.Equal("hashed:password", (await context.Users.SingleAsync()).PasswordHash);
+    }
+
+    [Fact]
+    public async Task PublicRegistration_RejectsTooShortPassword()
     {
         await using var context = CreateContext();
         var service = CreateAuthService(context);
 
         await Assert.ThrowsAsync<ArgumentException>(() => service.RegisterAsync(
-            new RegisterRequest("member", "member@example.com", "password")));
+            new RegisterRequest("member", "member@example.com", "short")));
     }
 
     [Fact]

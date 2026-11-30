@@ -24,6 +24,8 @@
       class="sidebar"
       :class="{ 'is-mobile-open': mobileNavOpen }"
       aria-label="管理后台主导航"
+      :inert="isMobile && !mobileNavOpen"
+      :aria-hidden="isMobile && !mobileNavOpen"
     >
       <div class="logo">
         <div class="logo-icon">
@@ -37,27 +39,31 @@
         class="sidebar-menu"
         @select="closeMobileNav"
       >
-        <el-menu-item index="/">
+        <el-menu-item index="/" aria-label="仪表盘" title="仪表盘">
           <el-icon><DataAnalysis /></el-icon>
           <span>仪表盘</span>
         </el-menu-item>
-        <el-menu-item index="/tracks">
+        <el-menu-item index="/tracks" aria-label="曲目管理" title="曲目管理">
           <el-icon><Headset /></el-icon>
           <span>曲目管理</span>
         </el-menu-item>
-        <el-menu-item index="/artists">
+        <el-menu-item index="/tracks/imports" aria-label="导入任务" title="导入任务">
+          <el-icon><FolderOpened /></el-icon>
+          <span>导入任务</span>
+        </el-menu-item>
+        <el-menu-item index="/artists" aria-label="艺术家" title="艺术家">
           <el-icon><User /></el-icon>
           <span>艺术家</span>
         </el-menu-item>
-        <el-menu-item index="/albums">
+        <el-menu-item index="/albums" aria-label="专辑" title="专辑">
           <el-icon><Collection /></el-icon>
           <span>专辑</span>
         </el-menu-item>
-        <el-menu-item index="/tags">
+        <el-menu-item index="/tags" aria-label="标签管理" title="标签管理">
           <el-icon><PriceTag /></el-icon>
           <span>标签管理</span>
         </el-menu-item>
-        <el-menu-item index="/users">
+        <el-menu-item index="/users" aria-label="用户管理" title="用户管理">
           <el-icon><UserFilled /></el-icon>
           <span>用户管理</span>
         </el-menu-item>
@@ -68,7 +74,7 @@
       </div>
     </el-aside>
     
-    <el-container class="main-container">
+    <el-container class="main-container" :inert="isMobile && mobileNavOpen">
       <el-header class="header">
         <div class="header-left">
           <el-button
@@ -77,7 +83,8 @@
             aria-label="打开导航菜单"
             aria-controls="admin-sidebar"
             :aria-expanded="mobileNavOpen"
-            @click="mobileNavOpen = true"
+            ref="menuButton"
+            @click="openMobileNav"
           >
             <el-icon><Expand /></el-icon>
           </el-button>
@@ -115,7 +122,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
@@ -128,13 +135,26 @@ import {
   ArrowDown,
   SwitchButton,
   PriceTag,
-  Expand
+  Expand,
+  FolderOpened
 } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const mobileNavOpen = ref(false)
+const isMobile = ref(window.matchMedia('(max-width: 767px)').matches)
+const mobileQuery = window.matchMedia('(max-width: 767px)')
+const menuButton = ref<{ $el: HTMLElement } | null>(null)
+function updateMobileLayout(event: MediaQueryListEvent) {
+  isMobile.value = event.matches
+  if (!event.matches) mobileNavOpen.value = false
+}
+async function openMobileNav() {
+  mobileNavOpen.value = true
+  await nextTick()
+  document.querySelector<HTMLElement>('#admin-sidebar [role=menuitem]')?.focus()
+}
 
 const activeMenu = computed(() => (
   typeof route.meta.activeMenu === 'string' ? route.meta.activeMenu : route.path
@@ -166,7 +186,9 @@ async function handleCommand(command: string) {
 }
 
 function closeMobileNav() {
+  const wasOpen = mobileNavOpen.value
   mobileNavOpen.value = false
+  if (wasOpen) void nextTick(() => menuButton.value?.$el.focus())
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -179,16 +201,19 @@ watch(() => route.path, closeMobileNav)
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
+  mobileQuery.addEventListener('change', updateMobileLayout)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
+  mobileQuery.removeEventListener('change', updateMobileLayout)
 })
 </script>
 
 <style scoped>
 .admin-layout {
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: linear-gradient(-45deg, #1a1a2e, #16213e, #0f3460, #533483);
   background-size: 400% 400%;
@@ -388,6 +413,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   position: relative;
   flex: 1;
+  min-width: 0;
 }
 
 /* Header */
@@ -484,6 +510,7 @@ onBeforeUnmount(() => {
 /* Main Content */
 .main-content {
   flex: 1;
+  min-height: 0;
   padding: 24px;
   overflow-y: auto;
   background: transparent;

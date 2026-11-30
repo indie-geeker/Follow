@@ -11,10 +11,10 @@ namespace Follow.Api.Tests;
 public class AdminAccountInitializerTests
 {
     [Fact]
-    public async Task InitializeAsync_CreatesConfiguredAdministrator()
+    public async Task InitializeAsync_CreatesConfiguredAdministratorWithoutCharacterMix()
     {
         await using var context = CreateContext();
-        var initializer = CreateInitializer(context);
+        var initializer = CreateInitializer(context, password: "password");
 
         await initializer.InitializeAsync();
 
@@ -22,7 +22,7 @@ public class AdminAccountInitializerTests
         Assert.Equal("follow.admin", admin.Username);
         Assert.Equal("admin@follow.local", admin.Email);
         Assert.Equal(UserRole.Admin, admin.Role);
-        Assert.Equal("hashed:BootstrapStrong!2026", admin.PasswordHash);
+        Assert.Equal("hashed:password", admin.PasswordHash);
     }
 
     [Fact]
@@ -155,14 +155,15 @@ public class AdminAccountInitializerTests
 
     private static AdminAccountInitializer CreateInitializer(
         FollowDbContext context,
-        IPasswordHasher? passwordHasher = null) => new(
+        IPasswordHasher? passwordHasher = null,
+        string password = "BootstrapStrong!2026") => new(
         context,
         passwordHasher ?? new TestPasswordHasher(),
         Options.Create(new AdminAccountOptions
         {
             Username = "  Follow.Admin ",
             Email = " ADMIN@Follow.Local ",
-            Password = "BootstrapStrong!2026"
+            Password = password
         }));
 
     private static FollowDbContext CreateContext(params IInterceptor[] interceptors)

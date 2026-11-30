@@ -1,5 +1,5 @@
 <template>
-  <div class="tags-view">
+  <div class="tags-view admin-list-page">
     <div class="page-header">
       <div class="header-left">
         <p class="page-subtitle">管理音乐标签分类</p>
@@ -9,8 +9,9 @@
       </el-button>
     </div>
 
-    <el-card class="content-card">
+    <el-card class="content-card admin-list-card">
       <el-table
+        height="100%"
         :data="tags"
         v-loading="loading"
         empty-text="暂无标签"

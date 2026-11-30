@@ -1,5 +1,5 @@
 <template>
-  <div class="artists-view">
+  <div class="artists-view admin-list-page">
     <div class="page-header">
       <div class="header-left">
         <p class="page-subtitle">管理音乐创作者信息</p>
@@ -10,8 +10,9 @@
       </el-button>
     </div>
 
-    <el-card class="content-card">
+    <el-card class="content-card admin-list-card">
       <el-table
+        height="100%"
         :data="artists"
         v-loading="loading"
         empty-text="暂无艺术家"

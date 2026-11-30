@@ -275,13 +275,8 @@ class _LoginPageState extends ConsumerState<LoginPage>
                   if (!_isLogin && (v.length < 6 || v.length > 128)) {
                     return '密码必须为6-128个字符';
                   }
-                  if (!_isLogin &&
-                      (!RegExp(r'[A-Z]').hasMatch(v) ||
-                          !RegExp(r'[a-z]').hasMatch(v) ||
-                          !RegExp(r'[0-9]').hasMatch(v) ||
-                          !RegExp(r'[^A-Za-z0-9]').hasMatch(v) ||
-                          RegExp(r'\s').hasMatch(v))) {
-                    return '密码需包含大小写字母、数字和特殊字符，且不能有空格';
+                  if (!_isLogin && RegExp(r'\s').hasMatch(v)) {
+                    return '密码不能包含空白字符';
                   }
                   return null;
                 },

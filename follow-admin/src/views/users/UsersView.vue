@@ -1,5 +1,5 @@
 <template>
-  <div class="users-view">
+  <div class="users-view admin-list-page">
     <div class="page-header">
       <div class="header-left">
         <p class="page-subtitle">管理系统用户</p>
@@ -9,8 +9,9 @@
       </el-button>
     </div>
 
-    <el-card class="content-card">
+    <el-card class="content-card admin-list-card">
       <el-table
+        height="100%"
         :data="users"
         v-loading="loading"
         empty-text="暂无用户"
@@ -139,7 +140,7 @@
             type="password"
             show-password
             autocomplete="new-password"
-            placeholder="至少 6 位，包含大小写、数字和特殊字符"
+            placeholder="6–128 个字符，不能包含空白字符"
           >
             <template #append>
               <el-button :icon="Refresh" aria-label="重新生成临时密码" @click="refreshTemporaryPassword" />

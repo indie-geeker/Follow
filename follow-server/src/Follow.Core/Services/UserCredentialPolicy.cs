@@ -82,14 +82,6 @@ public static partial class UserCredentialPolicy
         {
             throw new ArgumentException("密码不能包含空白或控制字符");
         }
-
-        if (!password.Any(char.IsUpper) ||
-            !password.Any(char.IsLower) ||
-            !password.Any(char.IsDigit) ||
-            !password.Any(character => !char.IsLetterOrDigit(character)))
-        {
-            throw new ArgumentException("密码必须同时包含大写字母、小写字母、数字和特殊字符");
-        }
     }
 
     [GeneratedRegex(@"\A[\p{L}\p{N}][\p{L}\p{N}._-]{1,30}[\p{L}\p{N}]\z", RegexOptions.CultureInvariant)]

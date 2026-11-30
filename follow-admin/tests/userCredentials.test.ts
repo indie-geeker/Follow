@@ -26,8 +26,25 @@ test('validates the shared email and password contract', () => {
   assert.ok(validateEmail('not-an-email'))
   assert.equal(validatePassword('Aa1!bc'), null)
   assert.match(validatePassword('Aa1!b') ?? '', /6-128/)
-  assert.match(validatePassword('NoSpecialPassword2026') ?? '', /特殊字符/)
-  assert.match(validatePassword('Aa1! bc') ?? '', /空白字符/)
+  assert.equal(validatePassword('NoSpecialPassword2026'), null)
+  assert.match(validatePassword('Aa1! bc') ?? '', /空白或控制字符/)
+  assert.match(validatePassword('abc\u0000def') ?? '', /空白或控制字符/)
+  assert.equal(validatePassword('a'.repeat(128)), null)
+  assert.match(validatePassword('a'.repeat(129)) ?? '', /6-128/)
+})
+
+test('accepts passwords without a required character mix', () => {
+  for (const password of [
+    'abcdef',
+    'ABCDEF',
+    '123456',
+    '!!!!!!',
+    'lowercaseonly!2026',
+    'UPPERCASEONLY!2026',
+    'NoDigitsHere!Pass'
+  ]) {
+    assert.equal(validatePassword(password), null, password)
+  }
 })
 
 test('generates a strong temporary password', () => {
@@ -35,5 +52,9 @@ test('generates a strong temporary password', () => {
 
   assert.equal(password.length, 6)
   assert.equal(validatePassword(password), null)
+  assert.match(password, /[A-Z]/)
+  assert.match(password, /[a-z]/)
+  assert.match(password, /[0-9]/)
+  assert.match(password, /[^A-Za-z0-9]/)
   assert.throws(() => generateTemporaryPassword(5), /6-128/)
 })

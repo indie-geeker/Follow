@@ -4,13 +4,21 @@
     :page-size="pageSize"
     :total="total"
     :pager-count="5"
-    layout="total, prev, pager, next"
+    :layout="compact ? 'prev, slot, next' : 'total, prev, pager, next'"
     class="admin-pagination"
     @current-change="emit('current-change', $event)"
-  />
+  >
+    <span class="compact-page" aria-live="polite">{{ currentPage }} / {{ Math.max(1, Math.ceil(total / pageSize)) }}</span>
+  </el-pagination>
 </template>
 
 <script setup lang="ts">
+import { ref, onMounted, onBeforeUnmount } from 'vue'
+const query = window.matchMedia('(max-width: 479px)')
+const compact = ref(query.matches)
+function updateCompact(event: MediaQueryListEvent) { compact.value = event.matches }
+onMounted(() => query.addEventListener('change', updateCompact))
+onBeforeUnmount(() => query.removeEventListener('change', updateCompact))
 const currentPage = defineModel<number>('currentPage', { required: true })
 
 defineProps<{
@@ -24,6 +32,8 @@ const emit = defineEmits<{
 </script>
 
 <style scoped>
+.compact-page { padding: 0 18px; color: #e5dff5; font-variant-numeric: tabular-nums; }
+
 .admin-pagination {
   justify-content: flex-end;
   padding: 16px 20px;

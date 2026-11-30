@@ -35,8 +35,51 @@
   --transition-normal: 0.3s ease;
   --transition-slow: 0.5s ease;
 
+  --scrollbar-size: 8px;
+  --scrollbar-track: rgba(16, 20, 40, 0.16);
+  --scrollbar-thumb: rgba(189, 178, 255, 0.42);
+  --scrollbar-thumb-hover: rgba(189, 178, 255, 0.68);
+  --scrollbar-thumb-active: rgba(211, 203, 255, 0.86);
+
   --gradient-users: linear-gradient(135deg, #667eea, #764ba2);
   --gradient-tracks: linear-gradient(135deg, #f093fb, #f5576c);
   --gradient-artists: linear-gradient(135deg, #4facfe, #00f2fe);
   --gradient-albums: linear-gradient(135deg, #43e97b, #38f9d7);
+}
+
+/* Shared dark-glass controls: decorative light remains behind readable surfaces. */
+:root {
+  --el-color-primary: #bdb2ff;
+  --el-color-primary-light-3: #d3cbff;
+  --el-color-primary-light-5: #8f82d2;
+  --el-color-primary-light-7: #4b456d;
+  --el-color-primary-light-8: #373453;
+  --el-color-primary-light-9: #2d2b47;
+  --el-color-primary-dark-2: #a599ef;
+  --el-color-success: #8ee5bc;
+  --el-color-success-light-9: #203e39;
+  --el-color-warning: #f8d58b;
+  --el-color-warning-light-9: #443827;
+  --el-color-danger: #ffb4bf;
+  --el-color-danger-light-9: #482b3a;
+  --el-color-info: #c6c5da;
+  --el-color-info-light-9: #33364c;
+  --el-bg-color: #252b45;
+  --el-bg-color-overlay: #292e4a;
+  --el-bg-color-page: #191e35;
+  --el-text-color-primary: #f5f3ff;
+  --el-text-color-regular: #ddd9ee;
+  --el-text-color-secondary: #c2bed7;
+  --el-text-color-placeholder: #b5b1ca;
+  --el-text-color-disabled: #88879b;
+  --el-border-color: #565974;
+  --el-border-color-light: #444963;
+  --el-border-color-lighter: #393f59;
+  --el-fill-color-blank: rgba(255,255,255,.045);
+  --el-fill-color: #343954;
+  --el-fill-color-light: #3a3e5c;
+  --el-fill-color-lighter: #333853;
+  --el-fill-color-extra-light: #2a304b;
+  --el-fill-color-dark: #20263d;
+  --el-mask-color: rgba(20,24,44,.78);
 }

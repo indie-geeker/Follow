@@ -1,5 +1,5 @@
 <template>
-  <div class="albums-view">
+  <div class="albums-view admin-list-page">
     <div class="page-header">
       <div class="header-left">
         <p class="page-subtitle">管理音乐专辑</p>
@@ -10,8 +10,9 @@
       </el-button>
     </div>
 
-    <el-card class="content-card">
+    <el-card class="content-card admin-list-card">
       <el-table
+        height="100%"
         :data="albums"
         v-loading="loading"
         empty-text="暂无专辑"

@@ -32,15 +32,8 @@ export function validatePassword(value: string): string | null {
     return '密码长度必须为 6-128 个字符'
   }
 
-  if (/\s/u.test(value)) {
-    return '密码不能包含空白字符'
-  }
-
-  if (!/\p{Lu}/u.test(value) ||
-      !/\p{Ll}/u.test(value) ||
-      !/\p{N}/u.test(value) ||
-      !/[^\p{L}\p{N}]/u.test(value)) {
-    return '密码必须同时包含大写字母、小写字母、数字和特殊字符'
+  if (/[\s\p{Cc}]/u.test(value)) {
+    return '密码不能包含空白或控制字符'
   }
 
   return null
