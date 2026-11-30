@@ -7,6 +7,8 @@ import type {
   MusicImportBatchListResponse,
   MusicImportBatchStatus,
   MusicImportCapabilities,
+  MusicImportDirectoryPage,
+  MusicImportDirectoryParams,
   MusicImportItemListParams,
   MusicImportItemListResponse,
   MusicImportLockRequest,
@@ -48,6 +50,11 @@ export function createMusicImportApi(client: Pick<AxiosInstance, 'get' | 'post' 
   return {
     async getCapabilities(): Promise<MusicImportCapabilities> {
       const response = await client.get<MusicImportCapabilities>(`${BASE_PATH}/capabilities`)
+      return response.data
+    },
+
+    async listDirectories(params: MusicImportDirectoryParams): Promise<MusicImportDirectoryPage> {
+      const response = await client.get<MusicImportDirectoryPage>(`${BASE_PATH}/directories`, { params })
       return response.data
     },
 

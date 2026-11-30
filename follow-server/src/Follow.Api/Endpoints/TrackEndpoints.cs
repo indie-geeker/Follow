@@ -134,7 +134,7 @@ public static class TrackEndpoints
         AudioFingerprintCapabilityState fingerprintCapability,
         CancellationToken cancellationToken)
     {
-        if (!fingerprintCapability.CanIngest(settings.Enabled))
+        if (!fingerprintCapability.CanIngest(settings.IngestionEnabled))
         {
             return Results.Json(
                 new

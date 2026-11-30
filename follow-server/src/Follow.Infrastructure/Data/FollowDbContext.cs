@@ -23,6 +23,9 @@ public class FollowDbContext : DbContext
     public DbSet<StorageDeletionJob> StorageDeletionJobs => Set<StorageDeletionJob>();
     public DbSet<MusicImportBatch> MusicImportBatches => Set<MusicImportBatch>();
     public DbSet<MusicImportItem> MusicImportItems => Set<MusicImportItem>();
+    public DbSet<MusicImportFolderUpload> MusicImportFolderUploads => Set<MusicImportFolderUpload>();
+    public DbSet<MusicImportUploadFile> MusicImportUploadFiles => Set<MusicImportUploadFile>();
+    public DbSet<MusicImportUploadPart> MusicImportUploadParts => Set<MusicImportUploadPart>();
     public DbSet<MusicImportReviewGroup> MusicImportReviewGroups => Set<MusicImportReviewGroup>();
     public DbSet<TrackAudioRevision> TrackAudioRevisions => Set<TrackAudioRevision>();
 
@@ -85,6 +88,33 @@ public class FollowDbContext : DbContext
                 .IsUnique()
                 .HasDatabaseName("UX_MusicImportBatches_RequestedByUser_ClientRequestId");
             entity.HasIndex(e => new { e.Status, e.LeaseExpiresAt });
+        });
+
+        modelBuilder.Entity<MusicImportFolderUpload>(entity =>
+        {
+            entity.HasOne(e => e.Batch).WithOne(e => e.FolderUpload)
+                .HasForeignKey<MusicImportFolderUpload>(e => e.Id).OnDelete(DeleteBehavior.Cascade);
+            entity.Property(e => e.FolderName).HasMaxLength(128);
+            entity.Property(e => e.Version).IsConcurrencyToken();
+            entity.HasIndex(e => new { e.ClosedAt, e.CompletedAt, e.ExpiresAt });
+        });
+        modelBuilder.Entity<MusicImportUploadFile>(entity =>
+        {
+            entity.HasOne(e => e.Upload).WithMany(e => e.Files)
+                .HasForeignKey(e => e.UploadId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.Item).WithOne()
+                .HasForeignKey<MusicImportUploadFile>(e => e.Id).OnDelete(DeleteBehavior.Cascade);
+            entity.Property(e => e.RelativePath).HasMaxLength(1024);
+            entity.Property(e => e.Version).IsConcurrencyToken();
+            entity.HasIndex(e => new { e.UploadId, e.RelativePath }).IsUnique();
+        });
+        modelBuilder.Entity<MusicImportUploadPart>(entity =>
+        {
+            entity.HasOne(e => e.File).WithMany(e => e.Parts)
+                .HasForeignKey(e => e.FileId).OnDelete(DeleteBehavior.Cascade);
+            entity.Property(e => e.Sha256).HasMaxLength(64);
+            entity.Property(e => e.ObjectPath).HasMaxLength(1024);
+            entity.HasIndex(e => new { e.FileId, e.PartNumber }).IsUnique();
         });
 
         modelBuilder.Entity<MusicImportItem>(entity =>
@@ -383,6 +413,12 @@ public class FollowDbContext : DbContext
 
                 switch (entry.Entity)
                 {
+                    case MusicImportFolderUpload upload:
+                        upload.Version++;
+                        break;
+                    case MusicImportUploadFile uploadFile:
+                        uploadFile.Version++;
+                        break;
                     case MusicImportBatch batch:
                         batch.Version++;
                         break;

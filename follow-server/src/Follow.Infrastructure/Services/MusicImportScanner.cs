@@ -39,14 +39,10 @@ public sealed class MusicImportScanner
         ValidateScanLease(batch, leaseOwner);
 
         var root = MusicImportPathPolicy.Resolve(_settings.SourceRoot, string.Empty);
-        var selected = MusicImportPathPolicy.Resolve(
+        var selected = MusicImportPathPolicy.ResolveExistingDirectory(
             _settings.SourceRoot,
             batch.RelativeDirectory,
             _settings.MaximumRelativePathLength);
-        EnsureSafeDirectoryChain(root.FullPath, selected.RelativePath);
-
-        if (!Directory.Exists(selected.FullPath))
-            throw new DirectoryNotFoundException("The configured import directory is unavailable.");
 
         batch.ScanStartedAt ??= DateTime.UtcNow;
         if (leaseOwner != null)
@@ -304,24 +300,6 @@ public sealed class MusicImportScanner
             throw new InvalidOperationException("Music library import is disabled.");
         if (_settings.ScanBatchSize < 1)
             throw new InvalidOperationException("Music import scan batch size must be positive.");
-    }
-
-    private static void EnsureSafeDirectoryChain(string root, string relativeDirectory)
-    {
-        var current = new DirectoryInfo(root);
-        if (!current.Exists)
-            throw new DirectoryNotFoundException("The configured import source is unavailable.");
-        if (MusicImportPathPolicy.IsReparsePoint(current))
-            throw new InvalidOperationException("The configured import source cannot be a reparse point.");
-
-        foreach (var segment in relativeDirectory.Split('/', StringSplitOptions.RemoveEmptyEntries))
-        {
-            current = new DirectoryInfo(Path.Combine(current.FullName, segment));
-            if (!current.Exists)
-                throw new DirectoryNotFoundException("The selected import directory is unavailable.");
-            if (MusicImportPathPolicy.IsReparsePoint(current))
-                throw new InvalidOperationException("Import directory reparse points are not allowed.");
-        }
     }
 
     internal static DateTime NormalizeDatabaseTimestamp(DateTime timestampUtc)

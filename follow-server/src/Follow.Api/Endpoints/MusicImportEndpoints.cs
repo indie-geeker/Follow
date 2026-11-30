@@ -24,6 +24,7 @@ public static class MusicImportEndpoints
             .DisableAntiforgery();
         group.MapGet("/music-imports", GetBatches).WithName("GetMusicImports");
         group.MapGet("/music-imports/capabilities", GetCapabilities).WithName("GetMusicImportCapabilities");
+        group.MapGet("/music-imports/directories", GetDirectories).WithName("GetMusicImportDirectories");
         group.MapGet("/music-imports/{id:guid}", GetBatch).WithName("GetMusicImport");
         group.MapGet("/music-imports/{id:guid}/items", GetItems).WithName("GetMusicImportItems");
         group.MapMethods(
@@ -136,7 +137,35 @@ public static class MusicImportEndpoints
             fingerprint.Version,
             fingerprint.Algorithm,
             fingerprint.ErrorCode,
-            fingerprint.ErrorMessage));
+            fingerprint.ErrorMessage,
+            settings.BrowserUploadsEnabled,
+            settings.BrowserUploadsEnabled && fingerprintCapability.CanIngest(true),
+            settings.MaximumFileBytes));
+    }
+
+    private static IResult GetDirectories(
+        MusicImportDirectoryBrowser browser,
+        string? relativeDirectory = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return Results.Ok(browser.Browse(relativeDirectory ?? "", page, pageSize, cancellationToken));
+        }
+        catch (DirectoryNotFoundException exception)
+        {
+            return Results.NotFound(ApiResponse.Error(404, exception.Message));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.Json(ApiResponse.Error(403, "服务器没有读取该音乐目录的权限。"), statusCode: 403);
+        }
+        catch (IOException)
+        {
+            return Results.Json(ApiResponse.Error(503, "音乐目录暂时无法读取，请稍后重试。"), statusCode: 503);
+        }
     }
 
     private static async Task<IResult> GetBatch(

@@ -49,6 +49,10 @@ var musicImportOptions = builder.Configuration
     .Get<MusicImportOptions>() ?? new MusicImportOptions();
 var musicImportSettings = musicImportOptions.ToRuntimeSettings();
 builder.Services.AddSingleton(musicImportSettings);
+builder.Services.AddSingleton<MusicImportDirectoryBrowser>();
+builder.Services.AddSingleton<MusicImportUploadGate>();
+builder.Services.AddScoped<MusicImportFolderUploadService>();
+builder.Services.AddHostedService<MusicImportUploadCleanupWorker>();
 builder.Services.AddScoped<MusicImportScanner>();
 builder.Services.AddScoped<IMusicImportSourceReader, MusicImportSourceReader>();
 builder.Services.AddScoped<MusicImportAnalysisProcessor>();
@@ -178,6 +182,7 @@ app.MapUserMusicEndpoints();
 app.MapAdminEndpoints();
 app.MapTagEndpoints();
 app.MapMusicImportEndpoints();
+app.MapMusicImportFolderUploadEndpoints();
 
 // Health check endpoint
 app.MapGet("/health", () => Results.Ok(new { status = "healthy", timestamp = DateTime.UtcNow }))

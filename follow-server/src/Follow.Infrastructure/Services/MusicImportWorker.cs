@@ -61,7 +61,7 @@ public sealed class MusicImportWorker : BackgroundService
     public async Task<bool> RunIterationAsync(
         CancellationToken cancellationToken = default)
     {
-        if (!_settings.Enabled) return false;
+        if (!_settings.IngestionEnabled) return false;
 
         await using var scope = _scopeFactory.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<FollowDbContext>();
@@ -921,6 +921,7 @@ public sealed class MusicImportWorker : BackgroundService
                 item.Stage != MusicImportItemStage.Analyzed &&
                 item.Stage != MusicImportItemStage.Grouped &&
                 item.Stage != MusicImportItemStage.AwaitingReview &&
+                item.Stage != MusicImportItemStage.Uploading &&
                 item.Batch.Status == MusicImportBatchStatus.Analyzing)
             .OrderBy(item => item.NextAttemptAt)
             .ThenBy(item => item.CreatedAt)
@@ -940,6 +941,7 @@ public sealed class MusicImportWorker : BackgroundService
                     item.Stage != MusicImportItemStage.Analyzed &&
                     item.Stage != MusicImportItemStage.Grouped &&
                     item.Stage != MusicImportItemStage.AwaitingReview &&
+                    item.Stage != MusicImportItemStage.Uploading &&
                     item.Batch.Status == MusicImportBatchStatus.Analyzing)
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(item => item.Status, MusicImportItemStatus.Processing)
@@ -965,7 +967,7 @@ public sealed class MusicImportWorker : BackgroundService
             tracked.NextAttemptAt > now ||
             tracked.Stage is MusicImportItemStage.Analyzed or
                 MusicImportItemStage.Grouped or
-                MusicImportItemStage.AwaitingReview ||
+                MusicImportItemStage.AwaitingReview or MusicImportItemStage.Uploading ||
             tracked.Batch.Status != MusicImportBatchStatus.Analyzing)
         {
             return null;
@@ -1000,6 +1002,7 @@ public sealed class MusicImportWorker : BackgroundService
             .ThenBy(candidate => candidate.Id)
             .FirstOrDefaultAsync(candidate =>
                 candidate.Status == MusicImportBatchStatus.Analyzing &&
+                (candidate.FolderUpload == null || candidate.FolderUpload.CompletedAt != null) &&
                 !candidate.Items.Any(item =>
                     (item.Status == MusicImportItemStatus.Pending ||
                      item.Status == MusicImportItemStatus.Processing) &&

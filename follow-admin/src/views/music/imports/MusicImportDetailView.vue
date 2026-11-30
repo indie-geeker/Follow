@@ -29,6 +29,9 @@
           <p>{{ batchSourceDescription }}</p>
         </div>
         <div class="batch-actions">
+          <el-button v-if="batch.folderUploadId" @click="router.push({ name: 'MusicImportFolderUpload', params: { uploadId: batch.folderUploadId } })">
+            查看 / 继续上传
+          </el-button>
           <el-button
             v-if="batch.status === 'awaitingReview'"
             type="primary"
@@ -115,6 +118,7 @@
         </div>
 
         <el-table
+          max-height="min(55dvh, 640px)"
           v-loading="itemsLoading"
           :data="items"
           empty-text="扫描后将在此显示文件"
@@ -384,7 +388,7 @@ function displayDirectory(relativeDirectory: string): string {
 
 function displayBatchSource(value: MusicImportBatchDetail): string {
   return value.sourceKind === 'browserStaging'
-    ? '浏览器上传暂存'
+    ? (value.folderUploadId ? `文件夹上传：${value.relativeDirectory}` : '浏览器上传暂存')
     : displayDirectory(value.relativeDirectory)
 }
 

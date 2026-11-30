@@ -203,6 +203,51 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.ToTable("MusicImportBatches");
                 });
 
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportFolderUpload", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("ExpectedBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("ExpectedFileCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FolderName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("ManifestSealedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClosedAt", "CompletedAt", "ExpiresAt");
+
+                    b.ToTable("MusicImportFolderUploads");
+                });
+
             modelBuilder.Entity("Follow.Core.Entities.MusicImportItem", b =>
                 {
                     b.Property<Guid>("Id")
@@ -478,6 +523,94 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.HasIndex("Status", "Version");
 
                     b.ToTable("MusicImportReviewGroups");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadFile", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CleanupQueuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CompletionLeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("LastModifiedMilliseconds")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Length")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("RelativePath")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UploadId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UploadId", "RelativePath")
+                        .IsUnique();
+
+                    b.ToTable("MusicImportUploadFiles");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadPart", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("FileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Length")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ObjectPath")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<int>("PartNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("StoredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FileId", "PartNumber")
+                        .IsUnique();
+
+                    b.ToTable("MusicImportUploadParts");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.PlayHistory", b =>
@@ -1088,6 +1221,17 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Navigation("RequestedByUser");
                 });
 
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportFolderUpload", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.MusicImportBatch", "Batch")
+                        .WithOne("FolderUpload")
+                        .HasForeignKey("Follow.Core.Entities.MusicImportFolderUpload", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Batch");
+                });
+
             modelBuilder.Entity("Follow.Core.Entities.MusicImportItem", b =>
                 {
                     b.HasOne("Follow.Core.Entities.MusicImportBatch", "Batch")
@@ -1143,6 +1287,36 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Navigation("ExistingTrack");
 
                     b.Navigation("RecommendedItem");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadFile", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.MusicImportItem", "Item")
+                        .WithOne()
+                        .HasForeignKey("Follow.Core.Entities.MusicImportUploadFile", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Follow.Core.Entities.MusicImportFolderUpload", "Upload")
+                        .WithMany("Files")
+                        .HasForeignKey("UploadId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Item");
+
+                    b.Navigation("Upload");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadPart", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.MusicImportUploadFile", "File")
+                        .WithMany("Parts")
+                        .HasForeignKey("FileId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("File");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.PlayHistory", b =>
@@ -1289,9 +1463,16 @@ namespace Follow.Infrastructure.Data.Migrations
 
             modelBuilder.Entity("Follow.Core.Entities.MusicImportBatch", b =>
                 {
+                    b.Navigation("FolderUpload");
+
                     b.Navigation("Items");
 
                     b.Navigation("ReviewGroups");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportFolderUpload", b =>
+                {
+                    b.Navigation("Files");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.MusicImportReviewGroup", b =>
@@ -1299,6 +1480,11 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Navigation("AudioRevisions");
 
                     b.Navigation("Items");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadFile", b =>
+                {
+                    b.Navigation("Parts");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.Playlist", b =>

@@ -12,6 +12,7 @@ public static class RateLimitPolicies
     public const string Refresh = "refresh";
     public const string Api = "api";
     public const string Upload = "upload";
+    public const string FolderUpload = "folder-upload";
     public const string Stream = "stream";
 }
 
@@ -45,7 +46,8 @@ public static class RateLimitConfiguration
                 "RateLimiting:Api:WindowSeconds",
                 60);
             options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
-                context.Request.Path.StartsWithSegments("/api")
+                context.Request.Path.StartsWithSegments("/api") &&
+                context.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName != RateLimitPolicies.FolderUpload
                     ? RateLimitPartition.GetFixedWindowLimiter(
                         RateLimitPartitionKey.ForUserOrIp(context),
                         _ => new FixedWindowRateLimiterOptions
@@ -123,6 +125,9 @@ public static class RateLimitConfiguration
             var streamLimit = configuration.GetValue(
                 "RateLimiting:Stream:PermitLimit",
                 3);
+            options.AddPolicy(RateLimitPolicies.FolderUpload, context =>
+                RateLimitPartition.GetConcurrencyLimiter(RateLimitPartitionKey.ForUserOrIp(context),
+                    _ => new ConcurrencyLimiterOptions { PermitLimit = 3, QueueLimit = 0 }));
             options.AddPolicy(RateLimitPolicies.Stream, context =>
                 RateLimitPartition.GetConcurrencyLimiter(
                     RateLimitPartitionKey.ForUserOrIp(context),

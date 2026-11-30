@@ -59,6 +59,30 @@ export interface MusicImportCapabilities {
   fingerprintAlgorithm: number
   fingerprintErrorCode: string | null
   fingerprintErrorMessage: string | null
+  browserUploadsEnabled: boolean
+  canUpload: boolean
+  maximumUploadFileBytes: number
+}
+
+export interface MusicImportDirectory {
+  name: string
+  relativePath: string
+}
+
+export interface MusicImportDirectoryPage {
+  relativeDirectory: string
+  parentRelativeDirectory: string | null
+  directories: MusicImportDirectory[]
+  totalCount: number
+  page: number
+  pageSize: number
+  totalPages: number
+}
+
+export interface MusicImportDirectoryParams {
+  relativeDirectory: string
+  page: number
+  pageSize: number
 }
 
 export interface MusicImportPhaseProgress {
@@ -248,6 +272,7 @@ export interface MusicImportBatchSummary {
   scanCompletedAt: string | null
   startedAt: string | null
   completedAt: string | null
+  folderUploadId?: string | null
 }
 
 export type MusicImportBatchDetail = MusicImportBatchSummary

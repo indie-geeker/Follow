@@ -65,7 +65,9 @@
           </div>
         </div>
 
-        <dl class="quality-facts">
+        <details class="quality-details">
+          <summary>音频参数 · {{ candidate.container || '未知格式' }} · {{ losslessLabel(candidate.isLossless) }}</summary>
+          <dl class="quality-facts">
           <div><dt>格式</dt><dd>{{ candidate.container || '未知' }}</dd></div>
           <div><dt>编码</dt><dd>{{ candidate.codec || '未知' }}</dd></div>
           <div><dt>压缩</dt><dd>{{ losslessLabel(candidate.isLossless) }}</dd></div>
@@ -76,6 +78,7 @@
           <div><dt>大小</dt><dd>{{ formatMusicImportBytes(candidate.sizeBytes) }}</dd></div>
           <div><dt>时长</dt><dd>{{ durationLabel(candidate.exactDurationMilliseconds) }}</dd></div>
         </dl>
+        </details>
 
         <p
           v-if="candidate.id === group.recommendedItemId && group.recommendationExplanation"
@@ -142,7 +145,7 @@
         <el-radio value="defer">暂缓决定</el-radio>
       </el-radio-group>
       <div class="decision-panel__footer">
-        <span>版本 {{ group.version }} · 保存时会校验并发修改</span>
+        <span>确认选择后，保存本组决定</span>
         <el-button type="primary" :loading="busy" @click="emit('save')">保存本组决定</el-button>
       </div>
     </section>
@@ -264,7 +267,9 @@ function decisionLabel(value: MusicImportDecisionKind): string {
 }
 </script>
 
+
 <style scoped>
+
 .review-card {
   display: grid;
   gap: 16px;
@@ -335,6 +340,9 @@ function decisionLabel(value: MusicImportDecisionKind): string {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 12px;
+  max-height: 45dvh;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .candidate {
@@ -465,4 +473,10 @@ function decisionLabel(value: MusicImportDecisionKind): string {
   .quality-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .decision-panel__footer .el-button { width: 100%; }
 }
+
+
+.quality-details { margin: 16px 0; border-top: 1px solid rgba(255,255,255,.12); border-bottom: 1px solid rgba(255,255,255,.12); }
+.quality-details summary { cursor: pointer; padding: 14px 0; color: #d8d2ed; font-size: 13px; line-height: 1.6; }
+.quality-details[open] summary { color: #f4ecff; }
+
 </style>

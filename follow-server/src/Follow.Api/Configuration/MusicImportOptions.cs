@@ -7,6 +7,7 @@ public sealed class MusicImportOptions
     public const string SectionName = "MusicImport";
 
     public bool Enabled { get; set; }
+    public bool BrowserUploadsEnabled { get; set; } = true;
     public string SourceRoot { get; set; } = string.Empty;
     public string SourceAlias { get; set; } = "只读挂载的音乐目录";
     public long MaximumFileBytes { get; set; } = 2L * 1024 * 1024 * 1024;
@@ -60,6 +61,7 @@ public sealed class MusicImportOptions
         return new MusicImportRuntimeSettings
         {
             Enabled = Enabled,
+            BrowserUploadsEnabled = BrowserUploadsEnabled,
             SourceRoot = sourceRoot,
             SourceAlias = sourceAlias,
             MaximumFileBytes = MaximumFileBytes,

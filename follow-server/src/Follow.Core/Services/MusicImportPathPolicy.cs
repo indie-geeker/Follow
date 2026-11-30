@@ -61,6 +61,30 @@ public static class MusicImportPathPolicy
         return normalized;
     }
 
+    public static ResolvedMusicImportPath ResolveExistingDirectory(
+        string sourceRoot,
+        string relativePath,
+        int maximumRelativePathLength = DefaultMaximumRelativePathLength)
+    {
+        var resolved = Resolve(sourceRoot, relativePath, maximumRelativePathLength);
+        var current = new DirectoryInfo(Path.GetFullPath(sourceRoot));
+        EnsureDirectory(current);
+        foreach (var segment in resolved.RelativePath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = new DirectoryInfo(Path.Combine(current.FullName, segment));
+            EnsureDirectory(current);
+        }
+        return resolved;
+    }
+
+    private static void EnsureDirectory(DirectoryInfo directory)
+    {
+        if (!directory.Exists)
+            throw new DirectoryNotFoundException("音乐目录不存在或已不可用，请刷新后重新选择。");
+        if (IsReparsePoint(directory))
+            throw new ArgumentException("不支持选择符号链接目录。");
+    }
+
     public static bool IsReparsePoint(FileSystemInfo entry)
     {
         ArgumentNullException.ThrowIfNull(entry);

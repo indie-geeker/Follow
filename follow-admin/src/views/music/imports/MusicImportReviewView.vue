@@ -10,7 +10,7 @@
 
     <section class="review-hero">
       <div>
-        <span class="review-hero__eyebrow">ACOUSTIC REVIEW DESK</span>
+        <span class="review-hero__eyebrow">人工复核工作台</span>
         <h1>重复曲目人工复核</h1>
         <p>系统只标记相似和质量更优的候选，不会自动选择、替换或入库。每一组都需要管理员明确决定。</p>
       </div>
@@ -274,10 +274,15 @@ onMounted(loadPage)
 
 <style scoped>
 .review-page {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
   gap: 18px;
   animation: reviewIn 0.32s ease-out;
 }
+
+.review-page > :not(.review-groups) { flex-shrink: 0; }
 
 @keyframes reviewIn {
   from { opacity: 0; transform: translateY(6px); }
@@ -327,7 +332,16 @@ onMounted(loadPage)
 .review-summary strong { font: 700 22px/1 'SF Mono', ui-monospace, monospace; }
 .review-summary p { margin: 0; color: rgba(255, 255, 255, 0.58); font-size: 12px; line-height: 1.5; }
 
-.review-groups { display: grid; min-height: 120px; gap: 14px; }
+.review-groups {
+  display: grid;
+  flex: 1;
+  min-height: min(240px, 40dvh);
+  max-height: 60dvh;
+  align-content: start;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  gap: 14px;
+}
 .review-empty { padding: 40px; color: rgba(255, 255, 255, 0.54); text-align: center; }
 .review-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 15px; border-radius: var(--radius-md); }
 .review-notice--error { color: #fecaca; background: rgba(127, 29, 29, 0.34); border: 1px solid rgba(248, 113, 113, 0.32); }

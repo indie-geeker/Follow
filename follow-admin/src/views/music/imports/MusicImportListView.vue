@@ -1,5 +1,5 @@
 <template>
-  <div class="music-import-page">
+  <div class="music-import-page admin-list-page">
     <section class="source-status" :class="{ 'source-status--ready': sourceReady }">
       <div class="source-status__signal" aria-hidden="true"></div>
       <div class="source-status__copy">
@@ -7,13 +7,18 @@
         <strong>{{ sourceStatusTitle }}</strong>
         <p>{{ sourceStatusDescription }}</p>
       </div>
+      <div class="source-status__actions">
+      <el-button type="primary" :disabled="!capabilities?.canUpload" @click="router.push({ name: 'MusicImportFolderUpload' })">
+        上传电脑文件夹
+      </el-button>
       <el-button
         type="primary"
         :disabled="!sourceReady"
         @click="router.push({ name: 'MusicImportCreate' })"
       >
-        创建导入任务
+        扫描服务器目录
       </el-button>
+      </div>
     </section>
 
     <div v-if="errorMessage" class="inline-notice inline-notice--danger" role="alert">
@@ -21,7 +26,7 @@
       <el-button link type="danger" @click="loadBatches">重试</el-button>
     </div>
 
-    <el-card class="operations-panel">
+    <el-card class="operations-panel admin-list-card">
       <div class="panel-toolbar">
         <div>
           <span class="eyebrow">IMPORT OPERATIONS</span>
@@ -47,6 +52,7 @@
       </div>
 
       <el-table
+        height="100%"
         v-loading="loading"
         :data="batches"
         empty-text="暂无音乐导入任务"
@@ -98,9 +104,11 @@
             <span class="mono-value">{{ formatMusicImportBytes(row.totalBytes) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row.id)">查看</el-button>
+            <el-button v-if="row.folderUploadId" link type="primary"
+              @click="router.push({ name: 'MusicImportFolderUpload', params: { uploadId: row.folderUploadId } })">上传进度</el-button>
             <el-button
               v-if="row.status === 'awaitingReview'"
               link
@@ -122,8 +130,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import musicImports from '@/api/musicImports'
 import AdminPagination from '@/components/AdminPagination.vue'
@@ -142,12 +150,25 @@ import {
 import { getApiErrorMessage } from '@/utils/apiError'
 
 const router = useRouter()
+const route = useRoute()
 const loading = ref(false)
 const batches = ref<MusicImportBatchSummary[]>([])
 const capabilities = ref<MusicImportCapabilities | null>(null)
 const errorMessage = ref('')
-const statusFilter = ref<MusicImportBatchStatus | ''>('')
+function statusFromRoute(): MusicImportBatchStatus | '' {
+  const value = String(route.query.status || '')
+  return Object.prototype.hasOwnProperty.call(musicImportBatchStatusLabels, value)
+    ? value as MusicImportBatchStatus : ''
+}
+const statusFilter = ref<MusicImportBatchStatus | ''>(statusFromRoute())
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 })
+let batchRequest = 0
+watch(() => route.query.status, () => {
+  statusFilter.value = statusFromRoute()
+  pagination.page = 1
+  void loadBatches()
+})
+onBeforeUnmount(() => { batchRequest += 1 })
 
 const statusOptions = (Object.entries(musicImportBatchStatusLabels) as [MusicImportBatchStatus, string][])
   .map(([value, label]) => ({ value, label }))
@@ -160,7 +181,7 @@ const sourceReady = computed(() => Boolean(
 
 const sourceStatusTitle = computed(() => {
   if (!capabilities.value) return '正在检查导入能力'
-  if (!capabilities.value.enabled) return '音乐库初始化功能未启用'
+  if (!capabilities.value.enabled) return '服务器目录扫描未启用'
   if (!capabilities.value.fingerprintAvailable) return '声学指纹服务未就绪'
   if (!capabilities.value.sourceAvailable) return '服务器尚未配置音乐目录'
   return capabilities.value.sourceAlias
@@ -173,7 +194,9 @@ const sourceStatusDescription = computed(() => {
     return `声学指纹不可用时禁止新建导入任务：${capabilities.value.fingerprintErrorCode || 'FINGERPRINT_UNAVAILABLE'}。`
   }
   if (!sourceReady.value) {
-    return '需要运维人员启用功能，并以只读方式挂载服务器目录后才能创建任务。'
+    return capabilities.value?.canUpload
+      ? '可以直接上传电脑中的音乐文件夹；扫描服务器目录需要先配置只读音乐根目录。'
+      : '服务器目录扫描需要先配置只读音乐根目录。'
   }
   return `源目录按服务器只读挂载契约提供；当前处理并发数为 ${capabilities.value?.processingConcurrency ?? 1}。`
 })
@@ -187,6 +210,7 @@ async function loadCapabilities() {
 }
 
 async function loadBatches() {
+  const request = ++batchRequest
   loading.value = true
   errorMessage.value = ''
   try {
@@ -195,18 +219,19 @@ async function loadBatches() {
       pageSize: pagination.pageSize,
       status: statusFilter.value || undefined
     })
+    if (request !== batchRequest) return
     batches.value = response.batches
     pagination.total = response.totalCount
   } catch (error) {
+    if (request !== batchRequest) return
     errorMessage.value = getApiErrorMessage(error, '导入任务加载失败，请稍后重试')
   } finally {
-    loading.value = false
+    if (request === batchRequest) loading.value = false
   }
 }
 
 function handleFilterChange() {
-  pagination.page = 1
-  void loadBatches()
+  void router.replace({ query: { ...route.query, status: statusFilter.value || undefined } })
 }
 
 function openDetail(batchId: string) {
@@ -227,7 +252,7 @@ function displayDirectory(relativeDirectory: string): string {
 
 function displayBatchSource(value: MusicImportBatchSummary): string {
   return value.sourceKind === 'browserStaging'
-    ? '浏览器上传暂存'
+    ? (value.folderUploadId ? `文件夹上传：${value.relativeDirectory}` : '浏览器上传暂存')
     : displayDirectory(value.relativeDirectory)
 }
 
@@ -255,7 +280,7 @@ onMounted(() => {
 
 <style scoped>
 .music-import-page {
-  display: grid;
+  display: flex;
   gap: 20px;
   animation: importPageIn 0.35s ease-out;
 }
@@ -302,6 +327,9 @@ onMounted(() => {
   display: grid;
   gap: 4px;
 }
+
+.source-status__actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.source-status__actions .el-button { margin-left: 0; }
 
 .source-status__copy strong {
   font-size: 16px;
@@ -463,8 +491,11 @@ progress::-moz-progress-bar {
     grid-template-columns: auto minmax(0, 1fr);
   }
 
-  .source-status .el-button {
+  .source-status__actions {
     grid-column: 1 / -1;
+  }
+
+  .source-status__actions .el-button {
     width: 100%;
   }
 

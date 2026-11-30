@@ -19,7 +19,7 @@ public class MusicImportMigrationTests
             await context.Database.MigrateAsync();
 
             var migrations = (await context.Database.GetAppliedMigrationsAsync()).ToArray();
-            Assert.EndsWith("_AddMusicIngestionReview", migrations[^1], StringComparison.Ordinal);
+            Assert.EndsWith("_AddMusicFolderUploads", migrations[^1], StringComparison.Ordinal);
 
             await using var connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync();
@@ -27,6 +27,9 @@ public class MusicImportMigrationTests
                 SELECT
                     to_regclass('public."MusicImportReviewGroups"') IS NOT NULL,
                     to_regclass('public."TrackAudioRevisions"') IS NOT NULL,
+                    to_regclass('public."MusicImportFolderUploads"') IS NOT NULL,
+                    to_regclass('public."MusicImportUploadFiles"') IS NOT NULL,
+                    to_regclass('public."MusicImportUploadParts"') IS NOT NULL,
                     EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_schema = 'public'
@@ -38,6 +41,9 @@ public class MusicImportMigrationTests
             Assert.True(reader.GetBoolean(0));
             Assert.True(reader.GetBoolean(1));
             Assert.True(reader.GetBoolean(2));
+            Assert.True(reader.GetBoolean(3));
+            Assert.True(reader.GetBoolean(4));
+            Assert.True(reader.GetBoolean(5));
         });
     }
 

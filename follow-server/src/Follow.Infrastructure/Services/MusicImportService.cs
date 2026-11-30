@@ -166,6 +166,7 @@ public sealed class MusicImportService : IMusicImportService
         CancellationToken cancellationToken = default)
     {
         EnsureEnabled();
+        if (!_settings.Enabled) throw new InvalidOperationException("服务器音乐目录扫描尚未启用。");
         ArgumentNullException.ThrowIfNull(request);
 
         var clientRequestId = request.ClientRequestId?.Trim();
@@ -225,6 +226,7 @@ public sealed class MusicImportService : IMusicImportService
         var totalCount = await query.CountAsync(cancellationToken);
         var batches = await query
             .AsNoTracking()
+            .Include(batch => batch.FolderUpload)
             .OrderByDescending(batch => batch.CreatedAt)
             .ThenByDescending(batch => batch.Id)
             .Skip((page - 1) * pageSize)
@@ -249,6 +251,7 @@ public sealed class MusicImportService : IMusicImportService
     {
         var batch = await _context.MusicImportBatches
             .AsNoTracking()
+            .Include(candidate => candidate.FolderUpload)
             .SingleOrDefaultAsync(candidate => candidate.Id == batchId, cancellationToken);
         return batch == null
             ? null
@@ -467,6 +470,7 @@ public sealed class MusicImportService : IMusicImportService
         Guid batchId,
         CancellationToken cancellationToken) =>
         _context.MusicImportBatches
+            .Include(batch => batch.FolderUpload)
             .SingleOrDefaultAsync(batch => batch.Id == batchId, cancellationToken);
 
     private Task<MusicImportBatch?> LoadBatchByRequestAsync(
@@ -502,7 +506,8 @@ public sealed class MusicImportService : IMusicImportService
             batch.ScanStartedAt,
             batch.ScanCompletedAt,
             batch.StartedAt,
-            batch.CompletedAt);
+            batch.CompletedAt,
+            batch.FolderUpload?.Id);
     }
 
     private async Task<MusicImportProgressDto> LoadProgressAsync(
@@ -604,10 +609,10 @@ public sealed class MusicImportService : IMusicImportService
 
     private void EnsureEnabled()
     {
-        if (!_settings.Enabled)
+        if (!_settings.IngestionEnabled)
             throw new InvalidOperationException("Music library import is disabled.");
         if (_fingerprintCapability != null &&
-            !_fingerprintCapability.CanIngest(_settings.Enabled))
+            !_fingerprintCapability.CanIngest(_settings.IngestionEnabled))
         {
             var code = _fingerprintCapability.Current.ErrorCode ?? "FINGERPRINT_UNAVAILABLE";
             throw new InvalidOperationException(

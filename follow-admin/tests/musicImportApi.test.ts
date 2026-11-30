@@ -49,6 +49,7 @@ test('music import API uses the shared same-origin client contract', async () =>
   const musicImports = createMusicImportApi(createRecordingClient(calls))
 
   await musicImports.getCapabilities()
+  await musicImports.listDirectories({ relativeDirectory: '无损/古典', page: 2, pageSize: 20 })
   await musicImports.listBatches({ page: 2, pageSize: 20, status: 'running' })
   await musicImports.createBatch({
     clientRequestId: 'request-id',
@@ -60,6 +61,10 @@ test('music import API uses the shared same-origin client contract', async () =>
 
   assert.deepEqual(calls, [
     { method: 'get', url: '/api/admin/music-imports/capabilities', config: undefined },
+    {
+      method: 'get', url: '/api/admin/music-imports/directories',
+      config: { params: { relativeDirectory: '无损/古典', page: 2, pageSize: 20 } }
+    },
     {
       method: 'get',
       url: '/api/admin/music-imports',

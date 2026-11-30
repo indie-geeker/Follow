@@ -23,6 +23,7 @@ public class MusicImportEndpointContractTests
         builder.Services.AddSingleton<IMusicImportPreviewService>(_ => null!);
         builder.Services.AddSingleton<IMusicImportReviewService>(_ => null!);
         builder.Services.AddSingleton(new MusicImportRuntimeSettings());
+        builder.Services.AddSingleton<MusicImportDirectoryBrowser>();
         builder.Services.AddSingleton(new AudioFingerprintCapabilityState());
         var app = builder.Build();
 
@@ -42,6 +43,7 @@ public class MusicImportEndpointContractTests
             "POST /api/admin/music-imports/uploads",
             "GET /api/admin/music-imports",
             "GET /api/admin/music-imports/capabilities",
+            "GET /api/admin/music-imports/directories",
             "GET /api/admin/music-imports/{id:guid}",
             "GET /api/admin/music-imports/{id:guid}/items",
             "GET /api/admin/music-imports/items/{itemId:guid}/preview",

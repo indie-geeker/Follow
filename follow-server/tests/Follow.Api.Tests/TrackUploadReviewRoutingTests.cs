@@ -28,7 +28,7 @@ public class TrackUploadReviewRoutingTests
             ContentType = "audio/mpeg"
         };
         await using var context = CreateContext();
-        var settings = MusicImportScannerTests.EnabledSettings(Path.GetTempPath());
+        var settings = new MusicImportRuntimeSettings { BrowserUploadsEnabled = true };
         var storage = new RoutingStorage();
         var service = new MusicImportService(context, settings, storage);
         var capability = AvailableCapability();
