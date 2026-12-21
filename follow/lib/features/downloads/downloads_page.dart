@@ -13,6 +13,7 @@ import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/download_provider.dart';
 import 'package:follow/shared/widgets/default_cover.dart';
 import 'package:follow/shared/widgets/download_action_button.dart';
+import 'package:follow/shared/widgets/play_all_tile.dart';
 import 'package:follow/router/player_navigation.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
 import 'package:follow/shared/widgets/section_header.dart';
@@ -54,9 +55,40 @@ class DownloadsPage extends ConsumerWidget {
                           padding: EdgeInsets.zero,
                         ),
                       ),
-                      if (canBrowseDownloadFolder)
+                      IconButton(
+                        tooltip: l10n.get('refresh'),
+                        style: IconButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                          backgroundColor: isDark
+                              ? context.followTokens.surface
+                              : theme.colorScheme.surfaceContainerHighest,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: isDark
+                                ? BorderSide(
+                                    color: context
+                                        .followTokens
+                                        .glassStandard
+                                        .border,
+                                  )
+                                : BorderSide.none,
+                          ),
+                        ),
+                        onPressed: () => ref
+                            .read(downloadedTracksProvider.notifier)
+                            .refresh(),
+                        icon: Icon(
+                          Icons.refresh_rounded,
+                          size: 22,
+                          color: isDark
+                              ? context.followTokens.brandPrimary
+                              : theme.colorScheme.primary,
+                        ),
+                      ),
+                      if (canBrowseDownloadFolder) ...[
+                        const SizedBox(width: 8),
                         IconButton(
-                          tooltip: '打开下载文件夹',
+                          tooltip: l10n.get('openDownloadFolder'),
                           style: IconButton.styleFrom(
                             minimumSize: const Size(48, 48),
                             backgroundColor: isDark
@@ -81,12 +113,20 @@ class DownloadsPage extends ConsumerWidget {
                                   .openDownloadFolder();
                               if (opened || !context.mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('无法打开下载文件夹')),
+                                SnackBar(
+                                  content: Text(
+                                    l10n.get('cannotOpenDownloadFolder'),
+                                  ),
+                                ),
                               );
                             } catch (_) {
                               if (!context.mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('无法打开下载文件夹')),
+                                SnackBar(
+                                  content: Text(
+                                    l10n.get('cannotOpenDownloadFolder'),
+                                  ),
+                                ),
                               );
                             }
                           },
@@ -98,6 +138,7 @@ class DownloadsPage extends ConsumerWidget {
                                 : theme.colorScheme.primary,
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),
@@ -123,7 +164,7 @@ class DownloadsPage extends ConsumerWidget {
                         ),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      labelColor: Colors.white,
+                      labelColor: context.followTokens.onBrandPrimary,
                       unselectedLabelColor: isDark
                           ? context.followTokens.textSecondary
                           : theme.colorScheme.onSurfaceVariant,
@@ -180,10 +221,11 @@ class _DownloadingTab extends ConsumerWidget {
         .toList();
 
     if (activeTasks.isEmpty) {
-      return const AppStateView(
+      final l10n = AppLocalizations.of(context);
+      return AppStateView(
         kind: AppStateKind.emptyDownloads,
-        title: '暂无下载任务',
-        description: '在音乐库中选择歌曲下载',
+        title: l10n.get('noDownloadTasks'),
+        description: l10n.get('noDownloadTasksDesc'),
       );
     }
 
@@ -230,7 +272,9 @@ class _DownloadingItem extends ConsumerWidget {
                 width: 48,
                 height: 48,
                 child: CircularProgressIndicator(
-                  value: task.progress,
+                  value: task.progress >= 0
+                      ? task.progress.clamp(0.0, 1.0).toDouble()
+                      : null,
                   strokeWidth: 3,
                   backgroundColor: isDark
                       ? context.followTokens.surfaceElevated
@@ -241,7 +285,9 @@ class _DownloadingItem extends ConsumerWidget {
                 ),
               ),
               Text(
-                '${(task.progress * 100).toInt()}%',
+                task.progress >= 0
+                    ? '${(task.progress.clamp(0.0, 1.0) * 100).toInt()}%'
+                    : '--',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -270,7 +316,7 @@ class _DownloadingItem extends ConsumerWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  _getStatusText(task.status),
+                  _getStatusText(task.status, AppLocalizations.of(context)),
                   style: TextStyle(
                     fontSize: 13,
                     color: isDark
@@ -304,6 +350,16 @@ class _DownloadingItem extends ConsumerWidget {
                         .resumeDownload(task.trackId);
                   },
                 ),
+              if (task.status == TaskStatus.failed ||
+                  task.status == TaskStatus.notFound)
+                DownloadActionButton(
+                  icon: Icons.refresh_rounded,
+                  onPressed: () {
+                    ref
+                        .read(downloadManagerProvider.notifier)
+                        .retryDownload(task.trackId);
+                  },
+                ),
               const SizedBox(width: 8),
               DownloadActionButton(
                 icon: Icons.close_rounded,
@@ -322,18 +378,18 @@ class _DownloadingItem extends ConsumerWidget {
   }
 }
 
-String _getStatusText(TaskStatus status) {
+String _getStatusText(TaskStatus status, AppLocalizations l10n) {
   switch (status) {
     case TaskStatus.enqueued:
-      return '等待中';
+      return l10n.get('downloadStatusEnqueued');
     case TaskStatus.running:
-      return '下载中';
+      return l10n.get('downloadStatusRunning');
     case TaskStatus.paused:
-      return '已暂停';
+      return l10n.get('downloadStatusPaused');
     case TaskStatus.complete:
-      return '已完成';
+      return l10n.get('downloadStatusComplete');
     case TaskStatus.failed:
-      return '下载失败';
+      return l10n.get('downloadStatusFailed');
     default:
       return '';
   }
@@ -352,20 +408,59 @@ class _DownloadedTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     return tracksAsync.when(
       data: (tracks) {
         if (tracks.isEmpty) {
-          return const AppStateView(
-            kind: AppStateKind.emptyDownloads,
-            title: '暂无已下载音乐',
-            description: '在音乐库中长按歌曲选择下载',
+          return RefreshIndicator(
+            onRefresh: () =>
+                ref.read(downloadedTracksProvider.notifier).refresh(),
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: AppStateView(
+                    kind: AppStateKind.emptyDownloads,
+                    title: l10n.get('noDownloadedMusic'),
+                    description: l10n.get('noDownloadedMusicDesc'),
+                  ),
+                ),
+              ),
+            ),
           );
         }
-        return ListView.builder(
-          padding: const EdgeInsets.only(bottom: 100),
-          itemCount: tracks.length,
-          itemBuilder: (context, index) {
-            final track = tracks[index];
+        return RefreshIndicator(
+          onRefresh: () =>
+              ref.read(downloadedTracksProvider.notifier).refresh(),
+          child: ListView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.only(bottom: 100),
+            itemCount: tracks.length + 1,
+            itemBuilder: (context, index) {
+            if (index == 0) {
+              return PlayAllTile(
+                count: tracks.length,
+                onTap: () async {
+                  try {
+                    await playTrackAndOpenPlayer(
+                      context,
+                      play: () =>
+                          ref.read(audioPlayerServiceProvider).playAll(tracks),
+                    );
+                  } catch (_) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(l10n.get('cannotPlayDownloadedTrack')),
+                      ),
+                    );
+                  }
+                },
+              );
+            }
+            final trackIndex = index - 1;
+            final track = tracks[trackIndex];
             return DownloadedTrackTile(
               track: track,
               isDark: isDark,
@@ -376,13 +471,15 @@ class _DownloadedTab extends ConsumerWidget {
                     context,
                     play: () => ref
                         .read(audioPlayerServiceProvider)
-                        .playAll(tracks, startIndex: index),
+                        .playAll(tracks, startIndex: trackIndex),
                   );
                 } catch (_) {
                   if (!context.mounted) return;
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('无法播放已下载歌曲')));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(l10n.get('cannotPlayDownloadedTrack')),
+                    ),
+                  );
                 }
               },
               onReveal: showRevealActions
@@ -393,18 +490,24 @@ class _DownloadedTab extends ConsumerWidget {
                             .revealFileInFinder(track.id);
                         if (revealed || !context.mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('无法在文件夹中显示歌曲')),
+                          SnackBar(
+                            content: Text(l10n.get('cannotRevealInFolder')),
+                          ),
                         );
                       } catch (_) {
                         if (!context.mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('无法在文件夹中显示歌曲')),
+                          SnackBar(
+                            content: Text(l10n.get('cannotRevealInFolder')),
+                          ),
                         );
                       }
                     }
                   : null,
+              onDelete: () => _confirmDeleteDownload(context, ref, l10n, track),
             );
           },
+          ),
         );
       },
       loading: () => const Padding(
@@ -413,21 +516,67 @@ class _DownloadedTab extends ConsumerWidget {
       ),
       error: (e, _) => AppStateView(
         kind: AppStateKind.failure,
-        title: '下载内容加载失败',
-        description: '暂时无法读取已下载音乐，请稍后重试。',
-        actionLabel: '重试',
+        title: l10n.get('downloadsLoadFailed'),
+        description: l10n.get('downloadsLoadFailedDesc'),
+        actionLabel: l10n.get('retry'),
         onAction: () => ref.read(downloadedTracksProvider.notifier).refresh(),
       ),
     );
   }
+
+  Future<void> _confirmDeleteDownload(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+    Track track,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.get('deleteDownload')),
+        content: Text(
+          l10n.format('confirmDeleteDownload', {'title': track.title}),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.get('cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
+            child: Text(l10n.get('delete')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ref
+          .read(downloadManagerProvider.notifier)
+          .deleteDownloadedTrack(track.id);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(l10n.get('deletedDownloadFile'))));
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(l10n.get('deleteDownloadFailed'))));
+    }
+  }
 }
 
-class DownloadedTrackTile extends StatelessWidget {
+class DownloadedTrackTile extends ConsumerWidget {
   final Track track;
   final bool isDark;
   final bool showRevealAction;
   final AsyncCallback onPlay;
   final AsyncCallback? onReveal;
+  final AsyncCallback? onDelete;
 
   const DownloadedTrackTile({
     super.key,
@@ -436,12 +585,29 @@ class DownloadedTrackTile extends StatelessWidget {
     required this.showRevealAction,
     required this.onPlay,
     this.onReveal,
+    this.onDelete,
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final coverUri = resolveCoverUri(track.coverUrl);
+    final serverTrack = ref.watch(
+      downloadedTracksServerMapProvider.select(
+        (asyncMap) => asyncMap.value?[track.id],
+      ),
+    );
+    final needsUpdate =
+        serverTrack != null &&
+        serverTrack.missingSince == null &&
+        isDownloadedAudioOutdated(track.audioVersion, serverTrack.audioVersion);
+    final task = ref.watch(
+      downloadManagerProvider.select((tasks) => tasks[track.id]),
+    );
+    final isUpdating =
+        task?.status == TaskStatus.enqueued ||
+        task?.status == TaskStatus.running;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -485,7 +651,9 @@ class DownloadedTrackTile extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(
-              track.artist?.name ?? 'Unknown Artist',
+              needsUpdate
+                  ? l10n.get('downloadUpdateAvailable')
+                  : track.artist?.name ?? l10n.get('unknownArtist'),
               style: TextStyle(
                 fontSize: 13,
                 color: isDark
@@ -495,9 +663,22 @@ class DownloadedTrackTile extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            trailing: showRevealAction && onReveal != null
-                ? IconButton(
-                    tooltip: '在文件夹中显示',
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (needsUpdate)
+                  IconButton(
+                    tooltip: l10n.get('updateDownload'),
+                    icon: const Icon(Icons.update_rounded),
+                    onPressed: isUpdating
+                        ? null
+                        : () => ref
+                              .read(downloadManagerProvider.notifier)
+                              .downloadTrack(serverTrack),
+                  ),
+                if (showRevealAction && onReveal != null)
+                  IconButton(
+                    tooltip: l10n.get('revealInFolder'),
                     constraints: const BoxConstraints(
                       minWidth: 48,
                       minHeight: 48,
@@ -511,8 +692,9 @@ class DownloadedTrackTile extends StatelessWidget {
                           : theme.colorScheme.primary,
                     ),
                   )
-                : Tooltip(
-                    message: '已保存在应用内',
+                else
+                  Tooltip(
+                    message: l10n.get('savedInApp'),
                     child: Icon(
                       Icons.offline_pin_rounded,
                       color: isDark
@@ -520,6 +702,22 @@ class DownloadedTrackTile extends StatelessWidget {
                           : theme.colorScheme.primary,
                     ),
                   ),
+                if (onDelete != null)
+                  IconButton(
+                    tooltip: l10n.get('deleteDownload'),
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    onPressed: isUpdating ? null : () async => onDelete!(),
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 20,
+                      color: context.followTokens.error,
+                    ),
+                  ),
+              ],
+            ),
             onTap: () async => onPlay(),
           ),
         ),

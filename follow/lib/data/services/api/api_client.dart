@@ -68,14 +68,33 @@ class SafeApiLogInterceptor extends Interceptor {
 
 class ApiClient {
   static Dio? _instance;
+  static AuthInterceptor? _authInterceptor;
+  static bool _switchingServers = false;
+  static int _sessionEpoch = 0;
   static final TokenStore _tokenStore = SecureTokenStore();
   static void Function()? onUnauthorized;
 
   static TokenStore get tokenStore => _tokenStore;
+  static int get sessionEpoch => _sessionEpoch;
+
+  static void invalidateSessionEpoch() {
+    _sessionEpoch++;
+  }
 
   static Dio get instance {
+    if (_switchingServers) throw StateError('The server address is changing.');
     _instance ??= _createDio();
     return _instance!;
+  }
+
+  /// Refreshes the access token through the shared single-flight refresh flow.
+  ///
+  /// Returns the rotated [AuthTokenPair] on success, or `null` if refresh
+  /// fails or no refresh token is available.
+  static Future<AuthTokenPair?> refreshAccessToken() {
+    if (_switchingServers) return Future.value(null);
+    instance;
+    return _authInterceptor!.refreshAccessToken();
   }
 
   static Dio _createDio() {
@@ -102,14 +121,14 @@ class ApiClient {
         },
       ),
     );
-    dio.interceptors.add(
-      AuthInterceptor(
-        tokenStore: _tokenStore,
-        refreshClient: refreshClient,
-        requestClient: dio,
-        onUnauthorized: () => onUnauthorized?.call(),
-      ),
+    _authInterceptor = AuthInterceptor(
+      tokenStore: _tokenStore,
+      refreshClient: refreshClient,
+      requestClient: dio,
+      onUnauthorized: () => onUnauthorized?.call(),
+      sessionEpoch: () => _sessionEpoch,
     );
+    dio.interceptors.add(_authInterceptor!);
     if (kDebugMode) {
       dio.interceptors.add(SafeApiLogInterceptor());
     }
@@ -117,8 +136,30 @@ class ApiClient {
     return dio;
   }
 
+  static Future<void> switchServer(Future<void> Function() updateOrigin) async {
+    if (_switchingServers) {
+      throw StateError('The server address is already changing.');
+    }
+    _switchingServers = true;
+    try {
+      await disconnect();
+      await updateOrigin();
+    } finally {
+      _switchingServers = false;
+    }
+  }
+
+  static Future<void> disconnect() async {
+    _sessionEpoch++;
+    final interceptor = _authInterceptor;
+    _instance?.close(force: true);
+    await interceptor?.close();
+    resetInstance();
+  }
+
   static void resetInstance() {
     _instance = null;
+    _authInterceptor = null;
   }
 }
 
@@ -128,18 +169,36 @@ class AuthInterceptor extends Interceptor {
     required Dio refreshClient,
     required Dio requestClient,
     void Function()? onUnauthorized,
+    int Function()? sessionEpoch,
   }) : _tokenStore = tokenStore,
        _refreshClient = refreshClient,
        _requestClient = requestClient,
-       _onUnauthorized = onUnauthorized;
+       _onUnauthorized = onUnauthorized,
+       _sessionEpoch = sessionEpoch;
 
   final TokenStore _tokenStore;
   final Dio _refreshClient;
   final Dio _requestClient;
   final void Function()? _onUnauthorized;
+  final int Function()? _sessionEpoch;
 
   /// In-flight refresh future — prevents concurrent refresh calls.
   Completer<bool>? _refreshCompleter;
+  int _localSessionEpoch = 0;
+  bool _closed = false;
+
+  int _currentEpoch() => _localSessionEpoch + (_sessionEpoch?.call() ?? 0);
+
+  void invalidateSession() {
+    _localSessionEpoch++;
+  }
+
+  Future<void> close() async {
+    _closed = true;
+    _localSessionEpoch++;
+    _refreshClient.close(force: true);
+    await _refreshCompleter?.future;
+  }
 
   @override
   void onRequest(
@@ -162,31 +221,61 @@ class AuthInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
-    if (err.response?.statusCode == 401 &&
+    if (!_closed &&
+        err.response?.statusCode == 401 &&
         !_isCredentialEndpoint(err.requestOptions) &&
-        err.requestOptions.extra['_retried'] != true) {
+        err.requestOptions.extra['_refreshedRetried'] != true) {
+      final startEpoch = _currentEpoch();
       final currentTokens = await _tokenStore.readTokens();
+      if (_closed || _currentEpoch() != startEpoch) {
+        handler.next(err);
+        return;
+      }
       final failedAuthorization =
           err.requestOptions.headers['Authorization'] as String?;
 
       // Another request may already have rotated the token while this stale
-      // response was in flight. Replay with the current token before issuing
-      // another refresh request.
-      if (currentTokens != null &&
+      // response was in flight. Replay with the current token once before
+      // issuing another refresh request. If the replay still gets 401, do NOT
+      // clear tokens — fall through to _deduplicatedRefresh() once.
+      if (err.requestOptions.extra['_staleReplayed'] != true &&
+          currentTokens != null &&
           failedAuthorization != 'Bearer ${currentTokens.accessToken}') {
-        await _retryRequest(err.requestOptions, currentTokens, handler);
-        return;
+        final opts = err.requestOptions;
+        opts.extra['_staleReplayed'] = true;
+        opts.headers['Authorization'] = 'Bearer ${currentTokens.accessToken}';
+        try {
+          final response = await _requestClient.fetch(opts);
+          handler.resolve(response);
+          return;
+        } on DioException catch (replayError) {
+          if (_closed ||
+              _currentEpoch() != startEpoch ||
+              replayError.response?.statusCode != 401 ||
+              replayError.requestOptions.extra['_refreshAttempted'] == true) {
+            handler.reject(replayError);
+            return;
+          }
+          // Fallback when requestClient does not have this interceptor attached.
+          err = replayError;
+        }
       }
 
+      if (err.requestOptions.extra['_refreshAttempted'] == true) {
+        handler.next(err);
+        return;
+      }
+      err.requestOptions.extra['_refreshAttempted'] = true;
+
       final refreshed = await _deduplicatedRefresh();
-      if (refreshed) {
+      if (refreshed && !_closed && _currentEpoch() == startEpoch) {
         final opts = err.requestOptions;
         final tokens = await _tokenStore.readTokens();
-        if (tokens == null) {
+        if (tokens == null || _closed || _currentEpoch() != startEpoch) {
           handler.next(err);
           return;
         }
-        await _retryRequest(opts, tokens, handler);
+        await _retryAfterRefresh(opts, tokens, startEpoch, handler);
         return;
       }
     }
@@ -198,23 +287,27 @@ class AuthInterceptor extends Interceptor {
     final path = parsedPath.length > 1 && parsedPath.endsWith('/')
         ? parsedPath.substring(0, parsedPath.length - 1)
         : parsedPath;
-    return path == '/api/auth/login' ||
+    return path == '/api/auth/config' ||
+        path == '/api/auth/login' ||
         path == '/api/auth/register' ||
         path == '/api/auth/refresh';
   }
 
-  Future<void> _retryRequest(
+  Future<void> _retryAfterRefresh(
     RequestOptions options,
     AuthTokenPair tokens,
+    int startEpoch,
     ErrorInterceptorHandler handler,
   ) async {
-    options.extra['_retried'] = true;
+    options.extra['_refreshedRetried'] = true;
     options.headers['Authorization'] = 'Bearer ${tokens.accessToken}';
     try {
       final response = await _requestClient.fetch(options);
       handler.resolve(response);
     } on DioException catch (retryError) {
-      if (retryError.response?.statusCode == 401) {
+      if (!_closed &&
+          _currentEpoch() == startEpoch &&
+          retryError.response?.statusCode == 401) {
         await _tokenStore.clearTokens();
         _onUnauthorized?.call();
       }
@@ -222,32 +315,57 @@ class AuthInterceptor extends Interceptor {
     }
   }
 
+  /// Deduplicated single-flight refresh helper for out-of-band callers
+  /// (such as audio streaming and background downloads).
+  Future<AuthTokenPair?> refreshAccessToken() async {
+    final startEpoch = _currentEpoch();
+    final refreshed = await _deduplicatedRefresh();
+    if (!refreshed || _closed || _currentEpoch() != startEpoch) return null;
+    return _tokenStore.readTokens();
+  }
+
   /// Ensures only one refresh runs at a time.
   /// Concurrent callers await the same Completer.
   Future<bool> _deduplicatedRefresh() async {
+    if (_closed) return false;
     if (_refreshCompleter != null) {
       return _refreshCompleter!.future;
     }
 
-    _refreshCompleter = Completer<bool>();
+    final completer = Completer<bool>();
+    _refreshCompleter = completer;
+    var notifyUnauthorized = false;
     try {
-      final result = await _refreshToken();
-      _refreshCompleter!.complete(result);
-      return result;
+      final outcome = await _refreshToken();
+      notifyUnauthorized = outcome.notifyUnauthorized;
+      if (!completer.isCompleted) {
+        completer.complete(outcome.refreshed);
+      }
+      return outcome.refreshed;
     } catch (e) {
-      _refreshCompleter!.complete(false);
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
       return false;
     } finally {
-      _refreshCompleter = null;
+      if (identical(_refreshCompleter, completer)) {
+        _refreshCompleter = null;
+      }
+      if (notifyUnauthorized && !_closed) {
+        _onUnauthorized?.call();
+      }
     }
   }
 
-  Future<bool> _refreshToken() async {
+  Future<({bool refreshed, bool notifyUnauthorized})> _refreshToken() async {
+    final startEpoch = _currentEpoch();
     final currentTokens = await _tokenStore.readTokens();
 
+    if (_closed || _currentEpoch() != startEpoch) {
+      return (refreshed: false, notifyUnauthorized: false);
+    }
     if (currentTokens == null) {
-      _onUnauthorized?.call();
-      return false;
+      return (refreshed: false, notifyUnauthorized: true);
     }
 
     try {
@@ -259,22 +377,40 @@ class AuthInterceptor extends Interceptor {
         },
       );
 
+      if (_closed || _currentEpoch() != startEpoch) {
+        return (refreshed: false, notifyUnauthorized: false);
+      }
       if (response.statusCode == 200) {
         final rotatedTokens = parseAuthTokenPair(response.data);
+        final storedNow = await _tokenStore.readTokens();
+        if (_closed ||
+            _currentEpoch() != startEpoch ||
+            storedNow == null ||
+            storedNow.refreshToken != currentTokens.refreshToken) {
+          return (refreshed: false, notifyUnauthorized: false);
+        }
         await _tokenStore.writeTokens(rotatedTokens);
-        return true;
+        return (refreshed: true, notifyUnauthorized: false);
       }
     } on DioException catch (error) {
-      if (_isAuthenticationRejection(error.response?.statusCode)) {
-        await _tokenStore.clearTokens();
-        _onUnauthorized?.call();
+      if (!_closed &&
+          _currentEpoch() == startEpoch &&
+          _isAuthenticationRejection(error.response?.statusCode)) {
+        final storedNow = await _tokenStore.readTokens();
+        if (!_closed &&
+            _currentEpoch() == startEpoch &&
+            (storedNow == null ||
+                storedNow.refreshToken == currentTokens.refreshToken)) {
+          await _tokenStore.clearTokens();
+          return (refreshed: false, notifyUnauthorized: true);
+        }
       }
     } on FormatException {
       // A malformed or transient server response must not destroy a valid
       // refresh credential. The original request remains failed and can be
       // retried after the server recovers.
     }
-    return false;
+    return (refreshed: false, notifyUnauthorized: false);
   }
 }
 

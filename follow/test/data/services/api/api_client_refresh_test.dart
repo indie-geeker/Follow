@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -243,6 +244,89 @@ void main() {
       expect(unauthorizedCalls, 0);
     },
   );
+
+  test(
+    'stale-token replay that still gets 401 proceeds to refresh once without clearing valid refresh token',
+    () async {
+      final tokenStore = _MemoryTokenStore(
+        const AuthTokenPair(
+          accessToken: 'stale-token-0',
+          refreshToken: 'valid-refresh-1',
+        ),
+      );
+      final adapter = _StaleReplayThenRefreshAdapter(tokenStore);
+      var unauthorizedCalls = 0;
+      final refreshClient = Dio(BaseOptions(baseUrl: 'https://music.home'))
+        ..httpClientAdapter = adapter;
+      final requestClient = Dio(BaseOptions(baseUrl: 'https://music.home'))
+        ..httpClientAdapter = adapter;
+      requestClient.interceptors.add(
+        AuthInterceptor(
+          tokenStore: tokenStore,
+          refreshClient: refreshClient,
+          requestClient: requestClient,
+          onUnauthorized: () => unauthorizedCalls++,
+        ),
+      );
+
+      final response = await requestClient.get<Map<String, dynamic>>(
+        '/protected',
+      );
+
+      expect(response.data?['ok'], isTrue);
+      expect(adapter.refreshCalls, 1);
+      expect(unauthorizedCalls, 0);
+      expect(
+        await tokenStore.readTokens(),
+        const AuthTokenPair(
+          accessToken: 'fresh-token-2',
+          refreshToken: 'valid-refresh-2',
+          sessionId: 'session-2',
+        ),
+      );
+    },
+  );
+
+  test(
+    'logout racing with an in-flight refresh never writes stale rotated tokens back',
+    () async {
+      final tokenStore = _MemoryTokenStore(
+        const AuthTokenPair(
+          accessToken: 'expired-access',
+          refreshToken: 'old-refresh',
+        ),
+      );
+      final refreshGate = Completer<void>();
+      final refreshStarted = Completer<void>();
+      final adapter = _GatedRefreshAdapter(
+        onRefreshStart: () => refreshStarted.complete(),
+        gate: refreshGate.future,
+      );
+      final refreshClient = Dio(BaseOptions(baseUrl: 'https://music.home'))
+        ..httpClientAdapter = adapter;
+      final requestClient = Dio(BaseOptions(baseUrl: 'https://music.home'))
+        ..httpClientAdapter = adapter;
+      final interceptor = AuthInterceptor(
+        tokenStore: tokenStore,
+        refreshClient: refreshClient,
+        requestClient: requestClient,
+      );
+      requestClient.interceptors.add(interceptor);
+
+      final refreshFuture = interceptor.refreshAccessToken();
+      await refreshStarted.future;
+
+      // Simulate logout clearing tokens and bumping session epoch while refresh is in flight.
+      interceptor.invalidateSession();
+      await tokenStore.clearTokens();
+
+      refreshGate.complete();
+      final result = await refreshFuture;
+
+      expect(result, isNull);
+      expect(await tokenStore.readTokens(), isNull);
+    },
+  );
 }
 
 class _MemoryTokenStore implements TokenStore {
@@ -456,6 +540,119 @@ class _RejectedLoginAdapter implements HttpClientAdapter {
       );
     }
     throw StateError('Unexpected request: ${options.path}');
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _StaleReplayThenRefreshAdapter implements HttpClientAdapter {
+  _StaleReplayThenRefreshAdapter(this._tokenStore);
+
+  final _MemoryTokenStore _tokenStore;
+  int refreshCalls = 0;
+  bool _rotatedToExpiredT1 = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (options.path == '/api/auth/refresh') {
+      refreshCalls++;
+      return ResponseBody.fromString(
+        jsonEncode({
+          'code': 0,
+          'data': {
+            'accessToken': 'fresh-token-2',
+            'refreshToken': 'valid-refresh-2',
+            'sessionId': 'session-2',
+          },
+        }),
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    }
+
+    final auth = options.headers['Authorization'];
+    if (auth == 'Bearer stale-token-0') {
+      if (!_rotatedToExpiredT1) {
+        _rotatedToExpiredT1 = true;
+        _tokenStore.tokens = const AuthTokenPair(
+          accessToken: 'also-expired-token-1',
+          refreshToken: 'valid-refresh-1',
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({'message': 'expired'}),
+        401,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    }
+    if (auth == 'Bearer also-expired-token-1') {
+      return ResponseBody.fromString(
+        jsonEncode({'message': 'expired too'}),
+        401,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    }
+    if (auth == 'Bearer fresh-token-2') {
+      return ResponseBody.fromString(
+        jsonEncode({'ok': true}),
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    }
+    throw StateError('Unexpected auth header: $auth');
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _GatedRefreshAdapter implements HttpClientAdapter {
+  _GatedRefreshAdapter({
+    required this.onRefreshStart,
+    required this.gate,
+  });
+
+  final void Function() onRefreshStart;
+  final Future<void> gate;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (options.path == '/api/auth/refresh') {
+      onRefreshStart();
+      await gate;
+      return ResponseBody.fromString(
+        jsonEncode({
+          'code': 0,
+          'data': {
+            'accessToken': 'zombie-access',
+            'refreshToken': 'zombie-refresh',
+            'sessionId': 'zombie-session',
+          },
+        }),
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    }
+    throw StateError('Unexpected path: ${options.path}');
   }
 
   @override

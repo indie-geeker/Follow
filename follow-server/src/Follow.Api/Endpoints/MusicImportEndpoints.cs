@@ -1,9 +1,13 @@
 using System.Security.Claims;
+using Follow.Api.Media;
+using Follow.Api.RateLimiting;
+using Follow.Api.Uploads;
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Core.Models;
 using Follow.Core.Services;
-using Follow.Api.Media;
+using Follow.Infrastructure.Options;
 using Follow.Infrastructure.Services;
 using Follow.Shared.Constants;
 using Follow.Shared.DTOs;
@@ -21,16 +25,32 @@ public static class MusicImportEndpoints
         group.MapPost("/music-imports", CreateBatch).WithName("CreateMusicImport");
         group.MapPost("/music-imports/uploads", Upload)
             .WithName("UploadMusicImport")
+            .RequireRateLimiting(RateLimitPolicies.Upload)
+            .WithMaxRequestBodySize(UploadLimitConfiguration.MaxRequestBodyBytes)
+            .AddEndpointFilter(async (invocationContext, next) =>
+            {
+                var library = invocationContext.HttpContext.RequestServices.GetService<LibraryRuntimeSettings>();
+                if (library?.IsDirectMode == true)
+                {
+                    return Results.Conflict(ApiResponse.Error(
+                        409,
+                        "当前为直读音乐目录模式，不支持通过网页上传音频文件；请直接将音频放入只读音乐目录并执行同步。"));
+                }
+                return await next(invocationContext);
+            })
             .DisableAntiforgery();
         group.MapGet("/music-imports", GetBatches).WithName("GetMusicImports");
         group.MapGet("/music-imports/capabilities", GetCapabilities).WithName("GetMusicImportCapabilities");
+        group.MapGet("/music-imports/directories", GetDirectories).WithName("GetMusicImportDirectories");
         group.MapGet("/music-imports/{id:guid}", GetBatch).WithName("GetMusicImport");
         group.MapGet("/music-imports/{id:guid}/items", GetItems).WithName("GetMusicImportItems");
         group.MapMethods(
                 "/music-imports/items/{itemId:guid}/preview",
                 [HttpMethods.Get, HttpMethods.Head],
                 Preview)
-            .WithName("PreviewMusicImportItem");
+            .WithName("PreviewMusicImportItem")
+            .RequireRateLimiting(RateLimitPolicies.Stream)
+            .WithMetadata(ExemptFromGlobalApiRateLimitMetadata.ReadOnlyMedia);
         group.MapGet("/music-imports/{id:guid}/review-groups", GetReviewGroups)
             .WithName("GetMusicImportReviewGroups");
         group.MapGet("/music-imports/review-groups/{groupId:guid}", GetReviewGroup)
@@ -39,6 +59,8 @@ public static class MusicImportEndpoints
                 "/music-imports/review-groups/{groupId:guid}/decision",
                 SaveReviewDecision)
             .WithName("SaveMusicImportReviewDecision");
+        group.MapPost("/music-imports/{id:guid}/review-groups/bulk-decision", BulkDecide)
+            .WithName("BulkDecideMusicImportReview");
         group.MapPost("/music-imports/{id:guid}/apply", LockForApply)
             .WithName("ApplyMusicImportReview");
         group.MapPost("/music-imports/{id:guid}/start", Start).WithName("StartMusicImport");
@@ -109,10 +131,12 @@ public static class MusicImportEndpoints
 
     private static IResult GetCapabilities(
         MusicImportRuntimeSettings settings,
-        AudioFingerprintCapabilityState fingerprintCapability)
+        AudioFingerprintCapabilityState fingerprintCapability,
+        [Microsoft.AspNetCore.Mvc.FromServices] LibraryRuntimeSettings? librarySettings = null)
     {
+        var isDirectMode = librarySettings?.IsDirectMode == true;
         var sourceAvailable = false;
-        if (settings.Enabled)
+        if (!isDirectMode && settings.Enabled)
         {
             try
             {
@@ -126,9 +150,11 @@ public static class MusicImportEndpoints
         }
 
         var fingerprint = fingerprintCapability.Current;
+        var scanEnabled = !isDirectMode && settings.Enabled;
+        var browserUploadsEnabled = !isDirectMode && settings.BrowserUploadsEnabled;
         return Results.Ok(new MusicImportCapabilitiesDto(
-            settings.Enabled,
-            fingerprintCapability.CanIngest(settings.Enabled),
+            scanEnabled,
+            !isDirectMode && fingerprintCapability.CanIngest(settings.Enabled),
             sourceAvailable,
             settings.SourceAlias,
             settings.ProcessingConcurrency,
@@ -136,7 +162,35 @@ public static class MusicImportEndpoints
             fingerprint.Version,
             fingerprint.Algorithm,
             fingerprint.ErrorCode,
-            fingerprint.ErrorMessage));
+            fingerprint.ErrorMessage,
+            browserUploadsEnabled,
+            browserUploadsEnabled && fingerprintCapability.CanIngest(true),
+            settings.MaximumFileBytes));
+    }
+
+    private static IResult GetDirectories(
+        MusicImportDirectoryBrowser browser,
+        string? relativeDirectory = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return Results.Ok(browser.Browse(relativeDirectory ?? "", page, pageSize, cancellationToken));
+        }
+        catch (DirectoryNotFoundException exception)
+        {
+            return Results.NotFound(ApiResponse.Error(404, exception.Message));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.Json(ApiResponse.Error(403, "服务器没有读取该音乐目录的权限。"), statusCode: 403);
+        }
+        catch (IOException)
+        {
+            return Results.Json(ApiResponse.Error(503, "音乐目录暂时无法读取，请稍后重试。"), statusCode: 503);
+        }
     }
 
     private static async Task<IResult> GetBatch(
@@ -223,14 +277,25 @@ public static class MusicImportEndpoints
         {
             return Results.Conflict(exception.Current);
         }
-        catch (ArgumentException exception)
+        catch (DomainValidationException exception)
         {
             return Results.BadRequest(ApiResponse.Error(400, exception.Message));
         }
-        catch (KeyNotFoundException)
+        catch (DomainNotFoundException)
         {
             return Results.NotFound();
         }
+    }
+
+    private static async Task<IResult> BulkDecide(
+        Guid id,
+        MusicImportBulkDecisionRequest request,
+        ClaimsPrincipal principal,
+        IMusicImportReviewService service,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(principal, out var userId)) return Results.Unauthorized();
+        return Results.Ok(await service.BulkDecideAsync(id, userId, request, cancellationToken));
     }
 
     private static async Task<IResult> LockForApply(
@@ -253,11 +318,11 @@ public static class MusicImportEndpoints
         {
             return Results.Conflict(exception.Current);
         }
-        catch (ArgumentException exception)
+        catch (DomainValidationException exception)
         {
             return Results.BadRequest(ApiResponse.Error(400, exception.Message));
         }
-        catch (KeyNotFoundException)
+        catch (DomainNotFoundException)
         {
             return Results.NotFound();
         }

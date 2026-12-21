@@ -20,6 +20,12 @@ public interface IMusicImportReviewService
         MusicImportReviewDecisionRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<MusicImportBulkDecisionResult> BulkDecideAsync(
+        Guid batchId,
+        Guid actingUserId,
+        MusicImportBulkDecisionRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<MusicImportReviewBatchStateDto> LockBatchAsync(
         Guid batchId,
         Guid actingUserId,

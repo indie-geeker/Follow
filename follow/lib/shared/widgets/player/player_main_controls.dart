@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/shared/widgets/player/player_control_button.dart';
@@ -7,6 +8,7 @@ import 'package:follow/shared/widgets/player/player_mode_control.dart';
 /// Main playback controls row including mode, prev, play/pause and next.
 class PlayerMainControls extends StatelessWidget {
   final bool isPlaying;
+  final bool isBuffering;
   final VoidCallback onPlayPause;
   final VoidCallback onPrevious;
   final VoidCallback onNext;
@@ -16,6 +18,7 @@ class PlayerMainControls extends StatelessWidget {
   const PlayerMainControls({
     super.key,
     required this.isPlaying,
+    this.isBuffering = false,
     required this.onPlayPause,
     required this.onPrevious,
     required this.onNext,
@@ -25,6 +28,7 @@ class PlayerMainControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final brightness = Theme.of(context).brightness;
     final resolvedPalette =
         palette ??
@@ -45,7 +49,7 @@ class PlayerMainControls extends StatelessWidget {
                 child: PlayerControlButton(
                   icon: Icons.skip_previous_rounded,
                   size: 24,
-                  tooltip: '上一首',
+                  tooltip: l10n.get('previousTrack'),
                   onPressed: onPrevious,
                 ),
               ),
@@ -53,12 +57,16 @@ class PlayerMainControls extends StatelessWidget {
             Expanded(
               child: Center(
                 child: Tooltip(
-                  message: isPlaying ? '暂停' : '播放',
+                  message: isBuffering
+                      ? l10n.get('loadingShort')
+                      : (isPlaying ? l10n.get('pause') : l10n.get('play')),
                   child: Semantics(
                     button: true,
-                    label: isPlaying ? '暂停' : '播放',
+                    label: isBuffering
+                        ? l10n.get('loadingShort')
+                        : (isPlaying ? l10n.get('pause') : l10n.get('play')),
                     child: GestureDetector(
-                      onTap: onPlayPause,
+                      onTap: isBuffering ? null : onPlayPause,
                       child: SizedBox(
                         width: 56,
                         height: 56,
@@ -77,13 +85,24 @@ class PlayerMainControls extends StatelessWidget {
                               ),
                             ],
                           ),
-                          child: Icon(
-                            isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            color: resolvedPalette.onPrimaryControl,
-                            size: 30,
-                          ),
+                          child: isBuffering
+                              ? Center(
+                                  child: SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      color: resolvedPalette.onPrimaryControl,
+                                    ),
+                                  ),
+                                )
+                              : Icon(
+                                  isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  color: resolvedPalette.onPrimaryControl,
+                                  size: 30,
+                                ),
                         ),
                       ),
                     ),
@@ -96,7 +115,7 @@ class PlayerMainControls extends StatelessWidget {
                 child: PlayerControlButton(
                   icon: Icons.skip_next_rounded,
                   size: 24,
-                  tooltip: '下一首',
+                  tooltip: l10n.get('nextTrack'),
                   onPressed: onNext,
                 ),
               ),
@@ -106,7 +125,7 @@ class PlayerMainControls extends StatelessWidget {
                 child: PlayerControlButton(
                   icon: Icons.queue_music_rounded,
                   size: 24,
-                  tooltip: '当前播放队列',
+                  tooltip: l10n.get('currentPlayQueue'),
                   onPressed: onShowQueue,
                 ),
               ),

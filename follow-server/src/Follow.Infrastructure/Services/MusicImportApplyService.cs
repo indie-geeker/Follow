@@ -17,6 +17,8 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
     private readonly IStorageService _storage;
     private readonly EmbeddedTrackAssetWriter _assetWriter;
     private readonly StorageDeletionQueue _deletionQueue;
+    private readonly MusicImportRuntimeSettings? _settings;
+    private readonly Follow.Infrastructure.Options.LibraryRuntimeSettings? _library;
 
     public MusicImportApplyService(
         FollowDbContext context,
@@ -25,7 +27,9 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
         IAudioMetadataExtractor metadataExtractor,
         IStorageService storage,
         EmbeddedTrackAssetWriter assetWriter,
-        StorageDeletionQueue deletionQueue)
+        StorageDeletionQueue deletionQueue,
+        MusicImportRuntimeSettings? settings = null,
+        Follow.Infrastructure.Options.LibraryRuntimeSettings? library = null)
     {
         _context = context;
         _sourceReader = sourceReader;
@@ -34,6 +38,8 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
         _storage = storage;
         _assetWriter = assetWriter;
         _deletionQueue = deletionQueue;
+        _settings = settings;
+        _library = library;
     }
 
     public async Task<MusicImportApplyResult> ApplyGroupAsync(
@@ -41,6 +47,8 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
         int expectedVersion,
         CancellationToken cancellationToken = default)
     {
+        if (_library?.IsDirectMode == true)
+            throw new MusicImportApplyValidationException("直读模式不支持复制导入或替换音频。");
         var group = await _context.MusicImportReviewGroups
             .Include(candidate => candidate.Batch)
             .Include(candidate => candidate.Items)
@@ -87,6 +95,7 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
             .Distinct()
             .ToArray();
         if (decisions.Length == 1 && decisions[0] is
+            MusicImportDecisionKind.Skip or
             MusicImportDecisionKind.KeepExistingTrack or
             MusicImportDecisionKind.RejectDuplicate)
         {
@@ -203,18 +212,24 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
             : null;
         try
         {
-            var exists = await _context.Tracks.AnyAsync(
+            var existing = await _context.Tracks.AsNoTracking().SingleOrDefaultAsync(
                 track => track.Id == existingTrackId,
                 cancellationToken);
-            if (!exists)
+            if (existing is null)
                 throw new MusicImportApplyValidationException(
                     "The existing Track no longer exists.");
+            if (decision == MusicImportDecisionKind.Skip &&
+                (existing.ContentSha256 is not { Length: 32 } existingHash ||
+                 group.Items.Any(item => item.ContentSha256?.SequenceEqual(existingHash) != true)))
+                throw new MusicImportApplyValidationException("现有曲目的音频已变更，请重新复核。");
 
             foreach (var item in group.Items)
             {
                 item.TrackId = existingTrackId;
                 item.ObjectPath = null;
-                item.Status = MusicImportItemStatus.Duplicate;
+                item.Status = decision == MusicImportDecisionKind.Skip
+                    ? MusicImportItemStatus.Skipped
+                    : MusicImportItemStatus.Duplicate;
                 MarkVerified(item);
                 QueueStagingCleanup(item);
             }
@@ -301,17 +316,23 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
             {
                 var selected = recording.Item;
                 var artist = await GetOrCreateArtistAsync(selected.ExtractedArtist, cancellationToken);
-                var album = await GetOrCreateAlbumAsync(selected.ExtractedAlbum, artist, cancellationToken);
-                var track = CreateTrack(selected, recording.ObjectPath, artist, album);
+                var albumArtist = !string.IsNullOrWhiteSpace(recording.Metadata.AlbumArtist)
+                    ? await GetOrCreateArtistAsync(recording.Metadata.AlbumArtist, cancellationToken)
+                    : artist;
+                var album = await GetOrCreateAlbumAsync(selected.ExtractedAlbum, albumArtist, recording.Metadata.Year, cancellationToken);
+                var track = CreateTrack(selected, recording.ObjectPath, artist, album, recording.Metadata);
+                var sidecar = await ReadSidecarAsync(selected, cancellationToken);
                 var embeddedAssets = await _assetWriter.WriteAsync(
                     track.Id,
                     recording.Metadata.CoverData,
                     recording.Metadata.CoverContentType,
                     recording.Metadata.TimedLyrics,
-                    cancellationToken);
+                    cancellationToken, sidecar);
                 embeddedAssetPaths.AddRange(embeddedAssets.NewObjectPaths);
                 track.CoverUrl = embeddedAssets.CoverUrl;
-                track.LyricsUrl = embeddedAssets.LyricsUrl;
+                if (album != null && album.CoverUrl == null && embeddedAssets.CoverUrl != null)
+                    album.CoverUrl = embeddedAssets.CoverUrl;
+                SetImportedLyrics(track, embeddedAssets.LyricsUrl, sidecar);
                 _context.Tracks.Add(track);
                 selected.TrackId = track.Id;
                 selected.ObjectPath = recording.ObjectPath;
@@ -340,7 +361,8 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
         MusicImportItem selected,
         string objectPath,
         Artist? artist,
-        Album? album) => new()
+        Album? album,
+        AudioMetadata? metadata = null) => new()
     {
         Title = selected.ExtractedTitle?.Trim() ??
             Path.GetFileNameWithoutExtension(selected.OriginalFileName),
@@ -360,6 +382,8 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
         Channels = selected.Channels,
         BitRateKbps = selected.BitRateKbps,
         ExactDurationMilliseconds = selected.ExactDurationMilliseconds,
+        TrackNumber = metadata?.TrackNumber,
+        DiscNumber = metadata?.DiscNumber,
         FingerprintVersion = selected.FingerprintVersion,
         FingerprintAlgorithm = selected.FingerprintAlgorithm,
         FingerprintPayload = selected.FingerprintPayload,
@@ -380,13 +404,32 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
         item.ErrorMessage = null;
     }
 
+    private async Task<LyricsText?> ReadSidecarAsync(MusicImportItem item, CancellationToken cancellationToken)
+    {
+        if (item.SourceKind == MusicImportSourceKind.BrowserStaging)
+            return LyricsText.Normalize(item.StagedSidecarLyrics);
+        return _settings == null ? null : await SidecarLyrics.ReadForAudioAsync(
+            _settings.SourceRoot, item.SourceReference, _settings.MaximumRelativePathLength, cancellationToken);
+    }
+
+    private static void SetImportedLyrics(Track track, string? path, LyricsText? sidecar)
+    {
+        if (path == null) return;
+        track.LyricsUrl = path;
+        track.LyricsSource = sidecar == null ? "embedded" : "sidecar";
+        track.LyricsFormat = sidecar is { IsSynced: false } ? "plain" : "synced";
+    }
+
     private void QueueStagingCleanup(MusicImportItem item)
     {
+        item.StagedSidecarLyrics = null;
         if (item.SourceKind == MusicImportSourceKind.BrowserStaging &&
             item.SourceReference is { } stagingPath &&
             ImportObjectPath.IsStaging(stagingPath))
         {
             _deletionQueue.Enqueue(stagingPath);
+            item.SourceReference = null;
+            item.StagingObjectPath = null;
         }
     }
 
@@ -496,9 +539,13 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
         try
         {
             var artist = await GetOrCreateArtistAsync(selected.ExtractedArtist, cancellationToken);
+            var albumArtist = !string.IsNullOrWhiteSpace(embeddedMetadata.AlbumArtist)
+                ? await GetOrCreateArtistAsync(embeddedMetadata.AlbumArtist, cancellationToken)
+                : artist;
             var album = await GetOrCreateAlbumAsync(
                 selected.ExtractedAlbum,
-                artist,
+                albumArtist,
+                embeddedMetadata.Year,
                 cancellationToken);
             var track = new Track
             {
@@ -520,6 +567,8 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
                 Channels = selected.Channels,
                 BitRateKbps = selected.BitRateKbps,
                 ExactDurationMilliseconds = selected.ExactDurationMilliseconds,
+                TrackNumber = embeddedMetadata.TrackNumber,
+                DiscNumber = embeddedMetadata.DiscNumber,
                 FingerprintVersion = selected.FingerprintVersion,
                 FingerprintAlgorithm = selected.FingerprintAlgorithm,
                 FingerprintPayload = selected.FingerprintPayload,
@@ -530,14 +579,17 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
                 Album = album,
                 AlbumId = album?.Id
             };
+            var sidecar = await ReadSidecarAsync(selected, cancellationToken);
             embeddedAssets = await _assetWriter.WriteAsync(
                 track.Id,
                 embeddedMetadata.CoverData,
                 embeddedMetadata.CoverContentType,
                 embeddedMetadata.TimedLyrics,
-                cancellationToken);
+                cancellationToken, sidecar);
             track.CoverUrl = embeddedAssets.CoverUrl;
-            track.LyricsUrl = embeddedAssets.LyricsUrl;
+            if (album != null && album.CoverUrl == null && embeddedAssets.CoverUrl != null)
+                album.CoverUrl = embeddedAssets.CoverUrl;
+            SetImportedLyrics(track, embeddedAssets.LyricsUrl, sidecar);
             _context.Tracks.Add(track);
             foreach (var item in group.Items)
             {
@@ -551,12 +603,7 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
                 item.Retryable = false;
                 item.ErrorCode = null;
                 item.ErrorMessage = null;
-                if (item.SourceKind == MusicImportSourceKind.BrowserStaging &&
-                    item.SourceReference is { } stagingPath &&
-                    ImportObjectPath.IsStaging(stagingPath))
-                {
-                    _deletionQueue.Enqueue(stagingPath);
-                }
+                QueueStagingCleanup(item);
             }
             group.Status = MusicImportReviewStatus.Applied;
             await _context.SaveChangesAsync(cancellationToken);
@@ -585,10 +632,13 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
         try
         {
             var track = await _context.Tracks.SingleOrDefaultAsync(
-                candidate => candidate.Id == group.ExistingTrackId,
+                candidate => candidate.Id == group.ExistingTrackId &&
+                    candidate.AudioStorageKind == AudioStorageKind.ManagedObject,
                 cancellationToken)
                 ?? throw new MusicImportApplyValidationException(
                     "The existing Track selected for replacement no longer exists.");
+            if (group.ExpectedReplacementAudioVersion != TrackAudioVersion.Create(track))
+                throw new MusicImportApplyValidationException("目标曲目的音频版本已变化或未记录，请重新复核。");
             var oldObjectPath = track.FilePath;
             var deletionJob = StorageDeletionQueue.IsManagedObjectPath(oldObjectPath) &&
                 !string.Equals(oldObjectPath, objectPath, StringComparison.Ordinal)
@@ -604,6 +654,7 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
             {
                 Track = track,
                 TrackId = track.Id,
+                OriginalTrackId = track.Id,
                 ReviewGroup = group,
                 ReviewGroupId = group.Id,
                 ActingUserId = group.ConfirmedByUserId!.Value,
@@ -681,17 +732,18 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
                 item.Retryable = false;
                 item.ErrorCode = null;
                 item.ErrorMessage = null;
-                if (item.SourceKind == MusicImportSourceKind.BrowserStaging &&
-                    item.SourceReference is { } stagingPath &&
-                    ImportObjectPath.IsStaging(stagingPath))
-                {
-                    _deletionQueue.Enqueue(stagingPath);
-                }
+                QueueStagingCleanup(item);
             }
             group.Status = MusicImportReviewStatus.Applied;
             await _context.SaveChangesAsync(cancellationToken);
             if (transaction != null) await transaction.CommitAsync(cancellationToken);
             return new MusicImportApplyResult(group.Id, track.Id, false);
+        }
+        catch (DbUpdateConcurrencyException ex) when (ex.Entries.Any(entry => entry.Entity is Track))
+        {
+            if (transaction != null)
+                await transaction.RollbackAsync(CancellationToken.None);
+            throw new MusicImportApplyValidationException("目标曲目已被并行修改，请重新复核。");
         }
         catch
         {
@@ -723,6 +775,9 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
     {
         var normalized = name?.Trim();
         if (string.IsNullOrEmpty(normalized)) return null;
+        var local = _context.Artists.Local.FirstOrDefault(candidate =>
+            string.Equals(candidate.Name, normalized, StringComparison.OrdinalIgnoreCase));
+        if (local != null) return local;
         var lowered = normalized.ToLowerInvariant();
         var artist = await _context.Artists.FirstOrDefaultAsync(
             candidate => candidate.Name.ToLower() == lowered,
@@ -736,18 +791,31 @@ public sealed class MusicImportApplyService : IMusicImportApplyService
     private async Task<Album?> GetOrCreateAlbumAsync(
         string? title,
         Artist? artist,
+        int? year,
         CancellationToken cancellationToken)
     {
         var normalized = title?.Trim();
         if (string.IsNullOrEmpty(normalized)) return null;
-        var lowered = normalized.ToLowerInvariant();
         var artistId = artist?.Id;
+        var local = _context.Albums.Local.FirstOrDefault(candidate =>
+            candidate.ArtistId == artistId &&
+            string.Equals(candidate.Title, normalized, StringComparison.OrdinalIgnoreCase));
+        if (local != null)
+        {
+            local.Year ??= year;
+            return local;
+        }
+        var lowered = normalized.ToLowerInvariant();
         var album = await _context.Albums.FirstOrDefaultAsync(
             candidate => candidate.ArtistId == artistId &&
                 candidate.Title.ToLower() == lowered,
             cancellationToken);
-        if (album != null) return album;
-        album = new Album { Title = normalized, Artist = artist, ArtistId = artistId };
+        if (album != null)
+        {
+            album.Year ??= year;
+            return album;
+        }
+        album = new Album { Title = normalized, Artist = artist, ArtistId = artistId, Year = year };
         _context.Albums.Add(album);
         return album;
     }

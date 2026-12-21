@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 
 class PlayAllTile extends StatelessWidget {
@@ -15,6 +16,7 @@ class PlayAllTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -52,7 +54,7 @@ class PlayAllTile extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '播放全部',
+                  l10n.get('playAll'),
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.bold,
@@ -60,7 +62,7 @@ class PlayAllTile extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '$count 首歌曲',
+                  l10n.format('trackCountSongs', {'count': '$count'}),
                   style: TextStyle(
                     fontSize: 12,
                     color: isDark

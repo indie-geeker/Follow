@@ -1,5 +1,3 @@
-import 'package:flutter_riverpod/legacy.dart';
-
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/search_debounce.dart';
@@ -8,7 +6,19 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'search_provider.g.dart';
 
 /// Holds the current search query globally.
-final searchQueryProvider = StateProvider<String>((ref) => '');
+@Riverpod(keepAlive: true)
+class SearchQuery extends _$SearchQuery {
+  @override
+  String build() => '';
+
+  void setQuery(String query) {
+    state = query;
+  }
+
+  void clear() {
+    state = '';
+  }
+}
 
 /// Fetch tracks for the popup search (limited results)
 @riverpod

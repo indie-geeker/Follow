@@ -8,6 +8,7 @@ public class MusicImportItem : BaseEntity
     public MusicImportSourceKind SourceKind { get; set; } = MusicImportSourceKind.MountedDirectory;
     public string? SourceReference { get; set; }
     public string? StagingObjectPath { get; set; }
+    public string? StagedSidecarLyrics { get; set; }
     public string? SourceETag { get; set; }
     public Guid BatchId { get; set; }
     public required string RelativePath { get; set; }

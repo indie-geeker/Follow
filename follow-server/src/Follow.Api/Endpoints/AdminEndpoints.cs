@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Shared.Constants;
 using Follow.Shared.DTOs;
@@ -21,6 +22,15 @@ public static class AdminEndpoints
         group.MapPost("/users", CreateUser)
             .WithName("AdminCreateUser")
             .WithDescription("Create or invite a user with an initial password");
+
+        group.MapPost("/users/{id:guid}/reset-password", async (
+            Guid id, ResetPasswordRequest request, [Microsoft.AspNetCore.Mvc.FromServices] IAuthService authService) =>
+        {
+            if (!await authService.ResetMemberPasswordAsync(id, request.Password))
+                return Results.NotFound(ApiResponse.Error(404, "用户不存在"));
+
+            return Results.Ok(ApiResponse.Success("密码已重置，所有设备已退出"));
+        });
 
         group.MapGet("/users", GetUsers)
             .WithName("AdminGetUsers")
@@ -56,11 +66,11 @@ public static class AdminEndpoints
             var user = await adminService.CreateUserAsync(request);
             return Results.Created($"/api/admin/users/{user.Id}", user);
         }
-        catch (ArgumentException exception)
+        catch (DomainValidationException exception)
         {
             return Results.BadRequest(ApiResponse.Error(400, exception.Message));
         }
-        catch (InvalidOperationException exception)
+        catch (DomainConflictException exception)
         {
             return Results.Conflict(ApiResponse.Error(409, exception.Message));
         }
@@ -70,9 +80,18 @@ public static class AdminEndpoints
         IAdminService adminService,
         int page = 1,
         int pageSize = 20,
-        string? search = null)
+        string? search = null,
+        string? role = null)
     {
-        var (users, totalCount) = await adminService.GetUsersAsync(page, pageSize, search);
+        UserRole? parsedRole = null;
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            if (!TryParseRole(role, out var resolvedRole))
+                return Results.BadRequest(ApiResponse.Error(400, "无效的用户角色筛选条件"));
+            parsedRole = resolvedRole;
+        }
+
+        var (users, totalCount) = await adminService.GetUsersAsync(page, pageSize, search, parsedRole);
         return Results.Ok(new
         {
             users,
@@ -109,11 +128,18 @@ public static class AdminEndpoints
 
     private static async Task<IResult> DeleteUser(Guid id, IAdminService adminService)
     {
-        var success = await adminService.DeleteUserAsync(id);
-        if (!success)
-            return Results.BadRequest(new { error = "Cannot delete user. They may be the last admin." });
-        
-        return Results.NoContent();
+        try
+        {
+            var success = await adminService.DeleteUserAsync(id);
+            if (!success)
+                return Results.NotFound();
+
+            return Results.NoContent();
+        }
+        catch (DomainConflictException exception)
+        {
+            return Results.Conflict(ApiResponse.Error(409, exception.Message));
+        }
     }
 
     private static async Task<IResult> RunTrackMetadataBackfill(
@@ -121,8 +147,15 @@ public static class AdminEndpoints
         TrackMetadataBackfillService backfillService,
         CancellationToken cancellationToken)
     {
-        var response = await backfillService.RunAsync(request, cancellationToken);
-        return Results.Ok(response);
+        try
+        {
+            var response = await backfillService.RunAsync(request, cancellationToken);
+            return Results.Ok(response);
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            return Results.BadRequest(ApiResponse.Error(400, ex.Message));
+        }
     }
 }
 

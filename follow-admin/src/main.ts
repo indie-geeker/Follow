@@ -6,9 +6,12 @@ import { useAuthStore } from './stores/auth'
 import { setSessionExpiredHandler } from './api'
 import { installElementPlus } from './plugins/elementPlus'
 import { loadRememberedIdentifier } from './utils/rememberedAccount'
+import { initTheme } from './utils/theme'
 import './styles/tokens.css'
 import './styles/theme.css'
 import './styles/admin-components.css'
+
+initTheme()
 
 async function bootstrap(): Promise<void> {
   const app = createApp(App)
@@ -19,7 +22,16 @@ async function bootstrap(): Promise<void> {
 
   const authStore = useAuthStore(pinia)
   authStore.clearLegacyAuthStorage()
-  loadRememberedIdentifier(localStorage)
+  try {
+    loadRememberedIdentifier(localStorage)
+  } catch {
+    // Browser storage may be disabled in strict privacy contexts.
+  }
+
+  await authStore.restoreSession()
+  app.use(router)
+  await router.isReady()
+
   setSessionExpiredHandler(() => {
     authStore.expireSession()
     const currentRoute = router.currentRoute.value
@@ -31,9 +43,6 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  await authStore.restoreSession()
-  app.use(router)
-  await router.isReady()
   app.mount('#app')
 }
 

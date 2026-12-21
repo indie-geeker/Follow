@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:follow/data/models/track.dart';
@@ -38,6 +39,7 @@ void main() {
   testWidgets('retry invalidates and reloads the current track lyrics', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({});
     final service = _FailingLyricsService();
     const track = Track(
       id: 'track-1',
@@ -55,7 +57,7 @@ void main() {
         child: const MaterialApp(home: Scaffold(body: _LyricsFailureHarness())),
       ),
     );
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(
       tester.widget<AppStateView>(find.byType(AppStateView)).kind,

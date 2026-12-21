@@ -22,7 +22,8 @@ interface HttpClientBundle {
 
 const AUTH_REQUESTS_WITHOUT_REFRESH = new Set([
   '/api/auth/login',
-  '/api/auth/refresh'
+  '/api/auth/refresh',
+  '/api/auth/logout'
 ])
 const REFRESH_LOCK_NAME = 'follow-auth-refresh'
 
@@ -48,15 +49,16 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClientBun
   })
 
   let refreshPromise: Promise<void> | null = null
-  let sessionExpiredHandler: () => void = () => undefined
+  let sessionExpiredHandler: (() => void) | null = null
   let sessionExpiredNotified = false
 
   function setSessionExpiredHandler(handler: () => void): void {
     sessionExpiredHandler = handler
+    sessionExpiredNotified = false
   }
 
   function notifySessionExpired(): void {
-    if (sessionExpiredNotified) return
+    if (!sessionExpiredHandler || sessionExpiredNotified) return
     sessionExpiredNotified = true
     sessionExpiredHandler()
   }

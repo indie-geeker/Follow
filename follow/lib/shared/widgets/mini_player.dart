@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/shared/widgets/track_cover_image.dart';
 import 'package:follow/shared/widgets/player_controls.dart';
@@ -19,12 +20,14 @@ class MiniPlayer extends ConsumerWidget {
       return const SizedBox.shrink();
     }
 
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final isPlaying = isPlayingAsync.when(
       data: (v) => v,
       loading: () => false,
       error: (_, __) => false,
     );
+    final isBuffering = ref.watch(isBufferingProvider).value ?? false;
 
     return GestureDetector(
       onTap: onTap,
@@ -89,30 +92,37 @@ class MiniPlayer extends ConsumerWidget {
                         ),
                         if (!isCompact) ...[
                           Tooltip(
-                            message: '收藏',
+                            message: l10n.get('favorite'),
                             child: LikeButton(track: currentTrack),
                           ),
                           const SizedBox(width: 4),
                         ],
                         Tooltip(
-                          message: isPlaying ? '暂停' : '播放',
+                          message: isBuffering
+                              ? l10n.get('loadingShort')
+                              : (isPlaying
+                                    ? l10n.get('pause')
+                                    : l10n.get('play')),
                           child: SizedBox.square(
                             dimension: 48,
-                            child: PlayPauseButton(isPlaying: isPlaying),
+                            child: PlayPauseButton(
+                              isPlaying: isPlaying,
+                              isBuffering: isBuffering,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 4),
                         _NextButton(),
                         if (!isCompact) ...[
                           const SizedBox(width: 4),
-                          const Tooltip(
-                            message: '播放模式',
-                            child: PlayModeButton(),
+                          Tooltip(
+                            message: l10n.get('playMode'),
+                            child: const PlayModeButton(),
                           ),
                           const SizedBox(width: 4),
-                          const Tooltip(
-                            message: '播放队列',
-                            child: PlaylistButton(),
+                          Tooltip(
+                            message: l10n.get('playQueue'),
+                            child: const PlaylistButton(),
                           ),
                         ],
                       ],
@@ -175,8 +185,9 @@ class _MiniPlayerProgress extends ConsumerWidget {
 class _NextButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     return IconButton(
-      tooltip: '下一首',
+      tooltip: l10n.get('nextTrack'),
       icon: const Icon(Icons.skip_next_rounded),
       iconSize: 28,
       constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
@@ -185,9 +196,9 @@ class _NextButton extends ConsumerWidget {
           await ref.read(audioPlayerServiceProvider).playNext();
         } catch (_) {
           if (!context.mounted) return;
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('无法播放下一首')));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(l10n.get('cannotPlayNext'))),
+          );
         }
       },
     );

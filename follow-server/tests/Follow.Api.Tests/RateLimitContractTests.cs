@@ -104,17 +104,59 @@ public class RateLimitContractTests
     }
 
     [Fact]
-    public void TrackEndpoints_ApplyUploadAndStreamPolicies()
+    public void TrackAndMusicImportEndpoints_ApplyUploadAndStreamPolicies()
     {
         var serverRoot = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory,
             "../../../../../"));
-        var source = File.ReadAllText(Path.Combine(
+        var trackSource = File.ReadAllText(Path.Combine(
             serverRoot,
             "src/Follow.Api/Endpoints/TrackEndpoints.cs"));
+        var importSource = File.ReadAllText(Path.Combine(
+            serverRoot,
+            "src/Follow.Api/Endpoints/MusicImportEndpoints.cs"));
 
-        Assert.Contains("RateLimitPolicies.Upload", source);
-        Assert.Contains("RateLimitPolicies.Stream", source);
+        Assert.Contains("RateLimitPolicies.Upload", trackSource);
+        Assert.Contains("RateLimitPolicies.Stream", trackSource);
+        Assert.Contains("RateLimitPolicies.Upload", importSource);
+        Assert.Contains("RateLimitPolicies.Stream", importSource);
+    }
+
+    [Fact]
+    public async Task GlobalApiPolicy_ExemptsOnlyFolderUploadPartPutNotWholeGroup()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RateLimiting:Api:PermitLimit"] = "1",
+            ["RateLimiting:Api:WindowSeconds"] = "60"
+        });
+        builder.Services.AddFollowRateLimiting(builder.Configuration);
+        await using var app = builder.Build();
+        app.UseRateLimiter();
+        var group = app.MapGroup("/api/admin/music-imports/folder-uploads")
+            .RequireRateLimiting(RateLimitPolicies.FolderUpload);
+        group.MapPost("", () => Results.Ok());
+        group.MapPut("/{id:guid}/files/{fileId:guid}/parts/{partNumber:int}", () => Results.Ok())
+            .WithMetadata(ExemptFromGlobalApiRateLimitMetadata.Instance);
+        await app.StartAsync();
+
+        var address = app.Services.GetRequiredService<IServer>()
+            .Features.Get<IServerAddressesFeature>()!
+            .Addresses.Single();
+        using var client = new HttpClient { BaseAddress = new Uri(address) };
+
+        var partUrl = $"/api/admin/music-imports/folder-uploads/{Guid.NewGuid()}/files/{Guid.NewGuid()}/parts/0";
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsync(partUrl, new StringContent(""))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsync(partUrl, new StringContent(""))).StatusCode);
+
+        // Non-part folder-upload endpoints remain subject to the global API limiter.
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/admin/music-imports/folder-uploads", new StringContent(""))).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.TooManyRequests,
+            (await client.PostAsync("/api/admin/music-imports/folder-uploads", new StringContent(""))).StatusCode);
+        await app.StopAsync();
     }
 
     [Fact]
@@ -192,5 +234,43 @@ public class RateLimitContractTests
 
         Assert.DoesNotContain("AllowAnyOrigin", source);
         Assert.DoesNotContain("AllowAll", source);
+    }
+
+    [Fact]
+    public async Task CoverEndpoint_IsExemptFromGlobalApiLimiterAndUsesCoverPolicy()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RateLimiting:Api:PermitLimit"] = "1",
+            ["RateLimiting:Api:WindowSeconds"] = "60",
+            ["RateLimiting:Cover:PermitLimit"] = "3",
+            ["RateLimiting:Cover:WindowSeconds"] = "60"
+        });
+        builder.Services.AddFollowRateLimiting(builder.Configuration);
+        await using var app = builder.Build();
+        app.UseRateLimiter();
+        app.MapGet("/api/profile", () => Results.Ok());
+        app.MapMethods("/api/tracks/cover/{*path}", [HttpMethods.Get, HttpMethods.Head], () => Results.Ok())
+            .RequireRateLimiting(RateLimitPolicies.Cover)
+            .WithMetadata(ExemptFromGlobalApiRateLimitMetadata.ReadOnlyMedia);
+        await app.StartAsync();
+
+        var address = app.Services.GetRequiredService<IServer>()
+            .Features.Get<IServerAddressesFeature>()!
+            .Addresses.Single();
+        using var client = new HttpClient { BaseAddress = new Uri(address) };
+
+        // Cover requests use their own Cover bucket and do not exhaust the Global API bucket.
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/tracks/cover/covers/1/a.jpg")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/tracks/cover/covers/1/b.jpg")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/tracks/cover/covers/1/c.jpg")).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await client.GetAsync("/api/tracks/cover/covers/1/d.jpg")).StatusCode);
+
+        // Ordinary API endpoint still has its full budget available.
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/profile")).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await client.GetAsync("/api/profile")).StatusCode);
+        await app.StopAsync();
     }
 }

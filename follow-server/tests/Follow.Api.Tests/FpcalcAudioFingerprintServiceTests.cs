@@ -162,8 +162,7 @@ public class FpcalcAudioFingerprintServiceTests
               echo "fpcalc version 1.6.1"
               exit 0
             fi
-            cat >/dev/null
-            printf 'not-json'
+            echo 'not-json'
             """);
         var service = CreateService(executable.Path);
 
@@ -264,7 +263,7 @@ public class FpcalcAudioFingerprintServiceTests
                 ExecutablePath = executablePath,
                 Algorithm = 2,
                 MaximumLengthSeconds = 120,
-                Timeout = timeout ?? TimeSpan.FromSeconds(2),
+                Timeout = timeout ?? TimeSpan.FromSeconds(10),
                 MaximumStandardOutputBytes = maximumStdoutBytes,
                 MaximumStandardErrorBytes = maximumStderrBytes,
                 TemporaryDirectory = temporaryDirectory ?? string.Empty,

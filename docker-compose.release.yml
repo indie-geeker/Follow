@@ -1,0 +1,153 @@
+# Pre-built runtime-only Compose file for Ubuntu 24 (x86_64) server deployment.
+# No source code or Docker build toolchain is required on the target server.
+#
+# Usage (offline docker load, default):
+#   docker compose -f docker-compose.release.yml up -d
+#
+# Usage (with opt-in read-only server music library mount):
+#   docker compose -f docker-compose.release.yml -f docker-compose.import.yml up -d
+#
+# Usage (with private container registry):
+#   Set FOLLOW_IMAGE_PREFIX=registry.example.com/ns/ and FOLLOW_IMAGE_PULL_POLICY=missing in .env
+#   docker compose -f docker-compose.release.yml pull
+#   docker compose -f docker-compose.release.yml up -d
+
+services:
+  api:
+    image: "${FOLLOW_IMAGE_PREFIX:-}follow-api:${FOLLOW_IMAGE_TAG:?Set FOLLOW_IMAGE_TAG in .env}"
+    pull_policy: "${FOLLOW_IMAGE_PULL_POLICY:-never}"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5000
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:?Set POSTGRES_DB in .env};Username=${POSTGRES_USER:?Set POSTGRES_USER in .env};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      JwtSettings__SecretKey: "${JWT_SECRET:?Set JWT_SECRET in .env}"
+      JwtSettings__Issuer: FollowMusicApi
+      JwtSettings__Audience: FollowMusicClient
+      JwtSettings__AccessTokenExpirationMinutes: "60"
+      JwtSettings__RefreshTokenExpirationDays: "7"
+      Auth__RegistrationMode: ${FOLLOW_AUTH_REGISTRATION_MODE:-AdminOnly}
+      AdminAccount__Username: "${ADMIN_USERNAME:?Set ADMIN_USERNAME in .env}"
+      AdminAccount__Email: "${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env}"
+      AdminAccount__Password: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
+      MinioSettings__Endpoint: minio:9000
+      MinioSettings__AccessKey: "${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}"
+      MinioSettings__SecretKey: "${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}"
+      MinioSettings__BucketName: follow-music
+      MinioSettings__UseSSL: "false"
+      # Trust the internal Docker web network so host Nginx (BT Panel) X-Forwarded-For/Proto
+      # forwarded via the admin container preserves real client IPs for rate limiting & sessions.
+      ForwardedHeaders__KnownNetworks__0: "${FOLLOW_TRUSTED_PROXY_NETWORK:-172.16.0.0/12}"
+      Lyrics__LrcLib__Enabled: "${FOLLOW_LRCLIB_ENABLED:-false}"
+      Lyrics__LrcLib__AutoFetch: "${FOLLOW_LRCLIB_AUTO_FETCH:-false}"
+      Transcoding__Enabled: "${FOLLOW_TRANSCODING_ENABLED:-true}"
+      Transcoding__CacheDirectory: /var/cache/follow/transcode
+      AudioFingerprint__ExecutablePath: /usr/local/bin/fpcalc
+      AudioFingerprint__RequiredVersionPrefix: "1.6.1"
+      AudioFingerprint__Algorithm: "2"
+      AudioFingerprint__MaximumLengthSeconds: "120"
+      AudioFingerprint__TimeoutSeconds: "30"
+      AudioFingerprint__MaximumStandardOutputBytes: "2097152"
+      AudioFingerprint__MaximumStandardErrorBytes: "16384"
+    volumes:
+      - transcode_cache:/var/cache/follow/transcode
+    ports:
+      - "127.0.0.1:5050:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - local
+      - web
+      - data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  admin:
+    image: "${FOLLOW_IMAGE_PREFIX:-}follow-admin:${FOLLOW_IMAGE_TAG:?Set FOLLOW_IMAGE_TAG in .env}"
+    pull_policy: "${FOLLOW_IMAGE_PULL_POLICY:-never}"
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:80"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - local
+      - web
+
+  postgres:
+    image: "${FOLLOW_POSTGRES_IMAGE:-postgres:18@sha256:5773fe724c49c42a7a9ca70202e11e1dff21fb7235b335a73f39297d200b73a2}"
+    pull_policy: "${FOLLOW_POSTGRES_PULL_POLICY:-missing}"
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:?Set POSTGRES_USER in .env}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DB: "${POSTGRES_DB:?Set POSTGRES_DB in .env}"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  minio:
+    image: "${FOLLOW_IMAGE_PREFIX:-}follow-minio:RELEASE.2025-10-15T17-29-55Z"
+    pull_policy: "${FOLLOW_IMAGE_PULL_POLICY:-never}"
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}"
+    volumes:
+      - minio_data:/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  postgres_data:
+  minio_data:
+  transcode_cache:
+
+networks:
+  local:
+  web:
+    internal: true
+  data:
+    internal: true

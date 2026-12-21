@@ -16,19 +16,36 @@ class FollowApp extends ConsumerStatefulWidget {
   ConsumerState<FollowApp> createState() => _FollowAppState();
 }
 
-class _FollowAppState extends ConsumerState<FollowApp> {
+class _FollowAppState extends ConsumerState<FollowApp>
+    with WidgetsBindingObserver {
   late final AppRouter _appRouter;
   final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _appRouter = AppRouter();
 
     // Setup callback for handling unauthorized (401) errors
     ApiClient.onUnauthorized = () {
       ref.read(authProvider.notifier).sessionExpired();
     };
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(authProvider.notifier).retryRestore();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    ApiClient.onUnauthorized = null;
+    _appRouter.dispose();
+    super.dispose();
   }
 
   @override
@@ -44,7 +61,6 @@ class _FollowAppState extends ConsumerState<FollowApp> {
         messenger
           ..hideCurrentSnackBar()
           ..showSnackBar(SnackBar(content: Text(next)));
-        ref.read(playbackFailureProvider.notifier).clear();
       });
     });
 
@@ -52,7 +68,8 @@ class _FollowAppState extends ConsumerState<FollowApp> {
     ref.listen<AuthState>(authProvider, (previous, next) {
       // Navigate to login whenever the user becomes unauthenticated
       // This covers explicit logout, token expiration (401), etc.
-      if (next is AuthStateUnauthenticated) {
+      if (next is AuthStateUnauthenticated &&
+          _appRouter.current.name != LoginRoute.name) {
         // Use replaceAll to clear the stack and prevent back navigation
         _appRouter.replaceAll([const LoginRoute()]);
       }

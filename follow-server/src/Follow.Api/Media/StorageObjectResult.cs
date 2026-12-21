@@ -1,21 +1,29 @@
 using Follow.Core.Interfaces;
+using Microsoft.Net.Http.Headers;
 
 namespace Follow.Api.Media;
 
 public sealed class StorageObjectResult : IResult
 {
+    public const string DefaultCacheControl = "private, no-cache";
+
     private readonly IStorageService _storageService;
     private readonly string _path;
     private readonly string _fallbackContentType;
+    private readonly string _cacheControl;
 
     public StorageObjectResult(
         IStorageService storageService,
         string path,
-        string fallbackContentType)
+        string fallbackContentType,
+        string? cacheControl = null)
     {
         _storageService = storageService;
         _path = path;
         _fallbackContentType = fallbackContentType;
+        _cacheControl = string.IsNullOrWhiteSpace(cacheControl)
+            ? DefaultCacheControl
+            : cacheControl;
     }
 
     public async Task ExecuteAsync(HttpContext httpContext)
@@ -28,6 +36,24 @@ public sealed class StorageObjectResult : IResult
             return;
         }
 
+        httpContext.Response.Headers.XContentTypeOptions = "nosniff";
+        httpContext.Response.Headers.CacheControl = _cacheControl;
+
+        string? formattedETag = null;
+        if (!string.IsNullOrWhiteSpace(metadata.ETag))
+        {
+            formattedETag = $"\"{metadata.ETag.Trim('"')}\"";
+            httpContext.Response.Headers.ETag = formattedETag;
+        }
+
+        if (formattedETag != null &&
+            (HttpMethods.IsGet(httpContext.Request.Method) || HttpMethods.IsHead(httpContext.Request.Method)) &&
+            MatchesIfNoneMatch(httpContext.Request.Headers.IfNoneMatch, formattedETag))
+        {
+            httpContext.Response.StatusCode = StatusCodes.Status304NotModified;
+            return;
+        }
+
         var range = RangeRequestParser.Parse(
             httpContext.Request.Headers.Range.ToString(),
             metadata.Length);
@@ -35,8 +61,6 @@ public sealed class StorageObjectResult : IResult
         // Object metadata is not an HTTP trust boundary. Every caller supplies a
         // route-controlled media type so an uploaded object cannot become active HTML.
         httpContext.Response.ContentType = _fallbackContentType;
-        if (!string.IsNullOrWhiteSpace(metadata.ETag))
-            httpContext.Response.Headers.ETag = $"\"{metadata.ETag.Trim('"')}\"";
 
         if (range.Kind == RangeKind.Unsatisfiable)
         {
@@ -65,5 +89,28 @@ public sealed class StorageObjectResult : IResult
             range.Length,
             httpContext.Response.Body,
             cancellationToken);
+    }
+
+    internal static bool MatchesIfNoneMatch(
+        Microsoft.Extensions.Primitives.StringValues ifNoneMatchValues,
+        string formattedETag)
+    {
+        if (ifNoneMatchValues.Count == 0) return false;
+        if (!EntityTagHeaderValue.TryParse(formattedETag, out var currentTag))
+            return false;
+        if (!EntityTagHeaderValue.TryParseList(ifNoneMatchValues, out var requestTags) ||
+            requestTags.Count == 0)
+            return false;
+
+        foreach (var tag in requestTags)
+        {
+            if (tag.Equals(EntityTagHeaderValue.Any) ||
+                tag.Compare(currentTag, useStrongComparison: false))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

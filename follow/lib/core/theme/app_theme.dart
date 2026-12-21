@@ -150,6 +150,7 @@ class AppTheme {
         behavior: SnackBarBehavior.floating,
         backgroundColor: tokens.surfaceElevated,
         contentTextStyle: TextStyle(color: tokens.textPrimary),
+        actionTextColor: tokens.brandPrimary,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       bottomSheetTheme: BottomSheetThemeData(

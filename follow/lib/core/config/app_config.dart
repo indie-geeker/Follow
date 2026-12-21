@@ -5,7 +5,8 @@ Uri resolveApiBaseUri(
   required bool isDebug,
   bool isAndroid = false,
 }) {
-  final uri = Uri.tryParse(configuredUrl.trim());
+  final input = configuredUrl.trim();
+  final uri = Uri.tryParse(input);
   if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
     throw StateError('The Follow API gateway must be an absolute origin.');
   }
@@ -28,7 +29,11 @@ Uri resolveApiBaseUri(
   }
 
   final hasOnlyOriginPath = uri.path.isEmpty || uri.path == '/';
-  if (uri.userInfo.isNotEmpty ||
+  final hasOnlyOriginSyntax = RegExp(
+    r'^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#@\\\s]+/?$',
+  ).hasMatch(input);
+  if (!hasOnlyOriginSyntax ||
+      uri.userInfo.isNotEmpty ||
       !hasOnlyOriginPath ||
       uri.hasQuery ||
       uri.hasFragment) {
@@ -46,8 +51,34 @@ class AppConfig {
   static const String appName = 'Follow Music';
   static const String appVersion = '0.1.0';
 
-  /// API base URL - can be overridden by environment
-  static Uri get apiBaseUri {
+  static const serverOriginKey = 'follow.server.origin';
+  static Uri? _serverOrigin;
+
+  static Uri validateServerOrigin(String value) => resolveApiBaseUri(
+    value,
+    isDebug: kDebugMode,
+    isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+  );
+
+  static void setServerOrigin(String value) {
+    _serverOrigin = validateServerOrigin(value);
+  }
+
+  static void restoreServerOrigin(String? value) {
+    if (value == null) {
+      _serverOrigin = null;
+      return;
+    }
+    try {
+      setServerOrigin(value);
+    } on StateError {
+      _serverOrigin = null;
+    }
+  }
+
+  static Uri get apiBaseUri => _serverOrigin ?? defaultApiBaseUri;
+
+  static Uri get defaultApiBaseUri {
     const envUrl = String.fromEnvironment('API_URL');
     final isAndroid =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.android;

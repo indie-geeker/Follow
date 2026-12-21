@@ -1,26 +1,25 @@
 import 'package:follow/data/models/track.dart';
-import 'package:follow/data/services/api/api_service.dart';
+import 'package:follow/data/providers/api_provider.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'artist_provider.g.dart';
 
 @riverpod
 class ArtistsNotifier extends _$ArtistsNotifier {
-  final ApiService _apiService = ApiService();
-
   @override
   Future<List<Artist>> build() async {
-    return _apiService.getArtists();
+    return ref.read(apiServiceProvider).getArtists();
   }
 
   Future<void> refresh() async {
     state = const AsyncValue.loading();
-    state = await AsyncValue.guard(() => _apiService.getArtists());
+    state = await AsyncValue.guard(
+      () => ref.read(apiServiceProvider).getArtists(),
+    );
   }
 }
 
 @riverpod
-Future<Artist> artist(ref, String id) async {
-  final apiService = ApiService();
-  return apiService.getArtistById(id);
+Future<Artist> artist(Ref ref, String id) async {
+  return ref.read(apiServiceProvider).getArtistById(id);
 }

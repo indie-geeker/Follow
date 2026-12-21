@@ -6,6 +6,7 @@ import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/core/theme/player_palette_provider.dart';
+import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/auth_provider.dart';
 import 'package:follow/data/providers/history_provider.dart';
 import 'package:follow/data/providers/playlist_provider.dart';
@@ -227,29 +228,45 @@ class _HomePageState extends ConsumerState<HomePage>
     with TickerProviderStateMixin {
   late TabController _tabController;
   int _tabCount = 2; // Initial: Recently Played + Favorites
+  final List<TabController> _pendingDisposeControllers = [];
 
   @override
   void initState() {
     super.initState();
+    final initialPlaylists = ref.read(playlistsProvider).value ?? const [];
+    _tabCount = 2 + initialPlaylists.length;
     _tabController = TabController(length: _tabCount, vsync: this);
   }
 
   @override
   void dispose() {
+    for (final controller in _pendingDisposeControllers) {
+      controller.dispose();
+    }
+    _pendingDisposeControllers.clear();
     _tabController.dispose();
     super.dispose();
   }
 
-  void _updateTabController(int newCount) {
+  void _syncTabController(int newCount) {
     if (newCount == _tabCount) return;
-    final oldIndex = _tabController.index;
-    _tabController.dispose();
-    _tabController = TabController(
+    final oldController = _tabController;
+    final oldIndex = oldController.index;
+    final nextController = TabController(
       length: newCount,
       vsync: this,
       initialIndex: oldIndex >= newCount ? 0 : oldIndex,
     );
-    _tabCount = newCount;
+    _pendingDisposeControllers.add(oldController);
+    setState(() {
+      _tabController = nextController;
+      _tabCount = newCount;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_pendingDisposeControllers.remove(oldController)) {
+        oldController.dispose();
+      }
+    });
   }
 
   @override
@@ -258,6 +275,15 @@ class _HomePageState extends ConsumerState<HomePage>
     final theme = Theme.of(context);
     final user = ref.watch(currentUserProvider);
     final playlistsAsync = ref.watch(playlistsProvider);
+    ref.listen<AsyncValue<List<Playlist>>>(playlistsProvider, (_, next) {
+      final count = 2 + (next.value?.length ?? 0);
+      _syncTabController(count);
+    });
+
+    final playlists = playlistsAsync.value ?? const <Playlist>[];
+    final displayedPlaylists = playlists
+        .take((_tabCount - 2).clamp(0, playlists.length))
+        .toList(growable: false);
     final recentTracks = ref.watch(historyProvider).value;
     final headerTrack = recentTracks == null || recentTracks.isEmpty
         ? null
@@ -274,92 +300,101 @@ class _HomePageState extends ConsumerState<HomePage>
           tokens: context.followTokens,
         );
 
-    return playlistsAsync.when(
-      data: (playlists) {
-        final totalTabs = 2 + playlists.length;
-        _updateTabController(totalTabs); // Ensure controller matches data
-
-        return Scaffold(
-          backgroundColor: Colors.transparent,
-          extendBodyBehindAppBar: true,
-          body: AuroraBackground(
-            child: HomeScrollSafeArea(
-              child: NestedScrollView(
-                physics: const HomeHeaderSnapScrollPhysics(collapseRange: 160),
-                headerSliverBuilder: (context, innerBoxIsScrolled) {
-                  return [
-                    HomeCollapsingHeader(
-                      expandedHeight: 208,
-                      heroBuilder: (collapseProgress) => HomeAuroraHeader(
-                        palette: headerPalette,
-                        usesBrandFallback:
-                            headerTrack == null ||
-                            headerPaletteAsync.value == null,
-                        collapseProgress: collapseProgress,
-                        title: user != null ? '你好, ${user.username}' : '欢迎',
-                        subtitle: '开始享受音乐吧',
-                        leading: const AppLogo(),
-                        trailing: user == null
-                            ? const SizedBox.shrink()
-                            : UserAvatar(user: user),
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      extendBodyBehindAppBar: true,
+      body: AuroraBackground(
+        child: HomeScrollSafeArea(
+          child: NestedScrollView(
+            physics: const HomeHeaderSnapScrollPhysics(collapseRange: 160),
+            headerSliverBuilder: (context, innerBoxIsScrolled) {
+              return [
+                HomeCollapsingHeader(
+                  expandedHeight: 208,
+                  heroBuilder: (collapseProgress) => HomeAuroraHeader(
+                    palette: headerPalette,
+                    usesBrandFallback:
+                        headerTrack == null || headerPaletteAsync.value == null,
+                    collapseProgress: collapseProgress,
+                    title: user != null
+                        ? l10n.format('helloUser', {'name': user.username})
+                        : l10n.get('welcome'),
+                    subtitle: l10n.get('homeSubtitle'),
+                    leading: const AppLogo(),
+                    trailing: user == null
+                        ? const SizedBox.shrink()
+                        : UserAvatar(user: user),
+                  ),
+                  tabs: Row(
+                    children: [
+                      Expanded(
+                        child: TabBar(
+                          controller: _tabController,
+                          isScrollable: true,
+                          tabAlignment: TabAlignment.start,
+                          dividerColor: Colors.transparent,
+                          indicatorColor: context.followTokens.brandPrimary,
+                          labelColor: theme.colorScheme.primary,
+                          unselectedLabelColor:
+                              context.followTokens.textSecondary,
+                          tabs: [
+                            Tab(text: l10n.get('recentlyPlayed')),
+                            Tab(text: l10n.get('favorites')),
+                            ...displayedPlaylists.map((p) => Tab(text: p.name)),
+                          ],
+                        ),
                       ),
-                      tabs: Row(
-                        children: [
-                          Expanded(
-                            child: TabBar(
-                              controller: _tabController,
-                              isScrollable: true,
-                              tabAlignment: TabAlignment.start,
-                              dividerColor: Colors.transparent,
-                              indicatorColor: context.followTokens.brandPrimary,
-                              labelColor: theme.colorScheme.primary,
-                              unselectedLabelColor:
-                                  context.followTokens.textSecondary,
-                              tabs: [
-                                const Tab(text: '最近播放'),
-                                Tab(text: l10n.get('favorites')),
-                                ...playlists.map((p) => Tab(text: p.name)),
-                              ],
-                            ),
+                      if (playlistsAsync.isLoading)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 8),
+                          child: SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.add),
-                            tooltip: '新建歌单',
-                            onPressed: () => showCreatePlaylistDialog(
-                              context,
-                              onCreate: (name) => ref
-                                  .read(playlistsProvider.notifier)
-                                  .create(name),
-                            ),
+                        )
+                      else if (playlistsAsync.hasError)
+                        IconButton(
+                          icon: Icon(
+                            Icons.refresh_rounded,
+                            size: 20,
+                            color: context.followTokens.error,
                           ),
-                          const SizedBox(width: 8),
-                        ],
-                      ),
-                    ),
-                  ];
-                },
-                body: TabBarView(
-                  controller: _tabController,
-                  children: [
-                    RecentlyPlayedView(
-                      onBrowseLibrary: () {
-                        AutoTabsRouter.of(
+                          tooltip: l10n.get('playlistsLoadFailedRetry'),
+                          onPressed: () => ref.invalidate(playlistsProvider),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.add),
+                        tooltip: l10n.get('createPlaylist'),
+                        onPressed: () => showCreatePlaylistDialog(
                           context,
-                        ).navigate(const LibraryRoute());
-                      },
-                    ),
-                    const FavoritesView(),
-                    ...playlists.map((p) => PlaylistView(playlistId: p.id)),
-                  ],
+                          onCreate: (name) =>
+                              ref.read(playlistsProvider.notifier).create(name),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                  ),
                 ),
-              ),
+              ];
+            },
+            body: TabBarView(
+              controller: _tabController,
+              children: [
+                RecentlyPlayedView(
+                  onBrowseLibrary: () {
+                    AutoTabsRouter.of(context).navigate(const LibraryRoute());
+                  },
+                ),
+                const FavoritesView(),
+                ...displayedPlaylists.map(
+                  (p) => PlaylistView(key: ValueKey(p.id), playlistId: p.id),
+                ),
+              ],
             ),
           ),
-        );
-      },
-      loading: () =>
-          const Scaffold(body: Center(child: CircularProgressIndicator())),
-      error: (e, s) => Scaffold(body: Center(child: Text('Error: $e'))),
+        ),
+      ),
     );
   }
 }

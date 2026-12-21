@@ -27,11 +27,23 @@ public class PasswordHasher : IPasswordHasher
 
     public bool VerifyPassword(string password, string hashedPassword)
     {
+        if (string.IsNullOrEmpty(hashedPassword)) return false;
         var parts = hashedPassword.Split('.');
         if (parts.Length != 2) return false;
 
-        var salt = Convert.FromBase64String(parts[0]);
-        var hash = Convert.FromBase64String(parts[1]);
+        byte[] salt;
+        byte[] hash;
+        try
+        {
+            salt = Convert.FromBase64String(parts[0]);
+            hash = Convert.FromBase64String(parts[1]);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        if (salt.Length == 0 || hash.Length != HashSize) return false;
 
         var computedHash = Rfc2898DeriveBytes.Pbkdf2(
             password,

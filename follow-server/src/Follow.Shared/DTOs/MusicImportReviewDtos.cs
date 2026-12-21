@@ -3,7 +3,8 @@ namespace Follow.Shared.DTOs;
 public sealed record MusicImportReviewDecisionRequest(
     int ExpectedVersion,
     string DecisionKind,
-    IReadOnlyList<Guid> SelectedItemIds);
+    IReadOnlyList<Guid> SelectedItemIds,
+    string? ExpectedExistingAudioVersion = null);
 
 public sealed record MusicImportReviewVersionRequest(
     Guid GroupId,
@@ -77,7 +78,8 @@ public sealed record MusicImportExistingTrackDto(
     int? Channels,
     int? BitRateKbps,
     long? FileSizeBytes,
-    long? ExactDurationMilliseconds);
+    long? ExactDurationMilliseconds,
+    string? AudioVersion = null);
 
 public sealed record MusicImportReviewCandidateDto(
     Guid Id,
@@ -102,3 +104,16 @@ public sealed record MusicImportReviewCandidateDto(
     Guid? DecisionTrackId,
     bool PreviewAvailable,
     string? PreviewUrl);
+
+public sealed record MusicImportBulkDecisionRequest(string Strategy, bool ApplyIfConflictFree = false);
+
+public sealed record MusicImportBulkGroupIssue(Guid GroupId, string Reason);
+
+public sealed record MusicImportBulkDecisionResult(
+    int Created,
+    int Skipped,
+    int Unchanged,
+    int Failed,
+    bool LockedForApply,
+    IReadOnlyList<MusicImportBulkGroupIssue> Conflicts,
+    IReadOnlyList<MusicImportBulkGroupIssue> Failures);

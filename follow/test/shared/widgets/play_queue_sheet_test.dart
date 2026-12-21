@@ -69,4 +69,44 @@ void main() {
       palette.secondary,
     );
   });
+
+  testWidgets(
+    'highlights only currentIndex when duplicate track IDs exist and shows queue clear copy',
+    (tester) async {
+      const duplicateFirst = Track(id: 'dup', title: 'Song A (First)');
+      const duplicateSecond = Track(id: 'dup', title: 'Song A (Second)');
+      final audioService = _FakeAudioPlayerService();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playQueueProvider.overrideWithValue(const [
+              duplicateFirst,
+              duplicateSecond,
+            ]),
+            currentTrackProvider.overrideWithValue(duplicateSecond),
+            currentIndexProvider.overrideWithValue(1),
+            audioPlayerServiceProvider.overrideWithValue(audioService),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: PlayQueueSheet(palette: palette)),
+          ),
+        ),
+      );
+
+      expect(
+        tester.widget<Text>(find.text('Song A (First)')).style?.color,
+        isNull,
+      );
+      expect(
+        tester.widget<Text>(find.text('Song A (Second)')).style?.color,
+        palette.secondary,
+      );
+      expect(find.byIcon(Icons.graphic_eq_rounded), findsOneWidget);
+
+      await tester.tap(find.byTooltip('清空队列'));
+      await tester.pumpAndSettle();
+      expect(find.text('确定要清空当前播放队列吗？'), findsOneWidget);
+    },
+  );
 }

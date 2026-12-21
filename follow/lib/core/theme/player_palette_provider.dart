@@ -44,7 +44,7 @@ final playerPaletteResolverProvider = Provider<PlayerPaletteResolver>(
 );
 
 final playerPaletteProvider =
-    FutureProvider.family<PlayerPalette, PlayerPaletteRequest>((ref, request) {
+    FutureProvider.autoDispose.family<PlayerPalette, PlayerPaletteRequest>((ref, request) {
       final tokens = request.brightness == Brightness.dark
           ? FollowThemeTokens.dark
           : FollowThemeTokens.light;

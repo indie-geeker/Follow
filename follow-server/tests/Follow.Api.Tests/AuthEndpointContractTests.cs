@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Follow.Api.Auth;
 using Follow.Api.Middleware;
+using Follow.Core.Exceptions;
 using Follow.Shared.DTOs;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -71,9 +72,10 @@ public class AuthEndpointContractTests
     }
 
     [Theory]
-    [InlineData(typeof(ArgumentException), 400)]
-    [InlineData(typeof(UnauthorizedAccessException), 401)]
-    [InlineData(typeof(InvalidOperationException), 409)]
+    [InlineData(typeof(DomainValidationException), 400)]
+    [InlineData(typeof(DomainUnauthorizedException), 401)]
+    [InlineData(typeof(DomainNotFoundException), 404)]
+    [InlineData(typeof(DomainConflictException), 409)]
     public async Task GlobalExceptionHandler_UsesHttpSemantics(Type exceptionType, int expectedStatus)
     {
         var context = new DefaultHttpContext();
@@ -90,6 +92,33 @@ public class AuthEndpointContractTests
             new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.NotNull(error);
         Assert.Equal(expectedStatus, error.Code);
+        Assert.Equal("contract failure", error.Message);
+    }
+
+    [Theory]
+    [InlineData(typeof(ArgumentException))]
+    [InlineData(typeof(ArgumentNullException))]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(KeyNotFoundException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public async Task GlobalExceptionHandler_HidesRawBclExceptionsBehind500(Type exceptionType)
+    {
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+        var exception = (Exception)Activator.CreateInstance(exceptionType, "internal sensitive details")!;
+        var handler = new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance);
+
+        await handler.InvokeAsync(context, _ => throw exception);
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, context.Response.StatusCode);
+        context.Response.Body.Position = 0;
+        var error = await JsonSerializer.DeserializeAsync<ApiResponse>(
+            context.Response.Body,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.NotNull(error);
+        Assert.Equal(500, error.Code);
+        Assert.Equal(GlobalExceptionHandler.GenericServerErrorMessage, error.Message);
+        Assert.DoesNotContain("internal sensitive details", error.Message);
     }
 
     [Fact]
@@ -110,6 +139,29 @@ public class AuthEndpointContractTests
 
         Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
         Assert.Empty(((MemoryStream)context.Response.Body).ToArray());
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status400BadRequest)]
+    [InlineData(StatusCodes.Status413PayloadTooLarge)]
+    public async Task GlobalExceptionHandler_MapsBadHttpRequestExceptionStatusSafely(int expectedStatus)
+    {
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+        var handler = new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance);
+
+        await handler.InvokeAsync(
+            context,
+            _ => throw new BadHttpRequestException("raw internal kestrel detail /var/secret", expectedStatus));
+
+        Assert.Equal(expectedStatus, context.Response.StatusCode);
+        context.Response.Body.Position = 0;
+        var error = await JsonSerializer.DeserializeAsync<ApiResponse>(
+            context.Response.Body,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.NotNull(error);
+        Assert.Equal(expectedStatus, error.Code);
+        Assert.DoesNotContain("/var/secret", error.Message);
     }
 
     [Fact]

@@ -2,15 +2,29 @@ import 'dart:math' as math;
 
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
+import 'package:follow/core/config/app_config.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
+import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/providers/auth_provider.dart';
+import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/services/auth/remembered_identifier_store.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+final registrationEnabledProvider = FutureProvider.autoDispose<bool>((
+  ref,
+) async {
+  try {
+    return await ref.watch(apiServiceProvider).isRegistrationEnabled();
+  } catch (_) {
+    return false;
+  }
+});
 
 @RoutePage()
 class LoginPage extends ConsumerStatefulWidget {
@@ -48,12 +62,91 @@ class _LoginPageState extends ConsumerState<LoginPage>
     _loadRememberedIdentifier();
   }
 
+  Future<void> _configureServer(AppLocalizations l10n) async {
+    final auth = ref.read(authProvider.notifier);
+    var address = AppConfig.apiBaseUrl;
+    var busy = false;
+    String? error;
+    final changed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) {
+          return PopScope(
+            canPop: !busy,
+            child: AlertDialog(
+              title: Text(l10n.get('serverAddress')),
+              content: TextFormField(
+                initialValue: address,
+                enabled: !busy,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  hintText: 'https://music.example.com',
+                  errorText: error,
+                  errorMaxLines: 3,
+                ),
+                onChanged: (value) => address = value,
+              ),
+              actions: [
+                TextButton(
+                  onPressed: busy ? null : () => Navigator.pop(dialog),
+                  child: Text(l10n.get('cancel')),
+                ),
+                FilledButton(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          try {
+                            AppConfig.validateServerOrigin(address);
+                          } on StateError {
+                            update(
+                              () => error = l10n.get('invalidServerAddress'),
+                            );
+                            return;
+                          }
+                          update(() {
+                            busy = true;
+                            error = null;
+                          });
+                          try {
+                            final switched = await auth.changeServer(address);
+                            if (dialog.mounted) Navigator.pop(dialog, switched);
+                          } catch (_) {
+                            if (dialog.mounted) {
+                              update(() {
+                                busy = false;
+                                error = l10n.get('saveServerFailed');
+                              });
+                            }
+                          }
+                        },
+                  child: Text(l10n.get('save')),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    if (!mounted || changed != true) return;
+    _identifierController.clear();
+    _passwordController.clear();
+    _usernameController.clear();
+    _emailController.clear();
+    setState(() {
+      _isLogin = true;
+      _rememberIdentifier = false;
+    });
+    ref.invalidate(registrationEnabledProvider);
+  }
+
   void _initAnimations() {
-    // Logo breathing animation
+    // Logo breathing animation (started in didChangeDependencies when animations enabled)
     _logoController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 3000),
-    )..repeat(reverse: true);
+    );
     _logoAnimation = Tween<double>(begin: 1.0, end: 1.08).animate(
       CurvedAnimation(parent: _logoController, curve: Curves.easeInOut),
     );
@@ -62,7 +155,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
     _cardController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 600),
-    )..forward();
+    );
     _cardAnimation = CurvedAnimation(
       parent: _cardController,
       curve: Curves.easeOutBack,
@@ -78,29 +171,56 @@ class _LoginPageState extends ConsumerState<LoginPage>
     );
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (disableAnimations) {
+      _logoController.stop();
+      _logoController.value = 0;
+      _cardController.value = 1;
+    } else {
+      if (!_logoController.isAnimating) {
+        _logoController.repeat(reverse: true);
+      }
+      if (_cardController.status == AnimationStatus.dismissed) {
+        _cardController.forward();
+      }
+    }
+  }
+
   Future<void> _loadRememberedIdentifier() async {
-    final prefs = await SharedPreferences.getInstance();
-    final store = RememberedIdentifierStore(prefs);
-    await store.migrateLegacyCredentials();
-    final identifier = await store.read();
-    if (!mounted || identifier == null) return;
-    setState(() {
-      _rememberIdentifier = true;
-      _identifierController.text = identifier;
-    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final store = RememberedIdentifierStore(prefs);
+      await store.migrateLegacyCredentials();
+      final identifier = await store.read();
+      if (!mounted || identifier == null) return;
+      setState(() {
+        _rememberIdentifier = true;
+        _identifierController.text = identifier;
+      });
+    } catch (_) {
+      // Safe fallback when SharedPreferences is unavailable in isolated tests.
+    }
   }
 
   Future<void> _saveRememberedIdentifier() async {
-    final prefs = await SharedPreferences.getInstance();
-    final store = RememberedIdentifierStore(prefs);
-    if (_rememberIdentifier) {
-      await store.save(_identifierController.text);
-    } else {
-      await store.clear();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final store = RememberedIdentifierStore(prefs);
+      if (_rememberIdentifier) {
+        await store.save(_identifierController.text);
+      } else {
+        await store.clear();
+      }
+    } catch (_) {
+      // Ignore persistence failures when platform channels are unavailable.
     }
   }
 
   void _triggerShake() {
+    if (MediaQuery.disableAnimationsOf(context)) return;
     _shakeController.reset();
     _shakeController.forward();
   }
@@ -125,15 +245,11 @@ class _LoginPageState extends ConsumerState<LoginPage>
     // Listen for auth state changes
     ref.listen(authProvider, (prev, next) {
       if (next is AuthStateAuthenticated) {
+        TextInput.finishAutofillContext();
         context.router.replaceAll([const MainShellRoute()]);
       } else if (next is AuthStateError) {
         _triggerShake();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(next.message),
-            backgroundColor: context.followTokens.error,
-          ),
-        );
+        SnackBarHelper.showError(context, next.message);
       }
     });
 
@@ -171,194 +287,224 @@ class _LoginPageState extends ConsumerState<LoginPage>
       child: GlassPanel(
         tier: GlassTier.strong,
         padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 48),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Animated logo
-              _buildAnimatedLogo(),
-              const SizedBox(height: 20),
+        child: AutofillGroup(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Animated logo
+                _buildAnimatedLogo(),
+                const SizedBox(height: 20),
 
-              // Title
-              Text(
-                'Follow Music',
-                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: context.followTokens.textPrimary,
-                  letterSpacing: 1,
-                  shadows: [
-                    Shadow(
-                      color: Colors.black26,
-                      blurRadius: 10,
-                      offset: Offset(0, 2),
-                    ),
-                  ],
+                // Title
+                Text(
+                  'Follow Music',
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: context.followTokens.textPrimary,
+                    letterSpacing: 1,
+                    shadows: const [
+                      Shadow(
+                        color: Colors.black26,
+                        blurRadius: 10,
+                        offset: Offset(0, 2),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
+                const SizedBox(height: 8),
 
-              // Subtitle
-              Text(
-                _isLogin ? '欢迎回来' : '创建新账号',
-                style: TextStyle(
-                  fontSize: 15,
-                  color: context.followTokens.textSecondary,
-                  letterSpacing: 2,
+                // Subtitle
+                Text(
+                  _isLogin
+                      ? l10n.get('welcomeBack')
+                      : l10n.get('createAccount'),
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: context.followTokens.textSecondary,
+                    letterSpacing: 2,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 36),
+                const SizedBox(height: 36),
 
-              // Username (register only)
-              if (!_isLogin) ...[
+                // Username (register only)
+                if (!_isLogin) ...[
+                  _buildShakeableTextField(
+                    controller: _usernameController,
+                    label: l10n.get('username'),
+                    icon: Icons.person_outline,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.newUsername],
+                    validator: (v) {
+                      if (!_isLogin &&
+                          (v == null ||
+                              v.trim().length < 3 ||
+                              v.trim().length > 32)) {
+                        return l10n.get('usernameLengthError');
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 20),
+                ],
+
+                if (_isLogin)
+                  _buildShakeableTextField(
+                    controller: _identifierController,
+                    label: l10n.get('loginIdentifier'),
+                    icon: Icons.person_outline,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [
+                      AutofillHints.username,
+                      AutofillHints.email,
+                    ],
+                    validator: (v) => v == null || v.trim().isEmpty
+                        ? l10n.get('identifierRequiredError')
+                        : null,
+                  )
+                else
+                  _buildShakeableTextField(
+                    controller: _emailController,
+                    label: l10n.get('email'),
+                    icon: Icons.email_outlined,
+                    keyboardType: TextInputType.emailAddress,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [AutofillHints.email],
+                    validator: (v) {
+                      if (v == null || !v.contains('@')) {
+                        return l10n.get('invalidEmailError');
+                      }
+                      return null;
+                    },
+                  ),
+                const SizedBox(height: 20),
+
+                // Password
                 _buildShakeableTextField(
-                  controller: _usernameController,
-                  label: l10n.get('username'),
-                  icon: Icons.person_outline,
+                  controller: _passwordController,
+                  label: l10n.get('password'),
+                  icon: Icons.lock_outline,
+                  obscureText: _obscurePassword,
+                  textInputAction: TextInputAction.done,
+                  autofillHints: _isLogin
+                      ? const [AutofillHints.password]
+                      : const [AutofillHints.newPassword],
+                  onFieldSubmitted: (_) {
+                    if (!isLoading) _submit();
+                  },
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      color: context.followTokens.textSecondary,
+                    ),
+                    onPressed: () {
+                      setState(() => _obscurePassword = !_obscurePassword);
+                    },
+                  ),
                   validator: (v) {
-                    if (!_isLogin &&
-                        (v == null ||
-                            v.trim().length < 3 ||
-                            v.trim().length > 32)) {
-                      return '用户名必须为3-32个字符';
+                    if (v == null || (_isLogin && v.length < 6)) {
+                      return l10n.get('passwordMinError');
+                    }
+                    if (!_isLogin && (v.length < 6 || v.length > 128)) {
+                      return l10n.get('passwordLengthError');
+                    }
+                    if (!_isLogin && RegExp(r'\s').hasMatch(v)) {
+                      return l10n.get('passwordWhitespaceError');
                     }
                     return null;
                   },
+                ),
+                const SizedBox(height: 8),
+
+                // Remember account identifier checkbox (login only)
+                if (_isLogin)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () {
+                      setState(
+                        () => _rememberIdentifier = !_rememberIdentifier,
+                      );
+                    },
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: Row(
+                        children: [
+                          Checkbox(
+                            value: _rememberIdentifier,
+                            materialTapTargetSize: MaterialTapTargetSize.padded,
+                            onChanged: (value) {
+                              setState(
+                                () => _rememberIdentifier = value ?? false,
+                              );
+                            },
+                            side: BorderSide(
+                              color: context.followTokens.textSecondary,
+                              width: 1.5,
+                            ),
+                            checkColor: context.followTokens.onBrandPrimary,
+                            activeColor: context.followTokens.brandPrimary,
+                          ),
+                          Expanded(
+                            child: Text(
+                              l10n.get('rememberIdentifier'),
+                              style: TextStyle(
+                                color: context.followTokens.textSecondary,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 20),
+
+                // Login button
+                _buildGradientButton(
+                  label: _isLogin ? l10n.login : l10n.get('register'),
+                  isLoading: isLoading,
+                  onPressed: _submit,
                 ),
                 const SizedBox(height: 20),
-              ],
 
-              if (_isLogin)
-                _buildShakeableTextField(
-                  controller: _identifierController,
-                  label: l10n.get('loginIdentifier'),
-                  icon: Icons.person_outline,
-                  validator: (v) =>
-                      v == null || v.trim().isEmpty ? '请输入用户名或邮箱' : null,
-                )
-              else
-                _buildShakeableTextField(
-                  controller: _emailController,
-                  label: l10n.get('email'),
-                  icon: Icons.email_outlined,
-                  keyboardType: TextInputType.emailAddress,
-                  validator: (v) {
-                    if (v == null || !v.contains('@')) {
-                      return '请输入有效邮箱';
-                    }
-                    return null;
-                  },
-                ),
-              const SizedBox(height: 20),
-
-              // Password
-              _buildShakeableTextField(
-                controller: _passwordController,
-                label: l10n.get('password'),
-                icon: Icons.lock_outline,
-                obscureText: _obscurePassword,
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    _obscurePassword
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                    color: context.followTokens.textSecondary,
+                // Toggle login/register
+                if (ref.watch(registrationEnabledProvider).asData?.value ==
+                    true)
+                  TextButton(
+                    onPressed: () {
+                      setState(() => _isLogin = !_isLogin);
+                    },
+                    child: Text(
+                      _isLogin
+                          ? l10n.get('noAccountRegister')
+                          : l10n.get('hasAccountLogin'),
+                      style: TextStyle(
+                        color: context.followTokens.textSecondary,
+                        fontSize: 14,
+                      ),
+                    ),
                   ),
-                  onPressed: () {
-                    setState(() => _obscurePassword = !_obscurePassword);
-                  },
+                const SizedBox(height: 24),
+
+                TextButton.icon(
+                  onPressed: isLoading ? null : () => _configureServer(l10n),
+                  icon: const Icon(Icons.dns_outlined),
+                  label: Text(l10n.get('serverAddress')),
                 ),
-                validator: (v) {
-                  if (v == null || (_isLogin && v.length < 6)) {
-                    return '密码至少6个字符';
-                  }
-                  if (!_isLogin && (v.length < 6 || v.length > 128)) {
-                    return '密码必须为6-128个字符';
-                  }
-                  if (!_isLogin &&
-                      (!RegExp(r'[A-Z]').hasMatch(v) ||
-                          !RegExp(r'[a-z]').hasMatch(v) ||
-                          !RegExp(r'[0-9]').hasMatch(v) ||
-                          !RegExp(r'[^A-Za-z0-9]').hasMatch(v) ||
-                          RegExp(r'\s').hasMatch(v))) {
-                    return '密码需包含大小写字母、数字和特殊字符，且不能有空格';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
 
-              // Remember account identifier checkbox (login only)
-              if (_isLogin)
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: Checkbox(
-                        value: _rememberIdentifier,
-                        onChanged: (value) {
-                          setState(() => _rememberIdentifier = value ?? false);
-                        },
-                        side: BorderSide(
-                          color: context.followTokens.textSecondary,
-                          width: 1.5,
-                        ),
-                        checkColor: Colors.white,
-                        activeColor: context.followTokens.brandPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () {
-                        setState(
-                          () => _rememberIdentifier = !_rememberIdentifier,
-                        );
-                      },
-                      child: Text(
-                        l10n.get('rememberIdentifier'),
-                        style: TextStyle(
-                          color: context.followTokens.textSecondary,
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              const SizedBox(height: 28),
-
-              // Login button
-              _buildGradientButton(
-                label: _isLogin ? l10n.login : l10n.get('register'),
-                isLoading: isLoading,
-                onPressed: _submit,
-              ),
-              const SizedBox(height: 20),
-
-              // Toggle login/register
-              TextButton(
-                onPressed: () {
-                  setState(() => _isLogin = !_isLogin);
-                },
-                child: Text(
-                  _isLogin ? '没有账号？注册' : '已有账号？登录',
+                // Footer
+                Text(
+                  '© 2026 Follow Music. All rights reserved.',
                   style: TextStyle(
                     color: context.followTokens.textSecondary,
-                    fontSize: 14,
+                    fontSize: 12,
                   ),
                 ),
-              ),
-              const SizedBox(height: 24),
-
-              // Footer
-              Text(
-                '© 2026 Follow Music. All rights reserved.',
-                style: TextStyle(
-                  color: context.followTokens.textSecondary,
-                  fontSize: 12,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -394,10 +540,10 @@ class _LoginPageState extends ConsumerState<LoginPage>
                 ),
               ],
             ),
-            child: const Icon(
+            child: Icon(
               Icons.music_note_rounded,
               size: 40,
-              color: Colors.white,
+              color: context.followTokens.onBrandPrimary,
             ),
           ),
         );
@@ -411,6 +557,9 @@ class _LoginPageState extends ConsumerState<LoginPage>
     required String label,
     required IconData icon,
     TextInputType? keyboardType,
+    TextInputAction? textInputAction,
+    Iterable<String>? autofillHints,
+    ValueChanged<String>? onFieldSubmitted,
     bool obscureText = false,
     Widget? suffixIcon,
     String? Function(String?)? validator,
@@ -426,6 +575,9 @@ class _LoginPageState extends ConsumerState<LoginPage>
         label: label,
         icon: icon,
         keyboardType: keyboardType,
+        textInputAction: textInputAction,
+        autofillHints: autofillHints,
+        onFieldSubmitted: onFieldSubmitted,
         obscureText: obscureText,
         suffixIcon: suffixIcon,
         validator: validator,
@@ -438,6 +590,9 @@ class _LoginPageState extends ConsumerState<LoginPage>
     required String label,
     required IconData icon,
     TextInputType? keyboardType,
+    TextInputAction? textInputAction,
+    Iterable<String>? autofillHints,
+    ValueChanged<String>? onFieldSubmitted,
     bool obscureText = false,
     Widget? suffixIcon,
     String? Function(String?)? validator,
@@ -445,6 +600,9 @@ class _LoginPageState extends ConsumerState<LoginPage>
     return TextFormField(
       controller: controller,
       keyboardType: keyboardType,
+      textInputAction: textInputAction,
+      autofillHints: autofillHints,
+      onFieldSubmitted: onFieldSubmitted,
       obscureText: obscureText,
       style: TextStyle(color: context.followTokens.textPrimary, fontSize: 15),
       decoration: InputDecoration(
@@ -528,20 +686,22 @@ class _LoginPageState extends ConsumerState<LoginPage>
             ),
           ),
           child: isLoading
-              ? const SizedBox(
+              ? SizedBox(
                   width: 20,
                   height: 20,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      context.followTokens.onBrandPrimary,
+                    ),
                   ),
                 )
               : Text(
                   label,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
-                    color: Colors.white,
+                    color: context.followTokens.onBrandPrimary,
                     letterSpacing: 4,
                   ),
                 ),

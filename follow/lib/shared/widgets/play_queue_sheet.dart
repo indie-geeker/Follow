@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/data/providers/audio_provider.dart';
@@ -13,8 +14,10 @@ class PlayQueueSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final queue = ref.watch(playQueueProvider);
     final currentTrack = ref.watch(currentTrackProvider);
+    final currentIndex = ref.watch(currentIndexProvider);
     final theme = Theme.of(context);
     final palette =
         this.palette ??
@@ -43,7 +46,9 @@ class PlayQueueSheet extends ConsumerWidget {
                 child: Row(
                   children: [
                     Text(
-                      '播放队列 (${tracks.length})',
+                      l10n.format('playQueueCount', {
+                        'count': '${tracks.length}',
+                      }),
                       style: theme.textTheme.titleLarge?.copyWith(
                         fontWeight: FontWeight.bold,
                       ),
@@ -51,18 +56,18 @@ class PlayQueueSheet extends ConsumerWidget {
                     const Spacer(),
                     IconButton(
                       icon: const Icon(Icons.delete_outline_rounded),
-                      tooltip: '清空队列',
+                      tooltip: l10n.get('clearQueue'),
                       onPressed: () {
                         // Show confirmation
                         showDialog(
                           context: context,
                           builder: (context) => AlertDialog(
-                            title: const Text('清空播放队列'),
-                            content: const Text('确定要清空所有播放记录吗？'),
+                            title: Text(l10n.get('clearQueueTitle')),
+                            content: Text(l10n.get('clearQueueConfirm')),
                             actions: [
                               TextButton(
                                 onPressed: () => Navigator.pop(context),
-                                child: const Text('取消'),
+                                child: Text(l10n.get('cancel')),
                               ),
                               TextButton(
                                 onPressed: () {
@@ -72,7 +77,7 @@ class PlayQueueSheet extends ConsumerWidget {
                                   Navigator.pop(context); // Close dialog
                                   Navigator.pop(context); // Close sheet
                                 },
-                                child: const Text('清空'),
+                                child: Text(l10n.get('clear')),
                               ),
                             ],
                           ),
@@ -93,7 +98,9 @@ class PlayQueueSheet extends ConsumerWidget {
                   itemCount: tracks.length,
                   itemBuilder: (context, index) {
                     final track = tracks[index];
-                    final isCurrent = track.id == currentTrack?.id;
+                    final isCurrent = queue.isEmpty
+                        ? index == 0 && currentTrack != null
+                        : index == currentIndex;
 
                     return Material(
                       type: MaterialType.transparency,
@@ -101,6 +108,7 @@ class PlayQueueSheet extends ConsumerWidget {
                         leading: TrackCoverImage(
                           track: track,
                           size: 40,
+                          memCacheWidth: 120,
                           borderRadius: BorderRadius.circular(4),
                         ),
                         title: Text(
@@ -113,7 +121,7 @@ class PlayQueueSheet extends ConsumerWidget {
                           ),
                         ),
                         subtitle: Text(
-                          track.artist?.name ?? 'Unknown',
+                          track.artist?.name ?? l10n.get('unknownArtist'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

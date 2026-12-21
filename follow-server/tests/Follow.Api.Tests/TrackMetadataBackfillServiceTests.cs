@@ -193,7 +193,7 @@ public sealed class TrackMetadataBackfillServiceTests
             extractor,
             new EmbeddedTrackAssetWriter(storage),
             new StorageDeletionQueue(context),
-            temporaryPathFactory);
+            temporaryPathFactory: temporaryPathFactory);
 
     private static AudioMetadata MetadataWithAssets() => new(
         "Track",
@@ -202,7 +202,7 @@ public sealed class TrackMetadataBackfillServiceTests
         1,
         128,
         "mp3",
-        [1, 2, 3],
+        [0xFF, 0xD8, 0xFF, 0xE0],
         "image/jpeg",
         TimedLyrics: "[00:01.20]line");
 

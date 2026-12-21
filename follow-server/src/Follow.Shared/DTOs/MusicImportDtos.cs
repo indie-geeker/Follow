@@ -5,6 +5,17 @@ public sealed record CreateMusicImportRequest(
     string RelativeDirectory,
     bool AutoStart = false);
 
+public sealed record MusicImportDirectoryDto(string Name, string RelativePath);
+
+public sealed record MusicImportDirectoryPageDto(
+    string RelativeDirectory,
+    string? ParentRelativeDirectory,
+    IReadOnlyList<MusicImportDirectoryDto> Directories,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    int TotalPages);
+
 public sealed record MusicImportUploadAcceptedDto(
     Guid BatchId,
     Guid ItemId,
@@ -52,7 +63,8 @@ public sealed record MusicImportBatchDto(
     DateTime? ScanStartedAt,
     DateTime? ScanCompletedAt,
     DateTime? StartedAt,
-    DateTime? CompletedAt);
+    DateTime? CompletedAt,
+    Guid? FolderUploadId = null);
 
 public sealed record MusicImportBatchPageDto(
     IReadOnlyList<MusicImportBatchDto> Batches,
@@ -96,4 +108,7 @@ public sealed record MusicImportCapabilitiesDto(
     string? FingerprintVersion,
     int FingerprintAlgorithm,
     string? FingerprintErrorCode,
-    string? FingerprintErrorMessage);
+    string? FingerprintErrorMessage,
+    bool BrowserUploadsEnabled = false,
+    bool CanUpload = false,
+    long MaximumUploadFileBytes = 2147483648);

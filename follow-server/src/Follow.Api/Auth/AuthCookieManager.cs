@@ -1,3 +1,4 @@
+using Follow.Core.Exceptions;
 using Follow.Shared.DTOs;
 
 namespace Follow.Api.Auth;
@@ -21,11 +22,11 @@ public sealed class AuthCookieManager
         context.Response.Cookies.Append(
             AccessCookieName,
             response.AccessToken,
-            CreateOptions(context, "/api", expires: null));
+            CreateOptions("/api", expires: null));
         context.Response.Cookies.Append(
             RefreshCookieName,
             response.RefreshToken,
-            CreateOptions(context, "/api/auth", response.ExpiresAt));
+            CreateOptions("/api/auth", response.ExpiresAt));
 
         return response with { AccessToken = null, RefreshToken = null };
     }
@@ -44,14 +45,13 @@ public sealed class AuthCookieManager
     {
         context.Response.Cookies.Delete(
             AccessCookieName,
-            CreateOptions(context, "/api", expires: null));
+            CreateOptions("/api", expires: null));
         context.Response.Cookies.Delete(
             RefreshCookieName,
-            CreateOptions(context, "/api/auth", expires: null));
+            CreateOptions("/api/auth", expires: null));
     }
 
     private static CookieOptions CreateOptions(
-        HttpContext context,
         string path,
         DateTime? expires)
     {
@@ -71,6 +71,6 @@ public sealed class AuthCookieManager
         var normalized = transport?.Trim().ToLowerInvariant() ?? "body";
         return normalized is "body" or "cookie"
             ? normalized
-            : throw new ArgumentException("tokenTransport 必须是 body 或 cookie");
+            : throw new DomainValidationException("tokenTransport 必须是 body 或 cookie");
     }
 }

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
+import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/playlist_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
-import 'package:follow/data/services/api/api_service.dart';
 import 'package:follow/shared/widgets/create_playlist_dialog.dart';
 
 class AddToPlaylistDialog extends ConsumerWidget {
@@ -14,6 +16,7 @@ class AddToPlaylistDialog extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final playlistsAsync = ref.watch(playlistsProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -35,7 +38,7 @@ class AddToPlaylistDialog extends ConsumerWidget {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    '添加到歌单',
+                    l10n.get('addToPlaylistTitle'),
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
@@ -45,7 +48,7 @@ class AddToPlaylistDialog extends ConsumerWidget {
                     ),
                   ),
                   IconButton(
-                    tooltip: '关闭',
+                    tooltip: l10n.get('close'),
                     icon: Icon(
                       Icons.close_rounded,
                       color: isDark
@@ -70,7 +73,7 @@ class AddToPlaylistDialog extends ConsumerWidget {
                         ref.read(playlistsProvider.notifier).create(name),
                   ),
                   icon: const Icon(Icons.playlist_add_rounded),
-                  label: const Text('新建歌单'),
+                  label: Text(l10n.get('createPlaylist')),
                 ),
               ),
             ),
@@ -85,7 +88,7 @@ class AddToPlaylistDialog extends ConsumerWidget {
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     child: Text(
-                      '选择保存位置',
+                      l10n.get('chooseDestination'),
                       style: theme.textTheme.labelMedium?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -123,7 +126,7 @@ class AddToPlaylistDialog extends ConsumerWidget {
                             ),
                           ),
                           title: Text(
-                            '我的收藏',
+                            l10n.get('favorites'),
                             style: TextStyle(
                               color: isDark
                                   ? Colors.white
@@ -132,25 +135,24 @@ class AddToPlaylistDialog extends ConsumerWidget {
                           ),
                           onTap: () async {
                             try {
-                              final apiService = ApiService();
+                              final apiService = ref.read(apiServiceProvider);
                               await apiService.addToFavorites(track.id);
                               ref.invalidate(favoritesProvider);
                               if (context.mounted) {
+                                final hostContext = Navigator.of(
+                                  context,
+                                ).context;
                                 Navigator.pop(context);
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('已添加到收藏'),
-                                    backgroundColor: Colors.green,
-                                  ),
+                                SnackBarHelper.showSuccess(
+                                  hostContext,
+                                  l10n.get('addedToFavorites'),
                                 );
                               }
-                            } catch (e) {
+                            } catch (_) {
                               if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text('添加失败: $e'),
-                                    backgroundColor: theme.colorScheme.error,
-                                  ),
+                                SnackBarHelper.showError(
+                                  context,
+                                  l10n.get('addFailed'),
                                 );
                               }
                             }
@@ -192,21 +194,20 @@ class AddToPlaylistDialog extends ConsumerWidget {
                                 .read(playlistsProvider.notifier)
                                 .addTrack(playlist.id, track.id);
                             if (context.mounted) {
+                              final hostContext = Navigator.of(context).context;
                               Navigator.pop(context);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('已添加到 ${playlist.name}'),
-                                  backgroundColor: Colors.green,
-                                ),
+                              SnackBarHelper.showSuccess(
+                                hostContext,
+                                l10n.format('addedToPlaylistName', {
+                                  'name': playlist.name,
+                                }),
                               );
                             }
-                          } catch (e) {
+                          } catch (_) {
                             if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('添加失败: $e'),
-                                  backgroundColor: theme.colorScheme.error,
-                                ),
+                              SnackBarHelper.showError(
+                                context,
+                                l10n.get('addFailed'),
                               );
                             }
                           }
@@ -216,7 +217,8 @@ class AddToPlaylistDialog extends ConsumerWidget {
                   );
                 },
                 loading: () => const Center(child: CircularProgressIndicator()),
-                error: (e, _) => Center(child: Text('加载失败: $e')),
+                error: (_, __) =>
+                    Center(child: Text(l10n.get('playlistsLoadFailedShort'))),
               ),
             ),
           ],

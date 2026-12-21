@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:follow/data/models/user.dart';
+import 'package:follow/data/services/api/api_client.dart';
 import 'package:follow/data/services/api/api_service.dart';
 import 'package:follow/data/services/auth/secure_token_store.dart';
 
@@ -9,15 +10,18 @@ class AuthRepository {
     required TokenStore tokenStore,
     required String deviceName,
     Future<void> Function()? clearAccountState,
+    Future<void> Function()? disconnectClient,
   }) : _api = api,
        _tokenStore = tokenStore,
        _deviceName = deviceName,
-       _clearAccountState = clearAccountState ?? _noAccountStateCleanup;
+       _clearAccountState = clearAccountState ?? _noAccountStateCleanup,
+       _disconnectClient = disconnectClient ?? ApiClient.disconnect;
 
   final AuthApi _api;
   final TokenStore _tokenStore;
   final String _deviceName;
   final Future<void> Function() _clearAccountState;
+  final Future<void> Function() _disconnectClient;
 
   Future<User> login(String identifier, String password) async {
     final response = await _api.login(
@@ -53,6 +57,7 @@ class AuthRepository {
       // longer valid, so finish the local logout instead of restoring a stale
       // authenticated UI state.
       if (await _tokenStore.readTokens() == null) {
+        await _disconnectClient();
         await _clearAccountState();
         return true;
       }
@@ -64,6 +69,7 @@ class AuthRepository {
 
   Future<void> clearLocalSession() async {
     try {
+      await _disconnectClient();
       await _tokenStore.clearTokens();
     } finally {
       await _clearAccountState();
@@ -84,6 +90,7 @@ class AuthRepository {
   }
 
   Future<User> _storeAuthResponse(AuthResponse response) async {
+    ApiClient.invalidateSessionEpoch();
     await _tokenStore.writeTokens(
       AuthTokenPair(
         accessToken: response.accessToken,

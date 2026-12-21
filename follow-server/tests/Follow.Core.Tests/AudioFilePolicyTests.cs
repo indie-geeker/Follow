@@ -10,7 +10,10 @@ public class AudioFilePolicyTests
     [InlineData("song.WAV", "audio/wav")]
     [InlineData("song.aac", "audio/aac")]
     [InlineData("song.OGG", "audio/ogg")]
+    [InlineData("song.opus", "audio/ogg")]
     [InlineData("song.m4a", "audio/mp4")]
+    [InlineData("song.aiff", "audio/aiff")]
+    [InlineData("song.AIF", "audio/aiff")]
     public void TryGetCanonicalContentType_AcceptsSupportedExtensionsCaseInsensitively(
         string fileName,
         string expectedContentType)
@@ -52,10 +55,21 @@ public class AudioFilePolicyTests
     [Fact]
     public void ValidateCandidate_RejectsPathLongerThanConfiguredMaximum()
     {
-        Assert.Throws<ArgumentException>(() =>
+        Assert.ThrowsAny<ArgumentException>(() =>
             AudioFilePolicy.ValidateCandidate(
                 "123456.wav",
                 sizeBytes: 1,
                 maximumRelativePathLength: 8));
+    }
+
+    [Theory]
+    [InlineData("._song.flac")]
+    [InlineData("Album/._Track.mp3")]
+    [InlineData(".Trashes/song.flac")]
+    [InlineData("__MACOSX/song.mp3")]
+    public void ValidateCandidate_RejectsMacOsResourceForksAndHiddenPaths(string relativePath)
+    {
+        Assert.ThrowsAny<ArgumentException>(() =>
+            AudioFilePolicy.ValidateCandidate(relativePath, sizeBytes: 4096));
     }
 }

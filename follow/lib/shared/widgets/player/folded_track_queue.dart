@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/data/models/track.dart';
@@ -14,12 +15,20 @@ const foldedQueueRevealKey = ValueKey('folded-queue-reveal');
 const foldedQueueInteractionKey = ValueKey('folded-queue-interaction');
 const foldedQueuePaletteSurfaceKey = ValueKey('folded-queue-palette-surface');
 
-Key foldedQueueTrackKey(String trackId) {
-  return ValueKey('folded-queue-track-$trackId');
+Key foldedQueueTrackKey(String trackId, {int? index}) {
+  return ValueKey(
+    index == null
+        ? 'folded-queue-track-$trackId'
+        : 'folded-queue-track-${trackId}_$index',
+  );
 }
 
-Key foldedQueueScaleKey(String trackId) {
-  return ValueKey('folded-queue-scale-$trackId');
+Key foldedQueueScaleKey(String trackId, {int? index}) {
+  return ValueKey(
+    index == null
+        ? 'folded-queue-scale-$trackId'
+        : 'folded-queue-scale-${trackId}_$index',
+  );
 }
 
 String _compactTrackTitle(String title) {
@@ -35,6 +44,7 @@ class FoldedTrackQueue extends StatefulWidget {
     super.key,
     required this.tracks,
     required this.currentTrackId,
+    this.currentIndex,
     required this.onSelect,
     this.revealProgress = 1,
     this.onInteractionStart,
@@ -45,6 +55,7 @@ class FoldedTrackQueue extends StatefulWidget {
 
   final List<Track> tracks;
   final String? currentTrackId;
+  final int? currentIndex;
   final ValueChanged<int> onSelect;
   final double revealProgress;
   final VoidCallback? onInteractionStart;
@@ -73,8 +84,19 @@ class _FoldedTrackQueueState extends State<FoldedTrackQueue>
   bool _userScrolled = false;
   double _pointerVerticalDistance = 0;
 
-  int get _currentIndex =>
-      widget.tracks.indexWhere((track) => track.id == widget.currentTrackId);
+  int get _currentIndex {
+    final explicit = widget.currentIndex;
+    if (explicit != null &&
+        explicit >= 0 &&
+        explicit < widget.tracks.length &&
+        (widget.currentTrackId == null ||
+            widget.tracks[explicit].id == widget.currentTrackId)) {
+      return explicit;
+    }
+    return widget.tracks.indexWhere(
+      (track) => track.id == widget.currentTrackId,
+    );
+  }
 
   @override
   void initState() {
@@ -101,7 +123,8 @@ class _FoldedTrackQueueState extends State<FoldedTrackQueue>
     } else {
       _revealController.animateTo(progress, curve: Curves.easeOutCubic);
     }
-    if (oldWidget.currentTrackId == widget.currentTrackId ||
+    if ((oldWidget.currentTrackId == widget.currentTrackId &&
+            oldWidget.currentIndex == widget.currentIndex) ||
         widget.tracks.isEmpty) {
       return;
     }
@@ -186,6 +209,7 @@ class _FoldedTrackQueueState extends State<FoldedTrackQueue>
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final palette =
         widget.palette ??
@@ -195,12 +219,12 @@ class _FoldedTrackQueueState extends State<FoldedTrackQueue>
         );
     final progress = widget.revealProgress.clamp(0.0, 1.0);
     final queueContent = widget.tracks.isEmpty
-        ? const AppStateView(
+        ? AppStateView(
             kind: AppStateKind.nothingPlaying,
-            title: '播放队列为空',
-            description: '开始播放音乐后，接下来的歌曲会出现在这里。',
+            title: l10n.get('emptyQueue'),
+            description: l10n.get('emptyQueueDesc'),
             illustrationSize: 96,
-            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
           )
         : LayoutBuilder(
             builder: (context, constraints) {
@@ -301,7 +325,13 @@ class _FoldedTrackQueueState extends State<FoldedTrackQueue>
     int index,
   ) {
     final track = widget.tracks[index];
+    final hasDuplicateId =
+        widget.tracks.indexWhere((t) => t.id == track.id) !=
+        widget.tracks.lastIndexWhere((t) => t.id == track.id);
+    final keyIndex = hasDuplicateId ? index : null;
+    final keySuffix = keyIndex == null ? track.id : '${track.id}_$keyIndex';
     return AnimatedBuilder(
+      key: ValueKey('${track.id}_$index'),
       animation: _controller,
       builder: (context, _) {
         final centeredPosition = _controller.hasClients
@@ -324,24 +354,30 @@ class _FoldedTrackQueueState extends State<FoldedTrackQueue>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Transform.scale(
-                  key: foldedQueueScaleKey(track.id),
+                  key: foldedQueueScaleKey(track.id, index: keyIndex),
                   alignment: Alignment.center,
                   scale: scale,
                   child: Semantics(
                     button: true,
                     selected: isCurrent,
                     label: isCurrent
-                        ? '当前歌曲：${track.title}，点击播放'
-                        : '歌曲：${track.title}，点击播放',
+                        ? AppLocalizations.of(context).format(
+                            'foldedQueueCurrentTrack',
+                            {'title': track.title},
+                          )
+                        : AppLocalizations.of(context).format(
+                            'foldedQueueTrack',
+                            {'title': track.title},
+                          ),
                     excludeSemantics: true,
                     child: SizedBox.square(
                       dimension: 64,
                       child: InkWell(
-                        key: foldedQueueTrackKey(track.id),
+                        key: foldedQueueTrackKey(track.id, index: keyIndex),
                         onTap: () => _snapAndSelect(index),
                         customBorder: const CircleBorder(),
                         child: DecoratedBox(
-                          key: ValueKey('folded-queue-accent-${track.id}'),
+                          key: ValueKey('folded-queue-accent-$keySuffix'),
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             border: Border.all(
@@ -374,7 +410,7 @@ class _FoldedTrackQueueState extends State<FoldedTrackQueue>
                 ),
                 const SizedBox(height: 4),
                 SizedBox(
-                  key: ValueKey('folded-queue-title-slot-${track.id}'),
+                  key: ValueKey('folded-queue-title-slot-$keySuffix'),
                   width: _titleWidth,
                   height: 20,
                   child: Align(

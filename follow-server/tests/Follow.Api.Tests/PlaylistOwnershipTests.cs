@@ -112,11 +112,11 @@ public class PlaylistOwnershipTests
         await context.SaveChangesAsync();
         var service = new PlaylistService(context);
 
-        await Assert.ThrowsAsync<ArgumentException>(() =>
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             service.ReorderTracksAsync(playlist.Id, owner.Id, [first.Id]));
-        await Assert.ThrowsAsync<ArgumentException>(() =>
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             service.ReorderTracksAsync(playlist.Id, owner.Id, [first.Id, first.Id]));
-        await Assert.ThrowsAsync<ArgumentException>(() =>
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             service.ReorderTracksAsync(playlist.Id, owner.Id, [first.Id, Guid.NewGuid()]));
 
         Assert.True(await service.ReorderTracksAsync(

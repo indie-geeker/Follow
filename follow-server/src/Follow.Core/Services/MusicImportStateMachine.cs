@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 
 namespace Follow.Core.Services;
 
@@ -22,6 +23,8 @@ public static class MusicImportStateMachine
             (MusicImportBatchStatus.Analyzing, MusicImportBatchStatus.CancelRequested) => true,
             (MusicImportBatchStatus.Analyzing, MusicImportBatchStatus.Failed) => true,
             (MusicImportBatchStatus.Grouping, MusicImportBatchStatus.AwaitingReview) => true,
+            (MusicImportBatchStatus.Grouping, MusicImportBatchStatus.Completed) => true,
+            (MusicImportBatchStatus.Grouping, MusicImportBatchStatus.CompletedWithErrors) => true,
             (MusicImportBatchStatus.Grouping, MusicImportBatchStatus.PauseRequested) => true,
             (MusicImportBatchStatus.Grouping, MusicImportBatchStatus.CancelRequested) => true,
             (MusicImportBatchStatus.Grouping, MusicImportBatchStatus.Failed) => true,
@@ -62,7 +65,7 @@ public static class MusicImportStateMachine
     {
         if (!CanTransition(current, next))
         {
-            throw new InvalidOperationException(
+            throw new DomainConflictException(
                 $"Cannot transition music import batch from {current} to {next}.");
         }
     }
@@ -81,7 +84,7 @@ public static class MusicImportStateMachine
     {
         if (currentVersion != expectedVersion)
         {
-            throw new InvalidOperationException(
+            throw new DomainConflictException(
                 $"Review group version conflict: expected {expectedVersion}, current {currentVersion}.");
         }
     }

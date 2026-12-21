@@ -44,7 +44,7 @@ public class MusicImportServiceTests
             userId,
             new CreateMusicImportRequest("same-key", "", false));
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.CreateBatchAsync(
                 userId,
                 new CreateMusicImportRequest("same-key", "other", true)));
@@ -86,7 +86,7 @@ public class MusicImportServiceTests
             SourceRoot = "/path-that-must-not-be-inspected"
         });
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.CreateBatchAsync(
                 Guid.NewGuid(),
                 new CreateMusicImportRequest("disabled", "", false)));
@@ -108,12 +108,12 @@ public class MusicImportServiceTests
             storage,
             capability);
 
-        var directoryError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var directoryError = await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.CreateBatchAsync(
                 Guid.NewGuid(),
                 new CreateMusicImportRequest("fingerprint-gate-directory", "", false)));
         await using var upload = new MemoryStream([1, 2, 3]);
-        var uploadError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var uploadError = await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.CreateBrowserUploadAsync(
                 Guid.NewGuid(),
                 new BrowserMusicImportUpload(
@@ -146,7 +146,7 @@ public class MusicImportServiceTests
         context.MusicImportBatches.Add(batch);
         await context.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.StartAsync(batch.Id));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => service.StartAsync(batch.Id));
 
         batch.Status = MusicImportBatchStatus.Ready;
         await context.SaveChangesAsync();
@@ -247,7 +247,7 @@ public class MusicImportServiceTests
             MusicImportScannerTests.EnabledSettings(source.Path));
         context.FailNextControlSave = true;
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.StartAsync(batch.Id));
 
         Assert.Contains("concurrent", error.Message, StringComparison.OrdinalIgnoreCase);

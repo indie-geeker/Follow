@@ -63,6 +63,7 @@ abstract class SessionInfo with _$SessionInfo {
     required String id,
     String? deviceName,
     required String clientType,
+    String? ipAddress,
     required DateTime createdAt,
     required DateTime lastUsedAt,
     required DateTime expiresAt,

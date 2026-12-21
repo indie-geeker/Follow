@@ -13,7 +13,8 @@ public enum TrackAudioRevisionCleanupStatus
 /// </summary>
 public class TrackAudioRevision : BaseEntity
 {
-    public Guid TrackId { get; set; }
+    public Guid? TrackId { get; set; }
+    public Guid OriginalTrackId { get; set; }
     public Guid ReviewGroupId { get; set; }
     public Guid ActingUserId { get; set; }
     public required string PreviousObjectPath { get; set; }
@@ -52,7 +53,7 @@ public class TrackAudioRevision : BaseEntity
     public TrackAudioRevisionCleanupStatus CleanupStatus { get; set; }
     public int Version { get; set; }
 
-    public Track Track { get; set; } = null!;
+    public Track? Track { get; set; }
     public MusicImportReviewGroup ReviewGroup { get; set; } = null!;
     public User ActingUser { get; set; } = null!;
     public StorageDeletionJob? StorageDeletionJob { get; set; }

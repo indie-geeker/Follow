@@ -8,7 +8,7 @@ Follow Music is a family music library and player with three sub-projects in a m
 
 | Sub-project | Stack | Purpose |
 |---|---|---|
-| `follow-server/` | .NET 10, ASP.NET Core Minimal API, EF Core, PostgreSQL, Redis, MinIO | Backend API |
+| `follow-server/` | .NET 10, ASP.NET Core Minimal API, EF Core, PostgreSQL, MinIO | Backend API |
 | `follow-admin/` | Vue 3, TypeScript, Vite, Element Plus, Pinia | Admin dashboard SPA |
 | `follow/` | Flutter (Dart), Riverpod 3, auto_route, just_audio, Freezed | Cross-platform mobile/desktop client |
 
@@ -17,9 +17,9 @@ Follow Music is a family music library and player with three sub-projects in a m
 ### Backend (`follow-server/`)
 
 ```bash
-# Start dev dependencies (PostgreSQL, Redis, MinIO) from the repo root
+# Start dev dependencies (PostgreSQL, MinIO) from the repo root
 cp .env.example .env  # first run only; replace every placeholder
-docker compose up -d postgres redis minio
+docker compose up -d postgres minio
 
 # Database migration
 dotnet ef database update --project follow-server/src/Follow.Infrastructure --startup-project follow-server/src/Follow.Api
@@ -109,7 +109,7 @@ Code generation is required after modifying models, providers, or routes: `dart 
 
 ## Key Dev Environment Details
 
-- The local Docker stack binds API `5050` and Admin `3000` to host loopback only; PostgreSQL, Redis, and MinIO have no host ports.
+- The local Docker stack binds API `5050` and Admin `3000` to host loopback only; PostgreSQL and MinIO have no host ports.
 - Android Emulator Debug uses `http://10.0.2.2:5050` without run arguments. Release clients must use an explicit public HTTPS origin, and production must place an HTTPS reverse proxy in front of the loopback Admin endpoint.
 - MinIO and PostgreSQL credentials come from the root `.env` file.
 - Docker and local development both use PostgreSQL; Docker persists data in named volumes.

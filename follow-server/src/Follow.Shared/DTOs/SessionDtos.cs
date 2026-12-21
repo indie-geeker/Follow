@@ -7,4 +7,5 @@ public record SessionDto(
     DateTime CreatedAt,
     DateTime LastUsedAt,
     DateTime ExpiresAt,
-    bool IsCurrent);
+    bool IsCurrent,
+    string? IpAddress = null);

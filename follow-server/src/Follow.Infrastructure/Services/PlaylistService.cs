@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Infrastructure.Data;
 using Follow.Shared.DTOs;
@@ -20,16 +21,24 @@ public class PlaylistService : IPlaylistService
 
     public async Task<List<PlaylistDto>> GetUserPlaylistsAsync(Guid userId)
     {
-        var playlists = await _context.Playlists
+        return await _context.Playlists
             .AsNoTracking()
             .Where(p => p.UserId == userId || p.IsPublic)
-            .Include(p => p.User)
-            .Include(p => p.PlaylistTracks)
             .OrderByDescending(p => p.CreatedAt)
             .ThenBy(p => p.Id)
+            .Select(p => new PlaylistDto(
+                p.Id,
+                p.Name,
+                p.Description,
+                p.CoverUrl,
+                p.IsPublic,
+                p.PlaylistTracks.Count,
+                p.CreatedAt,
+                p.UserId,
+                p.User.Username,
+                p.UserId == userId,
+                p.UserId == userId))
             .ToListAsync();
-
-        return playlists.Select(p => ToDto(p, userId)).ToList();
     }
 
     public async Task<PlaylistDetailDto?> GetPlaylistByIdAsync(Guid id, Guid userId)
@@ -63,7 +72,12 @@ public class PlaylistService : IPlaylistService
                 pt.Track.Album != null 
                     ? new AlbumDto(pt.Track.Album.Id, pt.Track.Album.Title, pt.Track.Album.Year, pt.Track.Album.CoverUrl, null) 
                     : null,
-                pt.Track.CreatedAt
+                pt.Track.CreatedAt, pt.Track.MissingSince,
+                pt.Track.AudioStorageKind == Follow.Core.Entities.AudioStorageKind.ExternalLibrary,
+                pt.Track.LyricsInstrumental, pt.Track.LyricsFormat,
+                pt.Track.Codec, pt.Track.IsLossless, pt.Track.SampleRateHz, pt.Track.BitDepth, pt.Track.BitRateKbps,
+                TrackAudioVersion.Create(pt.Track.ContentSha256, pt.Track.FilePath, pt.Track.FileSizeBytes, pt.Track.ExternalFileModifiedAt),
+                pt.Track.TrackNumber, pt.Track.DiscNumber
             )).ToList();
 
         return new PlaylistDetailDto(
@@ -83,9 +97,12 @@ public class PlaylistService : IPlaylistService
 
     public async Task<PlaylistDto> CreatePlaylistAsync(Guid userId, CreatePlaylistRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new DomainValidationException("歌单名称不能为空");
+
         var playlist = new Playlist
         {
-            Name = request.Name,
+            Name = request.Name.Trim(),
             Description = request.Description,
             IsPublic = request.IsPublic,
             UserId = userId
@@ -99,25 +116,35 @@ public class PlaylistService : IPlaylistService
             .Where(user => user.Id == userId)
             .Select(user => user.Username)
             .SingleAsync();
-        return ToDto(playlist, userId, ownerName);
+        return ToDto(playlist, userId, ownerName, trackCount: 0);
     }
 
     public async Task<PlaylistDto?> UpdatePlaylistAsync(Guid id, Guid userId, UpdatePlaylistRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new DomainValidationException("歌单名称不能为空");
+
         var playlist = await _context.Playlists
-            .Include(p => p.User)
-            .Include(p => p.PlaylistTracks)
             .FirstOrDefaultAsync(p => p.Id == id && p.UserId == userId);
 
         if (playlist == null) return null;
 
-        playlist.Name = request.Name;
+        playlist.Name = request.Name.Trim();
         playlist.Description = request.Description;
         playlist.IsPublic = request.IsPublic;
 
         await _context.SaveChangesAsync();
 
-        return ToDto(playlist, userId);
+        var ownerName = await _context.Users
+            .AsNoTracking()
+            .Where(user => user.Id == userId)
+            .Select(user => user.Username)
+            .SingleAsync();
+        var trackCount = await _context.PlaylistTracks
+            .AsNoTracking()
+            .CountAsync(pt => pt.PlaylistId == id);
+
+        return ToDto(playlist, userId, ownerName, trackCount);
     }
 
     public async Task<bool> DeletePlaylistAsync(Guid id, Guid userId)
@@ -135,32 +162,45 @@ public class PlaylistService : IPlaylistService
 
     public async Task<bool> AddTrackToPlaylistAsync(Guid playlistId, Guid trackId, Guid userId)
     {
-        var playlist = await _context.Playlists
-            .Include(p => p.PlaylistTracks)
-            .FirstOrDefaultAsync(p => p.Id == playlistId && p.UserId == userId);
+        var playlistExists = await _context.Playlists
+            .AsNoTracking()
+            .AnyAsync(p => p.Id == playlistId && p.UserId == userId);
 
-        if (playlist == null) return false;
+        if (!playlistExists) return false;
 
         // Check if track exists
-        var trackExists = await _context.Tracks.AnyAsync(t => t.Id == trackId);
+        var trackExists = await _context.Tracks.AsNoTracking().AnyAsync(t => t.Id == trackId);
         if (!trackExists) return false;
 
         // Check if track already in playlist
-        if (playlist.PlaylistTracks.Any(pt => pt.TrackId == trackId)) return true;
+        var alreadyAdded = await _context.PlaylistTracks
+            .AsNoTracking()
+            .AnyAsync(pt => pt.PlaylistId == playlistId && pt.TrackId == trackId);
+        if (alreadyAdded) return true;
 
-        var maxPosition = playlist.PlaylistTracks.Count > 0 
-            ? playlist.PlaylistTracks.Max(pt => pt.Position) + 1 
-            : 0;
+        var currentMax = await _context.PlaylistTracks
+            .AsNoTracking()
+            .Where(pt => pt.PlaylistId == playlistId)
+            .Select(pt => (int?)pt.Position)
+            .MaxAsync();
+        var nextPosition = currentMax.HasValue ? currentMax.Value + 1 : 0;
 
         var playlistTrack = new PlaylistTrack
         {
             PlaylistId = playlistId,
             TrackId = trackId,
-            Position = maxPosition
+            Position = nextPosition
         };
 
         _context.PlaylistTracks.Add(playlistTrack);
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            return true;
+        }
 
         return true;
     }
@@ -199,13 +239,13 @@ public class PlaylistService : IPlaylistService
             trackIds.Distinct().Count() != trackIds.Count ||
             !currentTrackIds.SetEquals(trackIds))
         {
-            throw new ArgumentException("trackIds 必须是歌单全部曲目的唯一完整排列");
+            throw new DomainValidationException("trackIds 必须是歌单全部曲目的唯一完整排列");
         }
 
+        var tracksById = playlist.PlaylistTracks.ToDictionary(pt => pt.TrackId);
         for (int i = 0; i < trackIds.Count; i++)
         {
-            var playlistTrack = playlist.PlaylistTracks.Single(pt => pt.TrackId == trackIds[i]);
-            playlistTrack.Position = i;
+            tracksById[trackIds[i]].Position = i;
         }
 
         await _context.SaveChangesAsync();
@@ -215,7 +255,8 @@ public class PlaylistService : IPlaylistService
     private static PlaylistDto ToDto(
         Playlist playlist,
         Guid currentUserId,
-        string? ownerName = null)
+        string ownerName,
+        int trackCount)
     {
         var isOwner = playlist.UserId == currentUserId;
         return new PlaylistDto(
@@ -224,10 +265,10 @@ public class PlaylistService : IPlaylistService
             playlist.Description,
             playlist.CoverUrl,
             playlist.IsPublic,
-            playlist.PlaylistTracks.Count,
+            trackCount,
             playlist.CreatedAt,
             playlist.UserId,
-            ownerName ?? playlist.User.Username,
+            ownerName,
             isOwner,
             isOwner);
     }

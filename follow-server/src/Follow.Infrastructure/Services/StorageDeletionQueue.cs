@@ -1,6 +1,7 @@
 using Follow.Core.Entities;
 using Follow.Core.Interfaces;
 using Follow.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Follow.Infrastructure.Services;
@@ -36,6 +37,46 @@ public sealed class StorageDeletionQueue
     public bool TryEnqueue(string? objectPath)
     {
         if (!IsManagedObjectPath(objectPath)) return false;
+        Enqueue(objectPath!);
+        return true;
+    }
+
+    public async Task<bool> TryEnqueueCoverIfUnreferencedAsync(
+        string? objectPath,
+        Guid? excludingTrackId = null,
+        Guid? excludingAlbumId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsManagedObjectPath(objectPath)) return false;
+
+        var referencedLocallyByTrack = _context.Tracks.Local.Any(track =>
+            track.Id != excludingTrackId &&
+            _context.Entry(track).State != EntityState.Deleted &&
+            string.Equals(track.CoverUrl, objectPath, StringComparison.Ordinal));
+        if (referencedLocallyByTrack) return false;
+
+        var referencedLocallyByAlbum = _context.Albums.Local.Any(album =>
+            album.Id != excludingAlbumId &&
+            _context.Entry(album).State != EntityState.Deleted &&
+            string.Equals(album.CoverUrl, objectPath, StringComparison.Ordinal));
+        if (referencedLocallyByAlbum) return false;
+
+        var referencedInDbByTrack = await _context.Tracks
+            .AsNoTracking()
+            .AnyAsync(track =>
+                track.Id != excludingTrackId &&
+                track.CoverUrl == objectPath,
+                cancellationToken);
+        if (referencedInDbByTrack) return false;
+
+        var referencedInDbByAlbum = await _context.Albums
+            .AsNoTracking()
+            .AnyAsync(album =>
+                album.Id != excludingAlbumId &&
+                album.CoverUrl == objectPath,
+                cancellationToken);
+        if (referencedInDbByAlbum) return false;
+
         Enqueue(objectPath!);
         return true;
     }

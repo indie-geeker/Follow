@@ -11,6 +11,7 @@ namespace Follow.Api.Tests;
 public class MusicImportReviewConcurrencyTests
 {
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task PostgreSql_SameExpectedVersionAllowsExactlyOneDecisionWinner()
     {
         await WithDisposableDatabaseAsync(async connectionString =>

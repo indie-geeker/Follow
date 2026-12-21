@@ -49,7 +49,7 @@ void main() {
       );
     });
 
-    test('keeps the current item in single mode', () {
+    test('advances and retreats to adjacent items on manual skip in single mode', () {
       expect(
         resolveAdjacentQueueIndex(
           queueLength: 3,
@@ -58,7 +58,17 @@ void main() {
           shuffledIndices: const [],
           delta: 1,
         ),
-        1,
+        2,
+      );
+      expect(
+        resolveAdjacentQueueIndex(
+          queueLength: 3,
+          currentIndex: 0,
+          mode: PlayMode.single,
+          shuffledIndices: const [],
+          delta: -1,
+        ),
+        2,
       );
     });
 

@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
@@ -60,14 +61,28 @@ public class TagService : ITagService
 
     public async Task<TagDto> CreateTagAsync(CreateTagRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new DomainValidationException("标签名称不能为空");
+
+        var normalizedName = request.Name.Trim();
+        if (await _context.Tags.AnyAsync(t => t.Name == normalizedName))
+            throw new DomainConflictException("标签名称已存在");
+
         var tag = new Tag
         {
-            Name = request.Name,
+            Name = normalizedName,
             Category = request.Category
         };
 
         _context.Tags.Add(tag);
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            throw new DomainConflictException("标签名称已存在", ex);
+        }
 
         return new TagDto(
             tag.Id,
@@ -81,13 +96,27 @@ public class TagService : ITagService
 
     public async Task<TagDto?> UpdateTagAsync(Guid id, UpdateTagRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new DomainValidationException("标签名称不能为空");
+
         var tag = await _context.Tags.FindAsync(id);
         if (tag == null) return null;
 
-        tag.Name = request.Name;
+        var normalizedName = request.Name.Trim();
+        if (await _context.Tags.AnyAsync(t => t.Id != id && t.Name == normalizedName))
+            throw new DomainConflictException("标签名称已存在");
+
+        tag.Name = normalizedName;
         tag.Category = request.Category;
 
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            throw new DomainConflictException("标签名称已存在", ex);
+        }
 
         var trackCount = await _context.TrackTags.CountAsync(tt => tt.TagId == id);
 
@@ -116,7 +145,7 @@ public class TagService : ITagService
         var offset = PaginationPolicy.GetOffset(page, pageSize);
         var query = _context.TrackTags
             .AsNoTracking()
-            .Where(tt => tt.TagId == tagId)
+            .Where(tt => tt.TagId == tagId && tt.Track.MissingSince == null)
             .Select(tt => tt.Track)
             .Include(t => t.Artist)
             .Include(t => t.Album);
@@ -144,7 +173,12 @@ public class TagService : ITagService
                     t.Album.CoverUrl,
                     t.Album.Artist != null ? new ArtistDto(t.Album.Artist.Id, t.Album.Artist.Name, t.Album.Artist.CoverUrl, t.Album.Artist.Bio) : null
                 ) : null,
-                t.CreatedAt
+                t.CreatedAt, t.MissingSince,
+                t.AudioStorageKind == Follow.Core.Entities.AudioStorageKind.ExternalLibrary,
+                t.LyricsInstrumental, t.LyricsFormat,
+                t.Codec, t.IsLossless, t.SampleRateHz, t.BitDepth, t.BitRateKbps,
+                TrackAudioVersion.Create(t.ContentSha256, t.FilePath, t.FileSizeBytes, t.ExternalFileModifiedAt),
+                t.TrackNumber, t.DiscNumber
             ))
             .ToListAsync();
 

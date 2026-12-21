@@ -1,8 +1,11 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Core.Models;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
+using Follow.Infrastructure.Options;
+using Follow.Infrastructure.Storage;
 using Follow.Shared.DTOs;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -18,17 +21,23 @@ public sealed class MusicImportService : IMusicImportService
     private readonly MusicImportRuntimeSettings _settings;
     private readonly IStorageService? _storage;
     private readonly AudioFingerprintCapabilityState? _fingerprintCapability;
+    private readonly StorageDeletionQueue _deletionQueue;
+    private readonly LibraryRuntimeSettings _librarySettings;
 
     public MusicImportService(
         FollowDbContext context,
         MusicImportRuntimeSettings settings,
         IStorageService? storage = null,
-        AudioFingerprintCapabilityState? fingerprintCapability = null)
+        AudioFingerprintCapabilityState? fingerprintCapability = null,
+        StorageDeletionQueue? deletionQueue = null,
+        LibraryRuntimeSettings? librarySettings = null)
     {
         _context = context;
         _settings = settings;
         _storage = storage;
         _fingerprintCapability = fingerprintCapability;
+        _deletionQueue = deletionQueue ?? new StorageDeletionQueue(context);
+        _librarySettings = librarySettings ?? new LibraryRuntimeSettings();
     }
 
     public async Task<MusicImportUploadAcceptedDto> CreateBrowserUploadAsync(
@@ -37,50 +46,43 @@ public sealed class MusicImportService : IMusicImportService
         CancellationToken cancellationToken = default)
     {
         EnsureEnabled();
+        if (!_settings.BrowserUploadsEnabled)
+            throw new DomainConflictException("Browser music uploads are disabled.");
         ArgumentNullException.ThrowIfNull(upload);
         ArgumentNullException.ThrowIfNull(upload.Content);
         if (!upload.Content.CanRead)
-            throw new ArgumentException("Browser upload stream must be readable.", nameof(upload));
+            throw new DomainValidationException("Browser upload stream must be readable.", nameof(upload));
 
         var clientRequestId = upload.ClientRequestId?.Trim();
         if (string.IsNullOrEmpty(clientRequestId) || clientRequestId.Length > 64)
-            throw new ArgumentException("Client request ID must contain 1 to 64 characters.", nameof(upload));
+            throw new DomainValidationException("Client request ID must contain 1 to 64 characters.", nameof(upload));
         var originalFileName = NormalizeBrowserFileName(upload.FileName);
-        AudioFilePolicy.ValidateCandidate(
-            originalFileName,
-            upload.Length,
-            _settings.MaximumFileBytes,
-            _settings.MaximumRelativePathLength);
-        if (!AudioFilePolicy.TryGetCanonicalContentType(originalFileName, out var contentType))
-            throw new ArgumentException("Unsupported audio format.", nameof(upload));
-
-        var existing = await _context.MusicImportBatches
-            .AsNoTracking()
-            .SingleOrDefaultAsync(batch =>
-                batch.RequestedByUserId == requestedByUserId &&
-                batch.ClientRequestId == clientRequestId,
-                cancellationToken);
-        if (existing != null)
+        try
         {
-            if (existing.SourceKind != MusicImportSourceKind.BrowserStaging)
-                throw new InvalidOperationException("The idempotency key belongs to another source type.");
-            var existingItem = await _context.MusicImportItems
-                .AsNoTracking()
-                .SingleAsync(item => item.BatchId == existing.Id, cancellationToken);
-            if (existingItem.SizeBytes != upload.Length ||
-                !string.Equals(existingItem.OriginalFileName, originalFileName, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    "The idempotency key already belongs to a different upload payload.");
-            }
-            return new MusicImportUploadAcceptedDto(
-                existing.Id,
-                existingItem.Id,
-                ContractName(existing.Status));
+            AudioFilePolicy.ValidateCandidate(
+                originalFileName,
+                upload.Length,
+                _settings.MaximumFileBytes,
+                _settings.MaximumRelativePathLength);
         }
+        catch (ArgumentOutOfRangeException exception)
+        {
+            throw new DomainValidationException(exception.Message, exception);
+        }
+        if (!AudioFilePolicy.TryGetCanonicalContentType(originalFileName, out var contentType))
+            throw new DomainValidationException("Unsupported audio format.", nameof(upload));
+
+        var existing = await TryLoadExistingBrowserUploadAsync(
+            requestedByUserId,
+            clientRequestId,
+            upload.Length,
+            originalFileName,
+            cancellationToken);
+        if (existing != null)
+            return existing;
 
         var storage = _storage
-            ?? throw new InvalidOperationException("Browser staging storage is unavailable.");
+            ?? throw new DomainConflictException("Browser staging storage is unavailable.");
         var now = DateTime.UtcNow;
         var itemId = Guid.NewGuid();
         var extension = Path.GetExtension(originalFileName).ToLowerInvariant();
@@ -136,7 +138,24 @@ public sealed class MusicImportService : IMusicImportService
             };
             _context.MusicImportBatches.Add(batch);
             _context.MusicImportItems.Add(item);
-            await _context.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await _context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException exception) when (IsBatchRequestUniqueViolation(exception))
+            {
+                _context.ChangeTracker.Clear();
+                await _deletionQueue.CompensateUploadAsync(storage, objectPath);
+                writeAttempted = false;
+                var winner = await TryLoadExistingBrowserUploadAsync(
+                    requestedByUserId,
+                    clientRequestId,
+                    upload.Length,
+                    originalFileName,
+                    cancellationToken);
+                if (winner == null) throw;
+                return winner;
+            }
 
             return new MusicImportUploadAcceptedDto(
                 batch.Id,
@@ -147,17 +166,48 @@ public sealed class MusicImportService : IMusicImportService
         {
             if (writeAttempted)
             {
-                try
-                {
-                    await storage.DeleteFileAsync(objectPath);
-                }
-                catch
-                {
-                    // Preserve the ingestion failure. Durable orphan reconciliation is handled separately.
-                }
+                await _deletionQueue.CompensateUploadAsync(storage, objectPath);
             }
             throw;
         }
+    }
+
+    private async Task<MusicImportUploadAcceptedDto?> TryLoadExistingBrowserUploadAsync(
+        Guid requestedByUserId,
+        string clientRequestId,
+        long length,
+        string originalFileName,
+        CancellationToken cancellationToken)
+    {
+        var existing = await _context.MusicImportBatches
+            .AsNoTracking()
+            .SingleOrDefaultAsync(batch =>
+                batch.RequestedByUserId == requestedByUserId &&
+                batch.ClientRequestId == clientRequestId,
+                cancellationToken);
+        if (existing == null)
+            return null;
+
+        if (existing.SourceKind != MusicImportSourceKind.BrowserStaging)
+            throw new DomainConflictException("The idempotency key belongs to another source type.");
+        var existingItems = await _context.MusicImportItems
+            .AsNoTracking()
+            .Where(item => item.BatchId == existing.Id)
+            .Take(2)
+            .ToListAsync(cancellationToken);
+        if (existingItems.Count != 1)
+            throw new DomainConflictException("The idempotency key already belongs to a different upload batch.");
+        var existingItem = existingItems[0];
+        if (existingItem.SizeBytes != length ||
+            !string.Equals(existingItem.OriginalFileName, originalFileName, StringComparison.Ordinal))
+        {
+            throw new DomainConflictException(
+                "The idempotency key already belongs to a different upload payload.");
+        }
+        return new MusicImportUploadAcceptedDto(
+            existing.Id,
+            existingItem.Id,
+            ContractName(existing.Status));
     }
 
     public async Task<MusicImportBatchDto> CreateBatchAsync(
@@ -166,11 +216,12 @@ public sealed class MusicImportService : IMusicImportService
         CancellationToken cancellationToken = default)
     {
         EnsureEnabled();
+        if (!_settings.Enabled) throw new DomainConflictException("服务器音乐目录扫描尚未启用。");
         ArgumentNullException.ThrowIfNull(request);
 
         var clientRequestId = request.ClientRequestId?.Trim();
         if (string.IsNullOrEmpty(clientRequestId) || clientRequestId.Length > 64)
-            throw new ArgumentException("Client request ID must contain 1 to 64 characters.", nameof(request));
+            throw new DomainValidationException("Client request ID must contain 1 to 64 characters.", nameof(request));
 
         var relativeDirectory = MusicImportPathPolicy.Resolve(
             _settings.SourceRoot,
@@ -225,6 +276,7 @@ public sealed class MusicImportService : IMusicImportService
         var totalCount = await query.CountAsync(cancellationToken);
         var batches = await query
             .AsNoTracking()
+            .Include(batch => batch.FolderUpload)
             .OrderByDescending(batch => batch.CreatedAt)
             .ThenByDescending(batch => batch.Id)
             .Skip((page - 1) * pageSize)
@@ -249,6 +301,7 @@ public sealed class MusicImportService : IMusicImportService
     {
         var batch = await _context.MusicImportBatches
             .AsNoTracking()
+            .Include(candidate => candidate.FolderUpload)
             .SingleOrDefaultAsync(candidate => candidate.Id == batchId, cancellationToken);
         return batch == null
             ? null
@@ -263,12 +316,14 @@ public sealed class MusicImportService : IMusicImportService
         CancellationToken cancellationToken = default)
     {
         ValidatePage(page, pageSize);
-        if (!await _context.MusicImportBatches.AnyAsync(
+        if (!await _context.MusicImportBatches.AsNoTracking().AnyAsync(
                 batch => batch.Id == batchId,
                 cancellationToken))
             return null;
 
-        var query = _context.MusicImportItems.Where(item => item.BatchId == batchId);
+        var query = _context.MusicImportItems
+            .AsNoTracking()
+            .Where(item => item.BatchId == batchId);
         if (status.HasValue) query = query.Where(item => item.Status == status.Value);
 
         var totalCount = await query.CountAsync(cancellationToken);
@@ -277,9 +332,44 @@ public sealed class MusicImportService : IMusicImportService
             .ThenBy(item => item.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
+            .Select(item => new
+            {
+                item.Id,
+                item.RelativePath,
+                item.OriginalFileName,
+                item.SizeBytes,
+                item.SourceModifiedAt,
+                item.Status,
+                item.Stage,
+                item.AttemptCount,
+                item.Retryable,
+                item.TrackId,
+                item.ErrorCode,
+                item.ErrorMessage,
+                item.CreatedAt,
+                item.UpdatedAt,
+                item.StartedAt,
+                item.CompletedAt
+            })
             .ToListAsync(cancellationToken);
         return new MusicImportItemPageDto(
-            items.Select(ToDto).ToArray(),
+            items.Select(item => new MusicImportItemDto(
+                item.Id,
+                item.RelativePath,
+                item.OriginalFileName,
+                item.SizeBytes,
+                item.SourceModifiedAt,
+                ContractName(item.Status),
+                ContractName(item.Stage),
+                item.AttemptCount,
+                item.Retryable,
+                item.TrackId,
+                item.ErrorCode,
+                item.ErrorMessage,
+                item.CreatedAt,
+                item.UpdatedAt,
+                item.StartedAt,
+                item.CompletedAt)).ToArray(),
             totalCount,
             page,
             pageSize,
@@ -376,7 +466,7 @@ public sealed class MusicImportService : IMusicImportService
                         .SetProperty(item => item.Version, item => item.Version + 1),
                         cancellationToken);
                 if (updated == 0)
-                    throw new InvalidOperationException("The batch has no retryable failures.");
+                    throw new DomainConflictException("The batch has no retryable failures.");
 
                 ResetBatchForRetry(batch);
                 await SaveControlChangesAsync(cancellationToken);
@@ -396,7 +486,7 @@ public sealed class MusicImportService : IMusicImportService
                     item.Retryable)
                 .ToArrayAsync(cancellationToken);
             if (retryableItems.Length == 0)
-                throw new InvalidOperationException("The batch has no retryable failures.");
+                throw new DomainConflictException("The batch has no retryable failures.");
 
             foreach (var item in retryableItems)
             {
@@ -431,7 +521,7 @@ public sealed class MusicImportService : IMusicImportService
         var batch = await LoadBatchAsync(batchId, cancellationToken);
         if (batch == null) return null;
         if (batch.Status != requiredStatus)
-            throw new InvalidOperationException($"Batch must be {ContractName(requiredStatus)}.");
+            throw new DomainConflictException($"Batch must be {ContractName(requiredStatus)}.");
 
         MusicImportStateMachine.EnsureTransition(batch.Status, nextStatus);
         batch.Status = nextStatus;
@@ -449,7 +539,7 @@ public sealed class MusicImportService : IMusicImportService
         catch (DbUpdateConcurrencyException exception)
         {
             _context.ChangeTracker.Clear();
-            throw new InvalidOperationException(
+            throw new DomainConflictException(
                 "The music import batch changed concurrently; refresh and retry the operation.",
                 exception);
         }
@@ -467,6 +557,7 @@ public sealed class MusicImportService : IMusicImportService
         Guid batchId,
         CancellationToken cancellationToken) =>
         _context.MusicImportBatches
+            .Include(batch => batch.FolderUpload)
             .SingleOrDefaultAsync(batch => batch.Id == batchId, cancellationToken);
 
     private Task<MusicImportBatch?> LoadBatchByRequestAsync(
@@ -502,7 +593,8 @@ public sealed class MusicImportService : IMusicImportService
             batch.ScanStartedAt,
             batch.ScanCompletedAt,
             batch.StartedAt,
-            batch.CompletedAt);
+            batch.CompletedAt,
+            batch.FolderUpload?.Id);
     }
 
     private async Task<MusicImportProgressDto> LoadProgressAsync(
@@ -575,24 +667,6 @@ public sealed class MusicImportService : IMusicImportService
                     aggregate.Verified)));
     }
 
-    private static MusicImportItemDto ToDto(MusicImportItem item) => new(
-        item.Id,
-        item.RelativePath,
-        item.OriginalFileName,
-        item.SizeBytes,
-        item.SourceModifiedAt,
-        ContractName(item.Status),
-        ContractName(item.Stage),
-        item.AttemptCount,
-        item.Retryable,
-        item.TrackId,
-        item.ErrorCode,
-        item.ErrorMessage,
-        item.CreatedAt,
-        item.UpdatedAt,
-        item.StartedAt,
-        item.CompletedAt);
-
     private static string ContractName<TEnum>(TEnum value)
         where TEnum : struct, Enum
     {
@@ -604,21 +678,23 @@ public sealed class MusicImportService : IMusicImportService
 
     private void EnsureEnabled()
     {
-        if (!_settings.Enabled)
-            throw new InvalidOperationException("Music library import is disabled.");
+        if (_librarySettings.IsDirectMode)
+            throw new DomainConflictException("当前为直读音乐目录模式，请使用曲库同步功能。");
+        if (!_settings.IngestionEnabled)
+            throw new DomainConflictException("Music library import is disabled.");
         if (_fingerprintCapability != null &&
-            !_fingerprintCapability.CanIngest(_settings.Enabled))
+            !_fingerprintCapability.CanIngest(_settings.IngestionEnabled))
         {
             var code = _fingerprintCapability.Current.ErrorCode ?? "FINGERPRINT_UNAVAILABLE";
-            throw new InvalidOperationException(
+            throw new DomainConflictException(
                 $"Acoustic fingerprint analysis is unavailable ({code}); ingestion is disabled.");
         }
     }
 
     private static void ValidatePage(int page, int pageSize)
     {
-        if (page < 1) throw new ArgumentOutOfRangeException(nameof(page));
-        if (pageSize is < 1 or > 200) throw new ArgumentOutOfRangeException(nameof(pageSize));
+        if (page < 1) throw new DomainValidationException("page 必须大于或等于 1", nameof(page));
+        if (pageSize is < 1 or > 200) throw new DomainValidationException("pageSize 必须在 1 到 200 之间", nameof(pageSize));
     }
 
     private static int TotalPages(int totalCount, int pageSize) =>
@@ -626,9 +702,17 @@ public sealed class MusicImportService : IMusicImportService
 
     private static string NormalizeBrowserFileName(string fileName)
     {
-        var normalized = MinioStorageService.NormalizeFileName(fileName);
+        string normalized;
+        try
+        {
+            normalized = StoragePathHelper.NormalizeFileName(fileName);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new DomainValidationException(exception.Message, exception);
+        }
         if (normalized.Length > 512)
-            throw new ArgumentException("Browser upload file name is too long.", nameof(fileName));
+            throw new DomainValidationException("Browser upload file name is too long.", nameof(fileName));
         return normalized;
     }
 
@@ -650,7 +734,7 @@ public sealed class MusicImportService : IMusicImportService
                 StringComparison.Ordinal) ||
             batch.AutoStart != autoStart)
         {
-            throw new InvalidOperationException(
+            throw new DomainConflictException(
                 "The idempotency key already belongs to a different request payload.");
         }
     }

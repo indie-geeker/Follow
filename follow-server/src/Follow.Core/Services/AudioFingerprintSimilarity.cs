@@ -79,6 +79,16 @@ public static class AudioFingerprintSimilarity
             reason);
     }
 
+    internal static (double Similarity, int OverlapFrames, int OffsetFrames) FindBestAlignmentBounded(
+        IReadOnlyList<uint> left,
+        IReadOnlyList<uint> right,
+        int maximumOffset,
+        int minimumOverlap)
+    {
+        var best = FindBestAlignment(left, right, maximumOffset, minimumOverlap);
+        return (best.Similarity, best.OverlapFrames, best.OffsetFrames);
+    }
+
     private static Alignment FindBestAlignment(
         IReadOnlyList<uint> left,
         IReadOnlyList<uint> right,
@@ -94,12 +104,19 @@ public static class AudioFingerprintSimilarity
             if (overlap < minimumOverlap)
                 continue;
 
+            var maxAllowedBits = best != null
+                ? (long)Math.Ceiling((1d - best.Similarity) * overlap * 32d) + 1
+                : long.MaxValue;
             long differingBits = 0;
             for (var index = 0; index < overlap; index++)
             {
                 differingBits += BitOperations.PopCount(
                     left[leftStart + index] ^ right[rightStart + index]);
+                if (differingBits > maxAllowedBits)
+                    break;
             }
+            if (differingBits > maxAllowedBits)
+                continue;
 
             var similarity = 1d - (differingBits / (overlap * 32d));
             var candidate = new Alignment(similarity, overlap, offset);

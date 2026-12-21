@@ -4,6 +4,7 @@ using Follow.Core.Interfaces;
 using Follow.Core.Models;
 using Follow.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Follow.Infrastructure.Services;
 
@@ -12,21 +13,27 @@ namespace Follow.Infrastructure.Services;
 /// </summary>
 public sealed class MusicImportAnalysisProcessor
 {
+    private const int MaxExtractedMetadataLength = 512;
+    private const int MaxFormatFieldLength = 32;
+
     private readonly FollowDbContext _context;
     private readonly IMusicImportSourceReader _sourceReader;
     private readonly IAudioMetadataExtractor _metadataExtractor;
     private readonly IAudioFingerprintService _fingerprintService;
+    private readonly ILogger<MusicImportAnalysisProcessor> _logger;
 
     public MusicImportAnalysisProcessor(
         FollowDbContext context,
         IMusicImportSourceReader sourceReader,
         IAudioMetadataExtractor metadataExtractor,
-        IAudioFingerprintService fingerprintService)
+        IAudioFingerprintService fingerprintService,
+        ILogger<MusicImportAnalysisProcessor> logger)
     {
         _context = context;
         _sourceReader = sourceReader;
         _metadataExtractor = metadataExtractor;
         _fingerprintService = fingerprintService;
+        _logger = logger;
     }
 
     public async Task AnalyzeAsync(
@@ -103,8 +110,22 @@ public sealed class MusicImportAnalysisProcessor
         {
             throw;
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw;
+        }
         catch (Exception exception)
         {
+            _logger.LogWarning(
+                exception,
+                "Music import analysis failed for item {ItemId} at stage {Stage}",
+                item.Id,
+                item.Stage);
+
+            var entry = _context.Entry(item);
+            entry.CurrentValues.SetValues(entry.OriginalValues);
+            SanitizeMetadataLengths(item);
+
             item.Status = MusicImportItemStatus.Failed;
             item.Retryable = exception is not MusicImportSourceChangedException and not ArgumentException;
             item.LeaseOwner = null;
@@ -156,11 +177,13 @@ public sealed class MusicImportAnalysisProcessor
 
     private static void PersistMetadata(MusicImportItem item, AudioMetadata metadata)
     {
-        item.ExtractedTitle = metadata.Title.Trim();
-        item.ExtractedArtist = NullIfWhiteSpace(metadata.Artist);
-        item.ExtractedAlbum = NullIfWhiteSpace(metadata.Album);
-        item.Codec = NullIfWhiteSpace(metadata.Codec) ?? NullIfWhiteSpace(metadata.Format);
-        item.Container = NullIfWhiteSpace(metadata.Container) ?? NullIfWhiteSpace(metadata.Format);
+        item.ExtractedTitle = TruncateRequired(metadata.Title, MaxExtractedMetadataLength);
+        item.ExtractedArtist = NormalizeAndTruncate(metadata.Artist, MaxExtractedMetadataLength);
+        item.ExtractedAlbum = NormalizeAndTruncate(metadata.Album, MaxExtractedMetadataLength);
+        item.Codec = NormalizeAndTruncate(metadata.Codec, MaxFormatFieldLength)
+            ?? NormalizeAndTruncate(metadata.Format, MaxFormatFieldLength);
+        item.Container = NormalizeAndTruncate(metadata.Container, MaxFormatFieldLength)
+            ?? NormalizeAndTruncate(metadata.Format, MaxFormatFieldLength);
         item.IsLossless = metadata.IsLossless;
         item.SampleRateHz = metadata.SampleRateHz;
         item.BitDepth = metadata.BitDepth;
@@ -170,6 +193,25 @@ public sealed class MusicImportAnalysisProcessor
             checked(metadata.DurationSeconds * 1000L);
     }
 
-    private static string? NullIfWhiteSpace(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static void SanitizeMetadataLengths(MusicImportItem item)
+    {
+        item.ExtractedTitle = NormalizeAndTruncate(item.ExtractedTitle, MaxExtractedMetadataLength);
+        item.ExtractedArtist = NormalizeAndTruncate(item.ExtractedArtist, MaxExtractedMetadataLength);
+        item.ExtractedAlbum = NormalizeAndTruncate(item.ExtractedAlbum, MaxExtractedMetadataLength);
+        item.Codec = NormalizeAndTruncate(item.Codec, MaxFormatFieldLength);
+        item.Container = NormalizeAndTruncate(item.Container, MaxFormatFieldLength);
+    }
+
+    private static string TruncateRequired(string value, int maxLength)
+    {
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
+    }
+
+    private static string? NormalizeAndTruncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
+    }
 }

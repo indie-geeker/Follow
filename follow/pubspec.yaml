@@ -28,7 +28,6 @@ dependencies:
   
   # 音频
   just_audio: ^0.9.42
-  audio_service: ^0.18.17
   just_audio_background: ^0.0.1-beta.13
   audio_session: ^0.1.21
   
@@ -46,12 +45,11 @@ dependencies:
   
   # UI
   cached_network_image: ^3.4.1
+  flutter_cache_manager: ^3.4.1
   shimmer: ^3.0.0
   flutter_svg: ^2.0.15
-  
-  # 工具
-  logger: ^2.5.0
-  connectivity_plus: ^6.1.2
+  just_audio_media_kit: ^2.1.0
+  media_kit_libs_windows_audio: ^1.0.9
 
 dev_dependencies:
   flutter_test:

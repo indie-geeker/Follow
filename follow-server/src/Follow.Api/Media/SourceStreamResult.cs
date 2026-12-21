@@ -7,13 +7,29 @@ public sealed class SourceStreamResult(IMusicImportPreviewSource source) : IResu
     public async Task ExecuteAsync(HttpContext httpContext)
     {
         await using var ownedSource = source;
+        httpContext.Response.Headers.XContentTypeOptions = "nosniff";
+        httpContext.Response.Headers.CacheControl = StorageObjectResult.DefaultCacheControl;
+
+        string? formattedETag = null;
+        if (!string.IsNullOrWhiteSpace(source.ETag))
+        {
+            formattedETag = $"\"{source.ETag.Trim('"')}\"";
+            httpContext.Response.Headers.ETag = formattedETag;
+        }
+
+        if (formattedETag != null &&
+            (HttpMethods.IsGet(httpContext.Request.Method) || HttpMethods.IsHead(httpContext.Request.Method)) &&
+            StorageObjectResult.MatchesIfNoneMatch(httpContext.Request.Headers.IfNoneMatch, formattedETag))
+        {
+            httpContext.Response.StatusCode = StatusCodes.Status304NotModified;
+            return;
+        }
+
         var range = RangeRequestParser.Parse(
             httpContext.Request.Headers.Range.ToString(),
             source.LengthBytes);
         httpContext.Response.Headers.AcceptRanges = "bytes";
         httpContext.Response.ContentType = source.ContentType;
-        if (!string.IsNullOrWhiteSpace(source.ETag))
-            httpContext.Response.Headers.ETag = $"\"{source.ETag.Trim('"')}\"";
 
         if (range.Kind == RangeKind.Unsatisfiable)
         {

@@ -388,4 +388,43 @@ void main() {
       );
     }
   });
+
+  testWidgets(
+    'renders duplicate track IDs with unique item keys and highlights exact currentIndex',
+    (tester) async {
+      const dupA = Track(id: 'dup', title: 'Dup 0');
+      const dupB = Track(id: 'dup', title: 'Dup 1');
+      const other = Track(id: 'other', title: 'Other');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 160,
+                height: 300,
+                child: FoldedTrackQueue(
+                  palette: _palette,
+                  tracks: const [dupA, dupB, other],
+                  currentTrackId: 'dup',
+                  currentIndex: 1,
+                  revealProgress: 1,
+                  onSelect: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('dup_0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('dup_1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('other_2')), findsOneWidget);
+      expect(find.byKey(foldedQueueTrackKey('dup', index: 0)), findsOneWidget);
+      expect(find.byKey(foldedQueueTrackKey('dup', index: 1)), findsOneWidget);
+      expect(find.bySemanticsLabel('当前歌曲：Dup 1，点击播放'), findsOneWidget);
+      expect(find.bySemanticsLabel('歌曲：Dup 0，点击播放'), findsOneWidget);
+    },
+  );
 }

@@ -609,6 +609,83 @@ public class MusicImportWorkerTests
             await GetBatchStatusAsync(provider, batchId));
     }
 
+    [Fact]
+    public async Task GroupingFailure_MarksBatchFailedAndLogsExceptionWithoutCrashLoop()
+    {
+        using var source = new TemporaryDirectory();
+        var settings = MusicImportScannerTests.EnabledSettings(source.Path);
+        await using var provider = CreateProvider(settings);
+        Guid batchId;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<FollowDbContext>();
+            var batch = Batch(MusicImportBatchStatus.Grouping);
+            // Unfinished pending item while batch is in Grouping triggers InvalidOperationException in GroupBatchAsync
+            var item = PendingItem(batch, source.Path, "unfinished.mp3");
+            item.Stage = MusicImportItemStage.None;
+            context.AddRange(batch, item);
+            await context.SaveChangesAsync();
+            batchId = batch.Id;
+        }
+
+        var logger = new CapturingLogger<MusicImportWorker>();
+        var worker = new MusicImportWorker(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            settings,
+            logger,
+            "grouping-error-worker");
+
+        Assert.True(await worker.RunIterationAsync());
+        Assert.False(await worker.RunIterationAsync());
+
+        await using var verifyScope = provider.CreateAsyncScope();
+        var verify = verifyScope.ServiceProvider.GetRequiredService<FollowDbContext>();
+        var result = await verify.MusicImportBatches.SingleAsync(candidate => candidate.Id == batchId);
+        Assert.Equal(MusicImportBatchStatus.Failed, result.Status);
+        Assert.Equal("GROUPING_FAILED", result.LastErrorCode);
+        Assert.Contains(logger.Exceptions, ex => ex is InvalidOperationException);
+    }
+
+    [Fact]
+    public async Task HandleControlRequests_DoesNotStarveNewerCancelOrPauseWhenOldestCancelHasActiveLease()
+    {
+        using var source = new TemporaryDirectory();
+        var settings = MusicImportScannerTests.EnabledSettings(source.Path);
+        await using var provider = CreateProvider(settings);
+        Guid leasedCancelId;
+        Guid actionableCancelId;
+        Guid actionablePauseId;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<FollowDbContext>();
+            var leasedCancel = Batch(MusicImportBatchStatus.CancelRequested);
+            leasedCancel.CreatedAt = DateTime.UtcNow.AddMinutes(-10);
+            leasedCancel.LeaseOwner = "active-scanner";
+            leasedCancel.LeaseExpiresAt = DateTime.UtcNow.AddMinutes(10);
+
+            var actionableCancel = Batch(MusicImportBatchStatus.CancelRequested);
+            actionableCancel.CreatedAt = DateTime.UtcNow.AddMinutes(-5);
+
+            var actionablePause = Batch(MusicImportBatchStatus.PauseRequested);
+            actionablePause.CreatedAt = DateTime.UtcNow.AddMinutes(-1);
+
+            context.AddRange(leasedCancel, actionableCancel, actionablePause);
+            await context.SaveChangesAsync();
+            leasedCancelId = leasedCancel.Id;
+            actionableCancelId = actionableCancel.Id;
+            actionablePauseId = actionablePause.Id;
+        }
+
+        var worker = CreateWorker(provider, settings, "control-worker");
+
+        Assert.True(await worker.RunIterationAsync());
+        Assert.Equal(MusicImportBatchStatus.CancelRequested, await GetBatchStatusAsync(provider, leasedCancelId));
+        Assert.Equal(MusicImportBatchStatus.Cancelled, await GetBatchStatusAsync(provider, actionableCancelId));
+
+        Assert.True(await worker.RunIterationAsync());
+        Assert.Equal(MusicImportBatchStatus.Paused, await GetBatchStatusAsync(provider, actionablePauseId));
+    }
+
     private static MusicImportWorker CreateWorker(
         ServiceProvider provider,
         MusicImportRuntimeSettings settings,

@@ -1,3 +1,6 @@
+import { parseMusicImportReviewGroup } from '../api/musicImportClient.ts'
+import { formatMusicImportBytes } from '../types/musicImport.ts'
+import { formatDurationMilliseconds } from './formatters.ts'
 import type {
   MusicImportDecisionKind,
   MusicImportLockRequest,
@@ -5,8 +8,53 @@ import type {
   MusicImportReviewCandidate,
   MusicImportReviewDecisionRequest,
   MusicImportReviewGroup,
+  MusicImportReviewStatus,
   MusicImportReviewSummary
-} from '@/types/musicImport'
+} from '../types/musicImport.ts'
+
+export type MusicImportReviewStatusFilter = 'all' | 'open' | 'deferred' | 'decided' | 'applied'
+
+export const ACTIVE_MUSIC_IMPORT_BATCH_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'queued',
+  'scanning',
+  'analyzing',
+  'grouping',
+  'running',
+  'readyToApply',
+  'applying',
+  'cancelling',
+  'cancelRequested',
+  'pausing',
+  'pauseRequested',
+  'verifying'
+])
+
+export function hasActiveMusicImportBatch(batches: ReadonlyArray<{ status: string }>): boolean {
+  return batches.some(batch => ACTIVE_MUSIC_IMPORT_BATCH_STATUSES.has(batch.status))
+}
+
+export function isReviewGroupReadOnly(status: MusicImportReviewStatus): boolean {
+  return status === 'locked' || status === 'applied'
+}
+
+export function filterReviewGroupsByStatus(
+  groups: ReadonlyArray<MusicImportReviewGroup>,
+  filter: MusicImportReviewStatusFilter
+): MusicImportReviewGroup[] {
+  if (filter === 'all') return [...groups]
+  if (filter === 'open') {
+    return groups.filter(group =>
+      group.status === 'open' || group.status === 'conflict' || group.status === 'failed')
+  }
+  if (filter === 'deferred') {
+    return groups.filter(group => group.status === 'deferred')
+  }
+  if (filter === 'decided') {
+    return groups.filter(group => group.status === 'confirmed' || group.status === 'locked')
+  }
+  return groups.filter(group => group.status === 'applied')
+}
 
 export interface MusicImportReviewDecisionDraft {
   decisionKind: MusicImportDecisionKind | null
@@ -43,9 +91,9 @@ export function formatCandidateQuality(candidate: MusicImportReviewCandidate): s
         : `${candidate.channels} 声道`)
   }
   if (candidate.bitRateKbps !== null) facts.push(`${candidate.bitRateKbps} kbps`)
-  facts.push(formatBytes(candidate.sizeBytes))
+  facts.push(formatMusicImportBytes(candidate.sizeBytes))
   if (candidate.exactDurationMilliseconds !== null) {
-    facts.push(formatDuration(candidate.exactDurationMilliseconds))
+    facts.push(formatDurationMilliseconds(candidate.exactDurationMilliseconds))
   }
   return facts.join(' · ')
 }
@@ -88,7 +136,9 @@ export function buildDecisionRequest(
   return {
     expectedVersion: group.version,
     decisionKind,
-    selectedItemIds
+    selectedItemIds,
+    ...(decisionKind === 'replaceExistingTrack' && group.existingTrack?.audioVersion
+      ? { expectedExistingAudioVersion: group.existingTrack.audioVersion } : {})
   }
 }
 
@@ -131,8 +181,12 @@ export function normalizeReviewConflict(error: unknown): MusicImportReviewGroup 
   const response = (error as { response?: unknown }).response
   if (typeof response !== 'object' || response === null) return null
   const typed = response as { status?: unknown; data?: unknown }
-  if (typed.status !== 409 || typeof typed.data !== 'object' || typed.data === null) return null
-  return typed.data as MusicImportReviewGroup
+  if (typed.status !== 409) return null
+  try {
+    return parseMusicImportReviewGroup(typed.data)
+  } catch {
+    return null
+  }
 }
 
 export function isFileSelectionDecision(
@@ -149,18 +203,4 @@ export function canTreatAsSeparateRecording(matchKind: MusicImportMatchKind): bo
 
 function formatDecimal(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(1)))
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'] as const
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
-  const value = bytes / (1024 ** index)
-  return `${Number(value.toFixed(index === 0 || value >= 10 ? 0 : 1))} ${units[index]}`
-}
-
-function formatDuration(milliseconds: number): string {
-  const seconds = Math.max(0, Math.round(milliseconds / 1000))
-  const minutes = Math.floor(seconds / 60)
-  return `${minutes}:${String(seconds % 60).padStart(2, '0')}`
 }

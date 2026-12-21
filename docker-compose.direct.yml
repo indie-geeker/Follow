@@ -1,0 +1,19 @@
+# Overlay for docker-compose.local.yml or docker-compose.release.local.yml.
+services:
+  api:
+    environment:
+      Library__Mode: Direct
+      Library__DirectRoot: /music
+      Library__ScanIntervalMinutes: "${FOLLOW_LIBRARY_SCAN_INTERVAL_MINUTES:-30}"
+      # For a 30 GB family library, enable SHA-256 to match identical files after a move.
+      Library__ComputeSha256OnScan: "${FOLLOW_LIBRARY_COMPUTE_SHA256:-false}"
+      Library__MissingCircuitBreakerMinTracks: "${FOLLOW_LIBRARY_MISSING_MIN_TRACKS:-20}"
+      Library__MissingCircuitBreakerPercent: "${FOLLOW_LIBRARY_MISSING_PERCENT:-30}"
+      Library__EnableStartupScan: "${FOLLOW_LIBRARY_STARTUP_SCAN:-true}"
+    volumes:
+      - type: bind
+        source: "${FOLLOW_MUSIC_LIBRARY_PATH:?Set FOLLOW_MUSIC_LIBRARY_PATH to an existing directory}"
+        target: /music
+        read_only: true
+        bind:
+          create_host_path: false

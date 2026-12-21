@@ -5,13 +5,31 @@ using Microsoft.AspNetCore.RateLimiting;
 
 namespace Follow.Api.RateLimiting;
 
+public sealed class ExemptFromGlobalApiRateLimitMetadata
+{
+    public static readonly ExemptFromGlobalApiRateLimitMetadata Instance = new([HttpMethods.Put]);
+    public static readonly ExemptFromGlobalApiRateLimitMetadata FolderUploadLifecycle = new([HttpMethods.Get, HttpMethods.Post, HttpMethods.Put]);
+    public static readonly ExemptFromGlobalApiRateLimitMetadata ReadOnlyMedia = new([HttpMethods.Get, HttpMethods.Head]);
+
+    private readonly HashSet<string> _allowedMethods;
+
+    private ExemptFromGlobalApiRateLimitMetadata(IEnumerable<string> allowedMethods)
+    {
+        _allowedMethods = new HashSet<string>(allowedMethods, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public bool Matches(string httpMethod) => _allowedMethods.Contains(httpMethod);
+}
+
 public static class RateLimitPolicies
 {
     public const string Register = "register";
     public const string Login = "login";
     public const string Refresh = "refresh";
     public const string Api = "api";
+    public const string Cover = "cover";
     public const string Upload = "upload";
+    public const string FolderUpload = "folder-upload";
     public const string Stream = "stream";
 }
 
@@ -45,7 +63,10 @@ public static class RateLimitConfiguration
                 "RateLimiting:Api:WindowSeconds",
                 60);
             options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
-                context.Request.Path.StartsWithSegments("/api")
+            {
+                var exemption = context.GetEndpoint()?.Metadata.GetMetadata<ExemptFromGlobalApiRateLimitMetadata>();
+                var isExempt = exemption != null && exemption.Matches(context.Request.Method);
+                return context.Request.Path.StartsWithSegments("/api") && !isExempt
                     ? RateLimitPartition.GetFixedWindowLimiter(
                         RateLimitPartitionKey.ForUserOrIp(context),
                         _ => new FixedWindowRateLimiterOptions
@@ -56,7 +77,8 @@ public static class RateLimitConfiguration
                             QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
                             AutoReplenishment = true
                         })
-                    : RateLimitPartition.GetNoLimiter("non-api"));
+                    : RateLimitPartition.GetNoLimiter("non-api");
+            });
             options.OnRejected = async (context, cancellationToken) =>
             {
                 var response = context.HttpContext.Response;
@@ -113,6 +135,14 @@ public static class RateLimitConfiguration
                 RateLimitPartitionKey.ForUserOrIp);
             AddFixedWindowPolicy(
                 options,
+                RateLimitPolicies.Cover,
+                configuration,
+                "Cover",
+                600,
+                60,
+                RateLimitPartitionKey.ForIp);
+            AddFixedWindowPolicy(
+                options,
                 RateLimitPolicies.Upload,
                 configuration,
                 "Upload",
@@ -122,7 +152,10 @@ public static class RateLimitConfiguration
 
             var streamLimit = configuration.GetValue(
                 "RateLimiting:Stream:PermitLimit",
-                3);
+                6);
+            options.AddPolicy(RateLimitPolicies.FolderUpload, context =>
+                RateLimitPartition.GetConcurrencyLimiter(RateLimitPartitionKey.ForUserOrIp(context),
+                    _ => new ConcurrencyLimiterOptions { PermitLimit = 3, QueueLimit = 0 }));
             options.AddPolicy(RateLimitPolicies.Stream, context =>
                 RateLimitPartition.GetConcurrencyLimiter(
                     RateLimitPartitionKey.ForUserOrIp(context),

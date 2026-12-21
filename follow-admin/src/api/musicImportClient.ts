@@ -7,6 +7,8 @@ import type {
   MusicImportBatchListResponse,
   MusicImportBatchStatus,
   MusicImportCapabilities,
+  MusicImportDirectoryPage,
+  MusicImportDirectoryParams,
   MusicImportItemListParams,
   MusicImportItemListResponse,
   MusicImportLockRequest,
@@ -20,6 +22,7 @@ import type {
 } from '@/types/musicImport'
 
 const BASE_PATH = '/api/admin/music-imports'
+const UPLOAD_TIMEOUT_MS = 660_000
 
 export function getAvailableMusicImportActions(
   status: MusicImportBatchStatus,
@@ -28,13 +31,17 @@ export function getAvailableMusicImportActions(
   switch (status) {
     case 'pending':
     case 'scanning':
+    case 'grouping':
+    case 'awaitingReview':
+    case 'readyToApply':
+    case 'applying':
+    case 'pauseRequested':
       return ['cancel']
     case 'ready':
       return ['start', 'cancel']
+    case 'analyzing':
     case 'running':
       return ['pause', 'cancel']
-    case 'pauseRequested':
-      return ['cancel']
     case 'paused':
       return ['resume', 'cancel']
     case 'completedWithErrors':
@@ -48,6 +55,11 @@ export function createMusicImportApi(client: Pick<AxiosInstance, 'get' | 'post' 
   return {
     async getCapabilities(): Promise<MusicImportCapabilities> {
       const response = await client.get<MusicImportCapabilities>(`${BASE_PATH}/capabilities`)
+      return response.data
+    },
+
+    async listDirectories(params: MusicImportDirectoryParams): Promise<MusicImportDirectoryPage> {
+      const response = await client.get<MusicImportDirectoryPage>(`${BASE_PATH}/directories`, { params })
       return response.data
     },
 
@@ -73,6 +85,7 @@ export function createMusicImportApi(client: Pick<AxiosInstance, 'get' | 'post' 
         formData,
         {
           params: { clientRequestId },
+          timeout: UPLOAD_TIMEOUT_MS,
           ...(onUploadProgress
             ? {
                 onUploadProgress: (event: { loaded: number; total?: number }) =>
@@ -127,6 +140,18 @@ export function createMusicImportApi(client: Pick<AxiosInstance, 'get' | 'post' 
         request
       )
       return parseMusicImportReviewGroup(response.data)
+    },
+
+    async bulkDecide(
+      batchId: string,
+      strategy: import('@/types/musicImport').MusicImportBulkStrategy,
+      applyIfConflictFree: boolean
+    ) {
+      const response = await client.post<import('@/types/musicImport').MusicImportBulkResult>(
+        `${BASE_PATH}/${batchId}/review-groups/bulk-decision`,
+        { strategy, applyIfConflictFree }
+      )
+      return response.data
     },
 
     async applyReview(
@@ -185,6 +210,7 @@ const decisionKinds = new Set([
   'keepExistingTrack',
   'treatAsSeparateRecording',
   'rejectDuplicate',
+  'skip',
   'defer'
 ])
 const sourceKinds = new Set(['mountedDirectory', 'browserStaging'])

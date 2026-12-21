@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Infrastructure.Data;
 using Follow.Shared.DTOs;
@@ -31,28 +32,41 @@ public class ArtistService : IArtistService
 
     public async Task<List<ArtistDto>> GetArtistsAsync()
     {
-        var artists = await _context.Artists
+        return await _context.Artists
             .AsNoTracking()
             .OrderBy(a => a.Name)
             .ThenBy(a => a.Id)
+            .Select(a => new ArtistDto(
+                a.Id,
+                a.Name,
+                a.CoverUrl,
+                a.Bio,
+                a.Tracks.Count(t => t.MissingSince == null)))
             .ToListAsync();
-
-        return artists.Select(a => new ArtistDto(a.Id, a.Name, a.CoverUrl, a.Bio)).ToList();
     }
 
     public async Task<ArtistDto?> GetArtistByIdAsync(Guid id)
     {
-        var artist = await _context.Artists
+        return await _context.Artists
             .AsNoTracking()
-            .FirstOrDefaultAsync(item => item.Id == id);
-        return artist == null ? null : new ArtistDto(artist.Id, artist.Name, artist.CoverUrl, artist.Bio);
+            .Where(item => item.Id == id)
+            .Select(a => new ArtistDto(
+                a.Id,
+                a.Name,
+                a.CoverUrl,
+                a.Bio,
+                a.Tracks.Count(t => t.MissingSince == null)))
+            .FirstOrDefaultAsync();
     }
 
     public async Task<ArtistDto> CreateArtistAsync(CreateArtistRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new DomainValidationException("歌手名称不能为空");
+
         var artist = new Artist
         {
-            Name = request.Name,
+            Name = request.Name.Trim(),
             Bio = request.Bio
         };
 
@@ -64,10 +78,13 @@ public class ArtistService : IArtistService
 
     public async Task<ArtistDto?> UpdateArtistAsync(Guid id, UpdateArtistRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new DomainValidationException("歌手名称不能为空");
+
         var artist = await _context.Artists.FindAsync(id);
         if (artist == null) return null;
 
-        artist.Name = request.Name;
+        artist.Name = request.Name.Trim();
         artist.Bio = request.Bio;
         
         await _context.SaveChangesAsync();
@@ -102,7 +119,7 @@ public class ArtistService : IArtistService
     {
         var artist = await _context.Artists.FindAsync(id);
         if (artist == null)
-            throw new ArgumentException($"Artist {id} not found");
+            throw new DomainNotFoundException($"Artist {id} not found");
 
         var oldCoverPath = artist.CoverUrl;
         var coverPath = await _storageService.UploadFileAsync(fileStream, fileName, contentType, $"artists/{id}/cover");

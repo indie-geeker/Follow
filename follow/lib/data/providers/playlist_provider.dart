@@ -1,31 +1,68 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/services/api/api_service.dart';
 
 part 'playlist_provider.g.dart';
 
 @riverpod
 class Playlists extends _$Playlists {
-  final _apiService = ApiService();
-
   @override
   Future<List<Playlist>> build() async {
-    return _apiService.getPlaylists();
+    return ref.read(apiServiceProvider).getPlaylists();
   }
 
   Future<void> create(String name) async {
-    await _apiService.createPlaylist(name);
+    await ref.read(apiServiceProvider).createPlaylist(name);
     ref.invalidateSelf();
   }
 
-  Future<void> addTrack(String playlistId, String trackId) async {
-    await _apiService.addTrackToPlaylist(playlistId, trackId);
-    // Optionally invalidate specific playlist detail if needed, but not strictly necessary for the list
+  Future<void> addTrack(String playlistId, String trackId) =>
+      _mutate(playlistId, (api) => api.addTrackToPlaylist(playlistId, trackId));
+
+  Future<void> removeTrack(String playlistId, String trackId) => _mutate(
+    playlistId,
+    (api) => api.removeTrackFromPlaylist(playlistId, trackId),
+  );
+
+  Future<void> edit(
+    String playlistId, {
+    required String name,
+    required String description,
+    required bool isPublic,
+  }) => _mutate(
+    playlistId,
+    (api) => api.updatePlaylist(
+      playlistId,
+      name: name,
+      description: description,
+      isPublic: isPublic,
+    ),
+  );
+
+  Future<void> reorder(String playlistId, List<String> trackIds) =>
+      _mutate(playlistId, (api) => api.reorderPlaylist(playlistId, trackIds));
+
+  Future<void> delete(String playlistId) =>
+      _mutate(playlistId, (api) => api.deletePlaylist(playlistId));
+
+  Future<void> _mutate(
+    String playlistId,
+    Future<void> Function(ApiService) action,
+  ) async {
+    final link = ref.keepAlive();
+    try {
+      await action(ref.read(apiServiceProvider));
+      if (!ref.mounted) return;
+      ref.invalidate(playlistDetailProvider(playlistId));
+      ref.invalidateSelf();
+    } finally {
+      link.close();
+    }
   }
 }
 
 @Riverpod(keepAlive: true)
-Future<PlaylistDetail> playlistDetail(ref, String id) async {
-  final apiService = ApiService();
-  return apiService.getPlaylistById(id);
+Future<PlaylistDetail> playlistDetail(Ref ref, String id) async {
+  return ref.read(apiServiceProvider).getPlaylistById(id);
 }

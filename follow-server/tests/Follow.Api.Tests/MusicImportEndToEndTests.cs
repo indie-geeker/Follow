@@ -8,10 +8,13 @@ using Follow.Infrastructure.Services;
 using Follow.Api.Tests.Infrastructure;
 using Follow.Shared.DTOs;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Follow.Api.Tests;
 
+[Trait("Category", "Integration")]
+[Trait("Category", "Integration")]
 public sealed class MusicImportEndToEndTests
 {
     [Fact]
@@ -82,7 +85,8 @@ public sealed class MusicImportEndToEndTests
             context,
             sourceReader,
             metadata,
-            new MarkerFingerprintService());
+            new MarkerFingerprintService(),
+            NullLogger<MusicImportAnalysisProcessor>.Instance);
 
         foreach (var itemId in batch.Items.Select(item => item.Id).ToArray())
             await analyzer.AnalyzeAsync(itemId, leaseOwner);
@@ -286,7 +290,8 @@ public sealed class MusicImportEndToEndTests
                 Codec: "flac", Container: "flac", IsLossless: true,
                 SampleRateHz: 44_100, BitDepth: 16, Channels: 2,
                 BitRateKbps: 900, ExactDurationMilliseconds: 60_000)),
-            new MarkerFingerprintService())
+            new MarkerFingerprintService(),
+            NullLogger<MusicImportAnalysisProcessor>.Instance)
             .AnalyzeAsync(retryItem.Id, "retry-worker");
         retryBatch.Status = MusicImportBatchStatus.Grouping;
         await context.SaveChangesAsync();
@@ -315,7 +320,8 @@ public sealed class MusicImportEndToEndTests
             new MusicImportLockRequest(groups
                 .Select(group => new MusicImportReviewVersionRequest(group.Id, group.Version))
                 .ToArray()));
-        retryBatch.Status = MusicImportBatchStatus.Applying;
+        var lockedBatch = await context.MusicImportBatches.SingleAsync(candidate => candidate.Id == retryBatch.Id);
+        lockedBatch.Status = MusicImportBatchStatus.Applying;
         await context.SaveChangesAsync();
         await CreateService(context, stack.SourceDirectory, stack.Storage)
             .ApplyGroupAsync(newGroup.Id, newGroup.Version);

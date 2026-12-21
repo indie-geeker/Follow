@@ -86,7 +86,7 @@ public class MusicImportReviewStateMachineTests
     [Fact]
     public void StaleReviewVersionIsRejected()
     {
-        var exception = Assert.Throws<InvalidOperationException>(() =>
+        var exception = Assert.ThrowsAny<InvalidOperationException>(() =>
             MusicImportStateMachine.EnsureReviewVersion(
                 currentVersion: 4,
                 expectedVersion: 3));

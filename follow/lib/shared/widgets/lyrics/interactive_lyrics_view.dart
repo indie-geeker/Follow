@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/data/models/lyric_line.dart';
 import 'package:follow/shared/widgets/lyrics/lyrics_failure_view.dart';
 import 'package:follow/shared/widgets/lyrics/lyrics_scroll_geometry.dart';
@@ -485,9 +486,11 @@ class _InteractiveLyricsViewState extends State<InteractiveLyricsView> {
         _isSeeking = false;
         _seekOperationToken = null;
       });
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(const SnackBar(content: Text('无法跳转播放位置，请重试')));
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context).get('cannotSeekPlayback')),
+        ),
+      );
       _restartInactivityTimer();
       return;
     }
@@ -610,14 +613,28 @@ class _InteractiveLyricsViewState extends State<InteractiveLyricsView> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return widget.lyrics.when(
       data: (lyrics) {
         if (lyrics.isEmpty) {
-          return const AppStateView(
+          return AppStateView(
             kind: AppStateKind.noLyrics,
-            title: '暂无歌词',
-            description: '这首歌暂时没有可用歌词。',
+            title: l10n.get('noLyrics'),
+            description: l10n.get('noLyricsDesc'),
             illustrationSize: 132,
+          );
+        }
+
+        if (lyrics.first.instrumental) {
+          return Center(child: Text(l10n.get('instrumentalTrack')));
+        }
+        if (lyrics.first.plainText) {
+          return SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            child: Text(
+              lyrics.first.text,
+              style: TextStyle(color: widget.foregroundColor, height: 1.6),
+            ),
           );
         }
 
@@ -661,7 +678,9 @@ class _InteractiveLyricsViewState extends State<InteractiveLyricsView> {
                           key: ValueKey('lyric-row-$index'),
                           child: Semantics(
                             button: true,
-                            label: '跳转播放：${lyric.text}',
+                            label: l10n.format('seekToLyric', {
+                              'text': lyric.text,
+                            }),
                             onTap: _isSeeking
                                 ? null
                                 : () => _handleLyricTap(index),
@@ -748,13 +767,15 @@ class _InteractiveLyricsViewState extends State<InteractiveLyricsView> {
                         ),
                         Semantics(
                           button: true,
-                          label: '从此处播放：${lyrics[selectedIndex].text}',
+                          label: l10n.format('playFromHereLyric', {
+                            'text': lyrics[selectedIndex].text,
+                          }),
                           onTap: _isSeeking ? null : _handleCenterPlay,
                           child: ExcludeSemantics(
                             child: MouseRegion(
                               cursor: SystemMouseCursors.click,
                               child: Tooltip(
-                                message: '从此处播放',
+                                message: l10n.get('playFromHere'),
                                 child: IconButton(
                                   key: lyricsCenterPlayKey,
                                   constraints: const BoxConstraints(

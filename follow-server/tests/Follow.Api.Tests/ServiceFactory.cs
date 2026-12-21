@@ -11,15 +11,9 @@ internal static class ServiceFactory
     {
         var storage = new NoopStorageService();
         var queue = new StorageDeletionQueue(context);
-        var artistService = new ArtistService(
-            context, storage, queue, NullLogger<ArtistService>.Instance);
-        var albumService = new AlbumService(
-            context, storage, queue, NullLogger<AlbumService>.Instance);
         return new TrackService(
             context,
             storage,
-            artistService,
-            albumService,
             queue,
             NullLogger<TrackService>.Instance);
     }

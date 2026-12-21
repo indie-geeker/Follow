@@ -44,6 +44,7 @@ public sealed class MusicImportWorker : BackgroundService
             catch (Exception exception)
             {
                 _logger.LogError(
+                    exception,
                     "Music import worker iteration failed: {ExceptionType}",
                     exception.GetType().Name);
             }
@@ -61,7 +62,7 @@ public sealed class MusicImportWorker : BackgroundService
     public async Task<bool> RunIterationAsync(
         CancellationToken cancellationToken = default)
     {
-        if (!_settings.Enabled) return false;
+        if (!_settings.IngestionEnabled) return false;
 
         await using var scope = _scopeFactory.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<FollowDbContext>();
@@ -105,6 +106,7 @@ public sealed class MusicImportWorker : BackgroundService
                     failure,
                     cancellationToken);
                 _logger.LogWarning(
+                    exception,
                     "Music import apply failed for group {GroupId}: {ErrorCode} ({ExceptionType})",
                     applyGroup.Id,
                     failure.ErrorCode,
@@ -146,6 +148,7 @@ public sealed class MusicImportWorker : BackgroundService
             catch (Exception exception)
             {
                 _logger.LogWarning(
+                    exception,
                     "Music import scan failed for batch {BatchId}: {ExceptionType}",
                     scanBatchId.Value,
                     exception.GetType().Name);
@@ -172,15 +175,17 @@ public sealed class MusicImportWorker : BackgroundService
                     _workerId,
                     cancellationToken);
             }
-            catch (DbUpdateConcurrencyException)
+            catch (DbUpdateConcurrencyException exception)
             {
                 _logger.LogWarning(
+                    exception,
                     "Music import analysis item {ItemId} lease changed during processing",
                     analysisItemId.Value);
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException exception)
             {
                 _logger.LogWarning(
+                    exception,
                     "Music import analysis item {ItemId} is no longer owned by this worker",
                     analysisItemId.Value);
             }
@@ -199,7 +204,34 @@ public sealed class MusicImportWorker : BackgroundService
         {
             var grouping = scope.ServiceProvider
                 .GetRequiredService<MusicImportGroupingService>();
-            await grouping.GroupBatchAsync(groupingBatchId.Value, cancellationToken);
+            try
+            {
+                await grouping.GroupBatchAsync(groupingBatchId.Value, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (DbUpdateConcurrencyException exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Music import grouping batch {BatchId} changed concurrently during grouping",
+                    groupingBatchId.Value);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogError(
+                    exception,
+                    "Music import grouping failed for batch {BatchId}: {ExceptionType}",
+                    groupingBatchId.Value,
+                    exception.GetType().Name);
+                await MarkGroupingFailedAsync(
+                    context,
+                    groupingBatchId.Value,
+                    "GROUPING_FAILED",
+                    cancellationToken);
+            }
             return true;
         }
 
@@ -212,15 +244,15 @@ public sealed class MusicImportWorker : BackgroundService
         DateTime now,
         CancellationToken cancellationToken)
     {
-        var cancelBatch = await context.MusicImportBatches
+        var cancelBatches = await context.MusicImportBatches
+            .Where(batch => batch.Status == MusicImportBatchStatus.CancelRequested)
             .OrderBy(batch => batch.CreatedAt)
-            .FirstOrDefaultAsync(
-                batch => batch.Status == MusicImportBatchStatus.CancelRequested,
-                cancellationToken);
-        if (cancelBatch != null)
+            .ThenBy(batch => batch.Id)
+            .ToListAsync(cancellationToken);
+        foreach (var cancelBatch in cancelBatches)
         {
             if (cancelBatch.LeaseOwner != null && cancelBatch.LeaseExpiresAt > now)
-                return false;
+                continue;
 
             var stagingCleanupAttempted = await TryCleanupCancelledStagingAsync(
                 context,
@@ -300,7 +332,8 @@ public sealed class MusicImportWorker : BackgroundService
                      (item.SourceKind == MusicImportSourceKind.BrowserStaging &&
                       item.StagingObjectPath != null)) &&
                     (item.Status == MusicImportItemStatus.Pending ||
-                     item.Status == MusicImportItemStatus.Processing),
+                     item.Status == MusicImportItemStatus.Processing ||
+                     item.Status == MusicImportItemStatus.Failed),
                 cancellationToken);
             if (!hasInflight && !hasCleanupPending)
             {
@@ -314,28 +347,32 @@ public sealed class MusicImportWorker : BackgroundService
                 await context.SaveChangesAsync(cancellationToken);
                 return true;
             }
-            return cleanupAttempted || cancelledCount > 0;
+            if (cleanupAttempted || cancelledCount > 0)
+                return true;
         }
 
-        var pauseBatch = await context.MusicImportBatches
+        var pauseBatches = await context.MusicImportBatches
+            .Where(batch => batch.Status == MusicImportBatchStatus.PauseRequested)
             .OrderBy(batch => batch.CreatedAt)
-            .FirstOrDefaultAsync(
-                batch => batch.Status == MusicImportBatchStatus.PauseRequested,
+            .ThenBy(batch => batch.Id)
+            .ToListAsync(cancellationToken);
+        foreach (var pauseBatch in pauseBatches)
+        {
+            var hasProcessing = await context.MusicImportItems.AnyAsync(
+                item => item.BatchId == pauseBatch.Id &&
+                    item.Status == MusicImportItemStatus.Processing,
                 cancellationToken);
-        if (pauseBatch == null) return false;
+            if (hasProcessing) continue;
 
-        var hasProcessing = await context.MusicImportItems.AnyAsync(
-            item => item.BatchId == pauseBatch.Id &&
-                item.Status == MusicImportItemStatus.Processing,
-            cancellationToken);
-        if (hasProcessing) return false;
+            MusicImportStateMachine.EnsureTransition(
+                pauseBatch.Status,
+                MusicImportBatchStatus.Paused);
+            pauseBatch.Status = MusicImportBatchStatus.Paused;
+            await context.SaveChangesAsync(cancellationToken);
+            return true;
+        }
 
-        MusicImportStateMachine.EnsureTransition(
-            pauseBatch.Status,
-            MusicImportBatchStatus.Paused);
-        pauseBatch.Status = MusicImportBatchStatus.Paused;
-        await context.SaveChangesAsync(cancellationToken);
-        return true;
+        return false;
     }
 
     private async Task<bool> TryCleanupCancelledStagingAsync(
@@ -355,6 +392,8 @@ public sealed class MusicImportWorker : BackgroundService
                 candidate.TrackId == null &&
                 candidate.StagingObjectPath != null &&
                 ((candidate.Status == MusicImportItemStatus.Pending &&
+                  candidate.NextAttemptAt <= now) ||
+                 (candidate.Status == MusicImportItemStatus.Failed &&
                   candidate.NextAttemptAt <= now) ||
                  (candidate.Status == MusicImportItemStatus.Processing &&
                   (candidate.LeaseExpiresAt == null || candidate.LeaseExpiresAt <= now))),
@@ -384,6 +423,7 @@ public sealed class MusicImportWorker : BackgroundService
 
             item.SourceReference = null;
             item.StagingObjectPath = null;
+            item.StagedSidecarLyrics = null;
             item.SourceETag = null;
             item.Status = MusicImportItemStatus.Cancelled;
             item.Stage = MusicImportItemStage.None;
@@ -403,6 +443,7 @@ public sealed class MusicImportWorker : BackgroundService
         catch (Exception exception)
         {
             _logger.LogWarning(
+                exception,
                 "Browser staging cleanup failed for item {ItemId}: {ExceptionType}",
                 item.Id,
                 exception.GetType().Name);
@@ -582,6 +623,7 @@ public sealed class MusicImportWorker : BackgroundService
         catch (Exception exception)
         {
             _logger.LogWarning(
+                exception,
                 "Music import cancellation cleanup failed for item {ItemId}: {ExceptionType}",
                 item.Id,
                 exception.GetType().Name);
@@ -615,7 +657,7 @@ public sealed class MusicImportWorker : BackgroundService
         if (objectPath == null) return false;
         try
         {
-            MinioStorageService.ValidateImportObjectPath(objectPath);
+            ImportObjectPath.Validate(objectPath);
             return true;
         }
         catch (ArgumentException)
@@ -676,12 +718,26 @@ public sealed class MusicImportWorker : BackgroundService
                 cancellationToken);
         if (item == null) return false;
 
+        const int maxAnalysisAttempts = 5;
         var interruptedUpload = item.Stage == MusicImportItemStage.Uploading;
         if (item.ObjectPath == null &&
             (item.Stage == MusicImportItemStage.Uploading ||
              item.Stage == MusicImportItemStage.Persisting))
         {
             item.ObjectPath = BuildObjectPath(item.Id, item.Extension);
+        }
+        if (!interruptedUpload && item.AttemptCount >= maxAnalysisAttempts)
+        {
+            item.Status = MusicImportItemStatus.Failed;
+            item.Stage = MusicImportItemStage.None;
+            item.Retryable = false;
+            item.LeaseOwner = null;
+            item.LeaseExpiresAt = null;
+            item.ErrorCode = "MAX_ATTEMPTS_EXCEEDED";
+            item.ErrorMessage = "Item repeatedly timed out or crashed during analysis and was stopped.";
+            item.CompletedAt = now;
+            await context.SaveChangesAsync(cancellationToken);
+            return true;
         }
         item.Status = MusicImportItemStatus.Pending;
         item.Stage = MusicImportItemStage.None;
@@ -815,7 +871,6 @@ public sealed class MusicImportWorker : BackgroundService
         context.ChangeTracker.Clear();
         var failedGroup = await context.MusicImportReviewGroups
             .Include(group => group.Batch)
-                .ThenInclude(batch => batch.ReviewGroups)
             .SingleAsync(group => group.Id == failedGroupId, cancellationToken);
         var batch = failedGroup.Batch;
         if (batch.Status != MusicImportBatchStatus.Applying ||
@@ -824,21 +879,37 @@ public sealed class MusicImportWorker : BackgroundService
             return;
         }
 
-        foreach (var group in batch.ReviewGroups)
+        var now = DateTime.UtcNow;
+        var targetFailedStatus = failure.RequiresNewDecision
+            ? MusicImportReviewStatus.Open
+            : MusicImportReviewStatus.Confirmed;
+
+        if (context.Database.IsRelational())
         {
-            if (group.Id == failedGroupId)
-            {
-                group.Status = failure.RequiresNewDecision
-                    ? MusicImportReviewStatus.Open
-                    : MusicImportReviewStatus.Confirmed;
-                group.ApplyErrorCode = failure.ErrorCode;
-                group.ApplyErrorMessage = failure.Message;
-            }
-            else if (group.Status == MusicImportReviewStatus.Locked)
-            {
-                group.Status = MusicImportReviewStatus.Confirmed;
-            }
+            await context.MusicImportReviewGroups
+                .Where(group => group.BatchId == batch.Id &&
+                                group.Id != failedGroupId &&
+                                group.Status == MusicImportReviewStatus.Locked)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(group => group.Status, MusicImportReviewStatus.Confirmed)
+                    .SetProperty(group => group.UpdatedAt, now)
+                    .SetProperty(group => group.Version, group => group.Version + 1),
+                    cancellationToken);
         }
+        else
+        {
+            var otherLocked = await context.MusicImportReviewGroups
+                .Where(group => group.BatchId == batch.Id &&
+                                group.Id != failedGroupId &&
+                                group.Status == MusicImportReviewStatus.Locked)
+                .ToListAsync(cancellationToken);
+            foreach (var group in otherLocked)
+                group.Status = MusicImportReviewStatus.Confirmed;
+        }
+
+        failedGroup.Status = targetFailedStatus;
+        failedGroup.ApplyErrorCode = failure.ErrorCode;
+        failedGroup.ApplyErrorMessage = failure.Message;
 
         MusicImportStateMachine.EnsureTransition(
             batch.Status,
@@ -863,6 +934,18 @@ public sealed class MusicImportWorker : BackgroundService
             return new ApplyFailure(
                 "APPLY_VERSION_CONFLICT",
                 "The review group changed before it could be applied; review it again.",
+                RequiresNewDecision: true);
+        }
+        if (exception is DbUpdateException dbUpdate &&
+            dbUpdate.InnerException is Npgsql.PostgresException
+            {
+                SqlState: Npgsql.PostgresErrorCodes.UniqueViolation,
+                ConstraintName: "UX_Tracks_ContentSha256"
+            })
+        {
+            return new ApplyFailure(
+                "APPLY_DUPLICATE_HASH",
+                "An identical audio file already exists in the library; review and choose skip or replace.",
                 RequiresNewDecision: true);
         }
         if (exception is IOException or DbUpdateException)
@@ -921,6 +1004,7 @@ public sealed class MusicImportWorker : BackgroundService
                 item.Stage != MusicImportItemStage.Analyzed &&
                 item.Stage != MusicImportItemStage.Grouped &&
                 item.Stage != MusicImportItemStage.AwaitingReview &&
+                item.Stage != MusicImportItemStage.Uploading &&
                 item.Batch.Status == MusicImportBatchStatus.Analyzing)
             .OrderBy(item => item.NextAttemptAt)
             .ThenBy(item => item.CreatedAt)
@@ -940,6 +1024,7 @@ public sealed class MusicImportWorker : BackgroundService
                     item.Stage != MusicImportItemStage.Analyzed &&
                     item.Stage != MusicImportItemStage.Grouped &&
                     item.Stage != MusicImportItemStage.AwaitingReview &&
+                    item.Stage != MusicImportItemStage.Uploading &&
                     item.Batch.Status == MusicImportBatchStatus.Analyzing)
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(item => item.Status, MusicImportItemStatus.Processing)
@@ -965,7 +1050,7 @@ public sealed class MusicImportWorker : BackgroundService
             tracked.NextAttemptAt > now ||
             tracked.Stage is MusicImportItemStage.Analyzed or
                 MusicImportItemStage.Grouped or
-                MusicImportItemStage.AwaitingReview ||
+                MusicImportItemStage.AwaitingReview or MusicImportItemStage.Uploading ||
             tracked.Batch.Status != MusicImportBatchStatus.Analyzing)
         {
             return null;
@@ -1000,6 +1085,7 @@ public sealed class MusicImportWorker : BackgroundService
             .ThenBy(candidate => candidate.Id)
             .FirstOrDefaultAsync(candidate =>
                 candidate.Status == MusicImportBatchStatus.Analyzing &&
+                (candidate.FolderUpload == null || candidate.FolderUpload.CompletedAt != null) &&
                 !candidate.Items.Any(item =>
                     (item.Status == MusicImportItemStatus.Pending ||
                      item.Status == MusicImportItemStatus.Processing) &&
@@ -1066,5 +1152,44 @@ public sealed class MusicImportWorker : BackgroundService
         batch.LeaseOwner = null;
         batch.LeaseExpiresAt = null;
         await context.SaveChangesAsync(cancellationToken);
+    }
+
+    private static async Task MarkGroupingFailedAsync(
+        FollowDbContext context,
+        Guid batchId,
+        string errorCode,
+        CancellationToken cancellationToken)
+    {
+        context.ChangeTracker.Clear();
+        var batch = await context.MusicImportBatches.SingleOrDefaultAsync(
+            candidate => candidate.Id == batchId &&
+                candidate.Status == MusicImportBatchStatus.Grouping,
+            cancellationToken);
+        if (batch == null) return;
+
+        MusicImportStateMachine.EnsureTransition(batch.Status, MusicImportBatchStatus.Failed);
+        batch.Status = MusicImportBatchStatus.Failed;
+        batch.LastErrorCode = errorCode;
+        batch.LastError = "Music import grouping failed.";
+        batch.CompletedAt = DateTime.UtcNow;
+        batch.LeaseOwner = null;
+        batch.LeaseExpiresAt = null;
+        // Enqueue durable cleanup for any browser-staged objects in the failed batch so they do not leak.
+        var stagedItems = await context.MusicImportItems
+            .Where(item => item.BatchId == batchId &&
+                           item.SourceKind == MusicImportSourceKind.BrowserStaging &&
+                           item.TrackId == null &&
+                           item.StagingObjectPath != null)
+            .ToListAsync(CancellationToken.None);
+        var deletionQueue = new StorageDeletionQueue(context);
+        foreach (var staged in stagedItems)
+        {
+            if (staged.StagingObjectPath is { } path && ImportObjectPath.IsStaging(path))
+                deletionQueue.TryEnqueue(path);
+            staged.SourceReference = null;
+            staged.StagingObjectPath = null;
+            staged.StagedSidecarLyrics = null;
+        }
+        await context.SaveChangesAsync(CancellationToken.None);
     }
 }

@@ -49,7 +49,8 @@ namespace Follow.Infrastructure.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ArtistId");
+                    b.HasIndex("ArtistId", "Title")
+                        .HasDatabaseName("IX_Albums_ArtistId_Title");
 
                     b.ToTable("Albums");
                 });
@@ -77,6 +78,9 @@ namespace Follow.Infrastructure.Data.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .HasDatabaseName("IX_Artists_Name");
 
                     b.ToTable("Artists");
                 });
@@ -107,6 +111,96 @@ namespace Follow.Infrastructure.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("Favorites");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.LibrarySyncRun", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AddedTracks")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ErrorSummary")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<int>("FailedFiles")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("FailureDetailsJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<bool>("ForceMissing")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("FullRescan")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("IgnoredFiles")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MarkedMissingTracks")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("MissingCircuitBreakerTripped")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("MovedTracks")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("OverwriteMetadata")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("RequestedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("RestoredTracks")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ScannedFiles")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Trigger")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("UpdatedTracks")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("RequestedByUserId");
+
+                    b.HasIndex("Status");
+
+                    b.HasIndex(new[] { "Status" }, "UX_LibrarySyncRuns_Queued")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 'Queued'");
+
+                    b.ToTable("LibrarySyncRuns");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.MusicImportBatch", b =>
@@ -201,6 +295,51 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.HasIndex("Status", "LeaseExpiresAt");
 
                     b.ToTable("MusicImportBatches");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportFolderUpload", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("ExpectedBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("ExpectedFileCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FolderName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTime?>("ManifestSealedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClosedAt", "CompletedAt", "ExpiresAt");
+
+                    b.ToTable("MusicImportFolderUploads");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.MusicImportItem", b =>
@@ -355,6 +494,9 @@ namespace Follow.Infrastructure.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("StagedSidecarLyrics")
+                        .HasColumnType("text");
+
                     b.Property<string>("StagingObjectPath")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
@@ -428,6 +570,10 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Property<Guid?>("ExistingTrackId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ExpectedReplacementAudioVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<int?>("FingerprintAlgorithm")
                         .HasColumnType("integer");
 
@@ -480,6 +626,94 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.ToTable("MusicImportReviewGroups");
                 });
 
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadFile", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CleanupQueuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CompletionLeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("LastModifiedMilliseconds")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("Length")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("RelativePath")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UploadId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UploadId", "RelativePath")
+                        .IsUnique();
+
+                    b.ToTable("MusicImportUploadFiles");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadPart", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("FileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Length")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ObjectPath")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<int>("PartNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("StoredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FileId", "PartNumber")
+                        .IsUnique();
+
+                    b.ToTable("MusicImportUploadParts");
+                });
+
             modelBuilder.Entity("Follow.Core.Entities.PlayHistory", b =>
                 {
                     b.Property<Guid>("Id")
@@ -508,7 +742,12 @@ namespace Follow.Infrastructure.Data.Migrations
 
                     b.HasIndex("TrackId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "PlayedAt")
+                        .HasDatabaseName("IX_PlayHistories_UserId_PlayedAt");
+
+                    b.HasIndex("UserId", "TrackId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_PlayHistories_UserId_TrackId");
 
                     b.ToTable("PlayHistories");
                 });
@@ -658,6 +897,13 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Property<Guid?>("ArtistId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("AudioStorageKind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("ManagedObject");
+
                     b.Property<int?>("BitDepth")
                         .HasColumnType("integer");
 
@@ -688,13 +934,24 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("DiscNumber")
+                        .HasColumnType("integer");
+
                     b.Property<int>("DurationSeconds")
                         .HasColumnType("integer");
 
                     b.Property<long?>("ExactDurationMilliseconds")
                         .HasColumnType("bigint");
 
+                    b.Property<DateTime?>("ExternalFileModifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ExternalRelativePath")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
                     b.Property<string>("FilePath")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("text");
 
@@ -723,8 +980,27 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Property<bool?>("IsLossless")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("LyricsFormat")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("LyricsInstrumental")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("LyricsLastAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LyricsSource")
+                        .HasColumnType("text");
+
                     b.Property<string>("LyricsUrl")
                         .HasColumnType("text");
+
+                    b.Property<bool>("MetadataLocked")
+                        .IsConcurrencyToken()
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("MissingSince")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("OriginalFileName")
                         .HasMaxLength(512)
@@ -737,21 +1013,42 @@ namespace Follow.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<int?>("TrackNumber")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("AlbumId");
-
                     b.HasIndex("ArtistId");
 
-                    b.HasIndex("ContentSha256")
+                    b.HasIndex("ExactDurationMilliseconds")
+                        .HasDatabaseName("IX_Tracks_ExactDurationMilliseconds");
+
+                    b.HasIndex("ExternalRelativePath")
                         .IsUnique()
-                        .HasDatabaseName("UX_Tracks_ContentSha256")
-                        .HasFilter("\"ContentSha256\" IS NOT NULL");
+                        .HasDatabaseName("UX_Tracks_ExternalRelativePath")
+                        .HasFilter("\"AudioStorageKind\" = 'ExternalLibrary' AND \"ExternalRelativePath\" IS NOT NULL");
+
+                    b.HasIndex("MissingSince")
+                        .HasDatabaseName("IX_Tracks_MissingSince");
+
+                    b.HasIndex("CreatedAt", "Id")
+                        .HasDatabaseName("IX_Tracks_CreatedAt_Id");
 
                     b.HasIndex("FingerprintVersion", "FingerprintAlgorithm");
+
+                    b.HasIndex("AlbumId", "DiscNumber", "TrackNumber")
+                        .HasDatabaseName("IX_Tracks_AlbumId_DiscNumber_TrackNumber");
+
+                    b.HasIndex(new[] { "ContentSha256" }, "IX_Tracks_ContentSha256")
+                        .HasDatabaseName("IX_Tracks_ContentSha256");
+
+                    b.HasIndex(new[] { "ContentSha256" }, "UX_Tracks_ContentSha256")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Tracks_ContentSha256")
+                        .HasFilter("\"ContentSha256\" IS NOT NULL AND \"AudioStorageKind\" = 'ManagedObject'");
 
                     b.ToTable("Tracks");
                 });
@@ -772,6 +1069,9 @@ namespace Follow.Infrastructure.Data.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OriginalTrackId")
+                        .HasColumnType("uuid");
 
                     b.Property<int?>("PreviousBitDepth")
                         .HasColumnType("integer");
@@ -887,7 +1187,7 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Property<Guid?>("StorageDeletionJobId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("TrackId")
+                    b.Property<Guid?>("TrackId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("UpdatedAt")
@@ -1001,6 +1301,10 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("IpAddress")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTime>("LastUsedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1077,6 +1381,16 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Follow.Core.Entities.LibrarySyncRun", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.User", "RequestedByUser")
+                        .WithMany()
+                        .HasForeignKey("RequestedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("RequestedByUser");
+                });
+
             modelBuilder.Entity("Follow.Core.Entities.MusicImportBatch", b =>
                 {
                     b.HasOne("Follow.Core.Entities.User", "RequestedByUser")
@@ -1086,6 +1400,17 @@ namespace Follow.Infrastructure.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("RequestedByUser");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportFolderUpload", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.MusicImportBatch", "Batch")
+                        .WithOne("FolderUpload")
+                        .HasForeignKey("Follow.Core.Entities.MusicImportFolderUpload", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Batch");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.MusicImportItem", b =>
@@ -1143,6 +1468,36 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Navigation("ExistingTrack");
 
                     b.Navigation("RecommendedItem");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadFile", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.MusicImportItem", "Item")
+                        .WithOne()
+                        .HasForeignKey("Follow.Core.Entities.MusicImportUploadFile", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Follow.Core.Entities.MusicImportFolderUpload", "Upload")
+                        .WithMany("Files")
+                        .HasForeignKey("UploadId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Item");
+
+                    b.Navigation("Upload");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadPart", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.MusicImportUploadFile", "File")
+                        .WithMany("Parts")
+                        .HasForeignKey("FileId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("File");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.PlayHistory", b =>
@@ -1233,8 +1588,7 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.HasOne("Follow.Core.Entities.Track", "Track")
                         .WithMany("AudioRevisions")
                         .HasForeignKey("TrackId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("ActingUser");
 
@@ -1289,9 +1643,16 @@ namespace Follow.Infrastructure.Data.Migrations
 
             modelBuilder.Entity("Follow.Core.Entities.MusicImportBatch", b =>
                 {
+                    b.Navigation("FolderUpload");
+
                     b.Navigation("Items");
 
                     b.Navigation("ReviewGroups");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportFolderUpload", b =>
+                {
+                    b.Navigation("Files");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.MusicImportReviewGroup", b =>
@@ -1299,6 +1660,11 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Navigation("AudioRevisions");
 
                     b.Navigation("Items");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.MusicImportUploadFile", b =>
+                {
+                    b.Navigation("Parts");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.Playlist", b =>

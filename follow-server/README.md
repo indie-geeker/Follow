@@ -6,7 +6,6 @@
 
 - **框架**: ASP.NET Core 10 Minimal API
 - **数据库**: PostgreSQL 18 + EF Core
-- **缓存**: Redis 8
 - **对象存储**: MinIO
 - **认证**: JWT + 按设备隔离的 Refresh Session；Web 使用 HttpOnly Cookie，App 使用系统安全存储
 - **元数据**: TagLibSharp
@@ -25,7 +24,7 @@ docker compose up -d --build
 
 - 管理后台：容器 Nginx 将同源 `/api/*` 代理到内部 API
 - API：仅发布到宿主机 loopback `5050`，用于本地 Flutter 与诊断
-- PostgreSQL、Redis：不发布宿主机端口；通过 `docker compose exec` 维护
+- PostgreSQL：不发布宿主机端口；通过 `docker compose exec` 维护
 - MinIO：只在 Docker 内网开放，不发布 API 或控制台端口
 
 API 容器启动时会自动执行数据库迁移，并根据根目录 `.env` 中的 `ADMIN_USERNAME`、`ADMIN_EMAIL`、`ADMIN_PASSWORD` 创建或维护管理员账号。Docker 使用 Production 环境，不开放 Swagger。
@@ -101,7 +100,6 @@ follow-server/
 | `JwtSettings.RefreshTokenExpirationDays` | Refresh Token 过期时间(天) |
 | `MinioSettings.Endpoint` | MinIO 服务地址 |
 | `MinioSettings.UseSSL` | API 到 MinIO 的内部连接是否使用 TLS；这不会把 MinIO 暴露给客户端 |
-| `RedisSettings.ConnectionString` | Redis 连接字符串 |
 | `RateLimiting.*` | 注册、登录、刷新、普通 API、上传和并发播放的限制 |
 | `ForwardedHeaders.KnownProxies` / `KnownNetworks` | 上线时由运维显式配置的可信 HTTPS 反向代理地址或网络；本地 Compose 不默认信任转发头 |
 
@@ -129,7 +127,7 @@ MinIO 不发布主机端口或控制台。维护操作应通过 Docker 内网、
 
 ## 目录批量导入（显式启用）
 
-服务端目录导入默认关闭，基础 `docker-compose.yml` 不挂载任何音乐源目录。只有部署者在仓库根目录被 Git 忽略的 `.env` 中设置一个已经存在的绝对路径，并显式叠加 `docker-compose.import.yml` 时，API 内的导入 worker 才能读取该目录：
+服务端目录扫描默认关闭，基础 `docker-compose.yml` 不挂载任何音乐源目录。浏览器上传可以独立启用；只有部署者在仓库根目录被 Git 忽略的 `.env` 中设置一个已经存在的绝对路径，并显式叠加 `docker-compose.import.yml` 时，API 内的导入 worker 才能读取该服务器目录：
 
 ```dotenv
 FOLLOW_IMPORT_SOURCE_PATH=/srv/music-library
@@ -149,6 +147,22 @@ docker compose -f docker-compose.yml -f docker-compose.import.yml up -d --build
 
 源目录始终只读，导入流程不会修改或删除源文件。取消批次只停止尚未开始的工作，已经成功导入的 Track 会保留，不会自动回滚。完成后，在移除 overlay 或挂载前必须再次扫描同一目录，确认导入具备幂等性且不会生成重复曲目；未通过该检查时应保留挂载并排查失败项。
 
+启用后，管理后台“初始化音乐库”提供目录浏览器：点击子目录进入，使用面包屑或“上一级”返回；“已选目录”即扫描范围，选择音乐根目录表示整个音乐库。“创建并扫描”沿用可恢复的导入任务，递归扫描当前目录，分析后进入人工复核。目录列表只展示已配置根目录下的普通子目录，使用分页且不跟随符号链接，不返回宿主机绝对路径。管理员接口为 `GET /api/admin/music-imports/directories?relativeDirectory=无损/古典&page=1&pageSize=20`。
+
+## 浏览器文件夹上传与续传
+
+`MusicImport:BrowserUploadsEnabled` 默认开启，与 `MusicImport:Enabled`、`SourceRoot` 独立。音频指纹就绪后，管理后台“导入任务 → 上传电脑文件夹”可以上传音乐及其子目录，无需宿主机配置服务或源目录挂载。每批最多 100000 个音乐文件、100GiB；单文件沿用 `MaximumFileBytes`（默认 2GiB）。非音乐文件在选择阶段忽略，原文件不会改动。
+
+浏览器文件校验使用 Web Crypto，需要通过 HTTPS 或本机 `localhost` / `127.0.0.1` 访问。使用远程服务器时，沿用部署章节的 HTTPS 反向代理配置。
+
+上传使用固定 8MiB 分片，全局最多 3 个数据传输并发。分片直接保存为受管 MinIO 对象，服务端仅租用当前分片的缓冲区；合并通过流读取分片，避免把完整文件写入内存或临时磁盘。每片 SHA-256、文件清单、完成状态及合并租约保存在 PostgreSQL，重复请求不会重复累计进度。上传入口使用独立并发限流和超时，原有单文件请求限额无需扩大到整个文件夹大小。
+
+完整上传的文件可立即进入后台分析；未完成文件不会被分析，整个清单上传完成前不会开始批次分组或人工复核。刷新或关闭网页后，重新选择原文件夹续传；客户端逐片核对内容，已完成的文件和分片无需重传。上传期间需保持页面和电脑运行，完整上传后服务器可独立继续分析。上传任务入口也保留在任务列表和详情页。
+
+未完成上传在最后一次有效上传后保留 7 天。取消或过期会停止该批次，并分页排队清理受管暂存对象；成功合并也会清理分片对象。清理延迟 15 分钟，以覆盖有期限的在途写入；清理任务和排队状态可在重启后恢复。等待复核的完整文件不会按未完成上传的保留期删除。
+
+管理员协议入口为 `/api/admin/music-imports/folder-uploads`：创建任务，分批登记 `files`，确认 `seal`，上传 `files/{fileId}/parts/{partNumber}`（原始字节及 `X-Chunk-SHA256`），确认单文件 `complete`，最后确认整个批次 `complete`。任务及分页文件状态可以查询，取消使用 `cancel`；访问限定为任务发起的管理员。
+
 ## 嵌入媒体元数据回填（仅管理员手工执行）
 
 服务端不会在启动时自动回填历史曲目。需要补齐嵌入封面或带时间戳歌词时，按以下顺序操作：
@@ -165,7 +179,7 @@ docker compose -f docker-compose.yml -f docker-compose.import.yml up -d --build
 
 ### 完整 Docker 栈
 
-仓库根目录 Compose 是默认入口，启动管理后台、API、PostgreSQL、Redis 和 MinIO：
+仓库根目录 Compose 是默认入口，启动管理后台、API、PostgreSQL 和 MinIO：
 
 ```bash
 # 从 follow-server 目录返回仓库根目录；若已在根目录则无需执行
@@ -173,7 +187,7 @@ cd ..
 docker compose up -d --build
 ```
 
-API 位于 `http://127.0.0.1:5050`，管理后台位于 `http://127.0.0.1:3000`。API 使用 Docker 内部服务名访问依赖；PostgreSQL、Redis 和 MinIO 不发布宿主机端口。使用此模式时不要同时执行本地 `dotnet run` 或 `dotnet watch`，否则 API 端口会冲突，本地进程也无法通过 `localhost` 连接未发布端口的数据依赖。
+API 位于 `http://127.0.0.1:5050`，管理后台位于 `http://127.0.0.1:3000`。API 使用 Docker 内部服务名访问依赖；PostgreSQL 和 MinIO 不发布宿主机端口。使用此模式时不要同时执行本地 `dotnet run` 或 `dotnet watch`，否则 API 端口会冲突，本地进程也无法通过 `localhost` 连接未发布端口的数据依赖。
 
 ### 本地后端开发
 
@@ -184,7 +198,7 @@ docker compose down
 ./scripts/dev-api.sh run
 ```
 
-该命令启动独立的 `follow-dev` PostgreSQL、Redis 和 MinIO，等待健康后通过 `dotnet watch` 启动 API。开发依赖仅发布到 `127.0.0.1`，并使用独立数据卷；脚本显式不读取根目录 `.env`，也不操作完整栈容器。
+该命令启动独立的 `follow-dev` PostgreSQL 和 MinIO，等待健康后通过 `dotnet watch` 启动 API。开发依赖仅发布到 `127.0.0.1`，并使用独立数据卷；脚本显式不读取根目录 `.env`，也不操作完整栈容器。
 
 默认管理员凭据由 `./scripts/dev-api.sh run` 在启动 API 进程时注入：用户名 `admin`、邮箱 `admin@follow.local`、密码 `FollowDev!123`。这组凭据仅供 Development 环境且仅在 API 绑定 `127.0.0.1` 的本地开发时使用，不得用于生产。直接执行 `dotnet run` 或 `dotnet watch`，即使使用 Development 环境，也不会获得这组默认管理员凭据；完整 Docker 栈仍从根目录 `.env` 读取独立的管理员凭据。
 
@@ -261,7 +275,7 @@ curl -X POST https://music.home.example/api/auth/register \
 3. 点击 "Try it out"
 4. 填写注册信息并执行
 
-> **注意**: 公开注册账号固定为 Member。用户名会执行 NFKC、去首尾空白和小写规范化；密码必须为 6-128 位，且同时包含大小写字母、数字和特殊字符，不能包含空白字符。
+> **注意**: 公开注册账号固定为 Member。用户名会执行 NFKC、去首尾空白和小写规范化；密码必须为 6-128 位，不能包含空白或控制字符，不要求特定字符组合。
 
 ## 管理员账号与邀请用户
 

@@ -1,3 +1,4 @@
+import 'package:follow/shared/widgets/player/audio_quality_menu.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
@@ -12,6 +13,7 @@ import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/data/providers/playlist_provider.dart';
 import 'package:follow/data/models/lyric_line.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/core/theme/player_palette_provider.dart';
@@ -29,6 +31,7 @@ import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
+import 'package:follow/shared/widgets/track_options_sheet.dart';
 import 'package:follow/router/app_router.dart';
 
 const playerPlaylistPullHandleKey = ValueKey('player-playlist-pull-handle');
@@ -153,41 +156,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     return true;
   }
 
-  void _showMoreMenu(BuildContext context) {
+  void _showMoreMenu(BuildContext context, Track track) {
     _dismissFoldedQueueForExternalInteraction();
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        return Container(
-          decoration: BoxDecoration(
-            color: context.followTokens.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const SizedBox(height: 12),
-                Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Colors.grey.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                _buildMenuItem(context, Icons.favorite_border_rounded, '收藏'),
-                _buildMenuItem(context, Icons.playlist_add_rounded, '添加到播放列表'),
-                _buildMenuItem(context, Icons.download_outlined, '下载'),
-                _buildMenuItem(context, Icons.share_outlined, '分享'),
-                const SizedBox(height: 10),
-              ],
-            ),
-          ),
-        );
-      },
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => TrackOptionsSheet(track: track),
     );
   }
 
@@ -242,6 +218,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      showDragHandle: false,
       backgroundColor: Colors.transparent,
       builder: (_) => PlayQueueSheet(palette: palette),
     );
@@ -816,9 +793,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       );
       if (playlist.tracks.isEmpty) {
         if (mounted) {
+          final l10n = AppLocalizations.of(context);
           ScaffoldMessenger.of(
             context,
-          ).showSnackBar(const SnackBar(content: Text('歌单暂无歌曲')));
+          ).showSnackBar(SnackBar(content: Text(l10n.get('playlistNoTracks'))));
         }
         return;
       }
@@ -835,29 +813,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('歌单加载失败，请重试')));
+        final l10n = AppLocalizations.of(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(l10n.get('playlistLoadFailedRetry'))),
+        );
       }
     }
   }
 
-  Widget _buildMenuItem(BuildContext context, IconData icon, String label) {
-    return ListTile(
-      leading: Icon(icon, color: _foregroundColor(context, alpha: 0.8)),
-      title: Text(
-        label,
-        style: TextStyle(fontSize: 16, color: _foregroundColor(context)),
-      ),
-      onTap: () {
-        Navigator.pop(context);
-        // TODO: Implement actions
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final compactHeight = MediaQuery.sizeOf(context).height < 600;
@@ -890,9 +856,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         body: AuroraBackground(
           child: AppStateView(
             kind: AppStateKind.nothingPlaying,
-            title: '暂无播放',
-            description: '从音乐库选择一首歌，开启沉浸式播放。',
-            actionLabel: '打开音乐库',
+            title: l10n.get('nothingPlaying'),
+            description: l10n.get('nothingPlayingDesc'),
+            actionLabel: l10n.get('openLibrary'),
             onAction: () => context.router.root.navigate(
               const MainShellRoute(children: [LibraryRoute()]),
             ),
@@ -923,6 +889,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       loading: () => false,
       error: (_, __) => false,
     );
+    final isBuffering = ref.watch(isBufferingProvider).value ?? false;
+    final playbackFailure = ref.watch(playbackFailureProvider);
+    final isFavorite =
+        ref.watch(isFavoriteProvider(currentTrack.id)).value ?? false;
     final previousIndex = visualQueueIndex == null
         ? null
         : resolveAdjacentQueueIndex(
@@ -994,10 +964,44 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         centerTitle: true,
         actions: [
           IconButton(
-            icon: Icon(Icons.more_horiz, color: _foregroundColor(context)),
-            onPressed: () => _showMoreMenu(context),
+            key: const ValueKey('player-visual-mode-toggle'),
+            tooltip: _visualMode == _PlayerVisualMode.lyrics
+                ? l10n.get('recordView')
+                : l10n.get('lyricsView'),
+            icon: Icon(
+              _visualMode == _PlayerVisualMode.lyrics
+                  ? Icons.album_rounded
+                  : Icons.lyrics_outlined,
+              color: _visualMode == _PlayerVisualMode.lyrics
+                  ? palette.primaryControl
+                  : _foregroundColor(context),
+            ),
+            onPressed: () {
+              if (_visualMode == _PlayerVisualMode.lyrics) {
+                _showRecord();
+              } else {
+                _showLyrics(MediaQuery.sizeOf(context).width);
+              }
+            },
           ),
-          const SizedBox(width: 8),
+          IconButton(
+            key: const ValueKey('player-favorite-button'),
+            tooltip: isFavorite ? l10n.get('unfavorite') : l10n.get('favorite'),
+            icon: Icon(
+              isFavorite
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded,
+              color: isFavorite ? tokens.error : _foregroundColor(context),
+            ),
+            onPressed: () {
+              ref.read(isFavoriteProvider(currentTrack.id).notifier).toggle();
+            },
+          ),
+          IconButton(
+            icon: Icon(Icons.more_horiz, color: _foregroundColor(context)),
+            onPressed: () => _showMoreMenu(context, currentTrack),
+          ),
+          const SizedBox(width: 4),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(48),
@@ -1020,6 +1024,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                     Expanded(
                       child: _buildVisualSurface(
                         currentTrack: currentTrack,
+                        currentIndex: currentIndex,
                         visualTrack: visualTrack,
                         previousTrack: previousTrack,
                         nextTrack: nextTrack,
@@ -1045,6 +1050,49 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                   ],
                 ),
               ),
+              if (playbackFailure != null)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    compactHeight ? 12 : 20,
+                    0,
+                    compactHeight ? 12 : 20,
+                    compactHeight ? 4 : 8,
+                  ),
+                  child: GlassPanel(
+                    key: const ValueKey('player-failure-banner'),
+                    tier: GlassTier.light,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.wifi_off_rounded,
+                          size: 18,
+                          color: tokens.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            playbackFailure,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: _foregroundColor(context),
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _runCommittedAudioAction(
+                            () => audioService.playTrack(currentTrack),
+                          ),
+                          child: Text(l10n.get('retry')),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               Padding(
                 padding: EdgeInsets.fromLTRB(
                   compactHeight ? 12 : 20,
@@ -1076,6 +1124,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                             onInteractionStart:
                                 _dismissFoldedQueueForExternalInteraction,
                           ),
+                        AudioQualityMenu(track: currentTrack),
                         SizedBox(height: compactHeight ? 2 : 6),
                         Listener(
                           onPointerDown: (_) {
@@ -1085,6 +1134,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                           child: PlayerMainControls(
                             palette: palette,
                             isPlaying: isPlaying,
+                            isBuffering: isBuffering,
                             onPlayPause: () {
                               if (isPlaying) {
                                 _runCommittedAudioAction(audioService.pause);
@@ -1247,10 +1297,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               const SizedBox(height: 4),
               Text(
                 _playlistGalleryOpen
-                    ? '上推收起歌单'
+                    ? AppLocalizations.of(context).get('pushUpClosePlaylists')
                     : _playlistPullDistance >= _playlistOpenThreshold
-                    ? '释放打开歌单'
-                    : '下拉切换歌单',
+                    ? AppLocalizations.of(context).get('releaseOpenPlaylists')
+                    : AppLocalizations.of(
+                        context,
+                      ).get('pullDownSwitchPlaylists'),
                 style: TextStyle(
                   fontSize: 11,
                   color: _foregroundColor(context, alpha: 0.5),
@@ -1265,6 +1317,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   Widget _buildVisualSurface({
     required Track currentTrack,
+    required int currentIndex,
     required Track visualTrack,
     required Track? previousTrack,
     required Track? nextTrack,
@@ -1305,6 +1358,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                   palette: palette,
                   tracks: queue,
                   currentTrackId: currentTrack.id,
+                  currentIndex: currentIndex,
                   revealProgress: _queueRevealProgress,
                   onSelect: _selectCommittedQueueItem,
                   onInteractionStart: _handleFoldedQueueInteractionStart,
@@ -1473,7 +1527,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           ),
           SizedBox(height: compact ? 2 : 8),
           Text(
-            currentTrack.artist?.name ?? '未知艺术家',
+            currentTrack.artist?.name ??
+                AppLocalizations.of(context).get('unknownArtist'),
             style: TextStyle(
               fontSize: compact ? 13 : 16,
               color: _foregroundColor(context, alpha: 0.7),
@@ -1511,7 +1566,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 }
 
-class _PlayerTimeline extends ConsumerWidget {
+class _PlayerTimeline extends ConsumerStatefulWidget {
   const _PlayerTimeline({
     required this.trackDurationSeconds,
     required this.palette,
@@ -1525,16 +1580,27 @@ class _PlayerTimeline extends ConsumerWidget {
   final AudioPlayerService audioService;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_PlayerTimeline> createState() => _PlayerTimelineState();
+}
+
+class _PlayerTimelineState extends ConsumerState<_PlayerTimeline> {
+  double? _dragValueMs;
+
+  @override
+  Widget build(BuildContext context) {
     final position = ref.watch(playerPositionProvider).value ?? Duration.zero;
     final streamDuration = ref.watch(playerDurationProvider).value;
-    final trackDuration = Duration(seconds: trackDurationSeconds);
+    final trackDuration = Duration(seconds: widget.trackDurationSeconds);
     final fallbackDuration = trackDuration.inSeconds > 0
         ? trackDuration
         : const Duration(seconds: 1);
     final duration = streamDuration == null || streamDuration.inSeconds <= 1
         ? fallbackDuration
         : streamDuration;
+    final maxMs = duration.inMilliseconds.toDouble();
+    final effectiveMs = (_dragValueMs ?? position.inMilliseconds.toDouble())
+        .clamp(0.0, maxMs);
+    final displayPosition = Duration(milliseconds: effectiveMs.toInt());
 
     return RepaintBoundary(
       child: Column(
@@ -1545,21 +1611,25 @@ class _PlayerTimeline extends ConsumerWidget {
               trackHeight: 4,
               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
-              activeTrackColor: palette.progress,
-              inactiveTrackColor: foregroundColor.withValues(alpha: 0.2),
-              thumbColor: palette.progress,
-              overlayColor: palette.progress.withValues(alpha: 0.14),
+              activeTrackColor: widget.palette.progress,
+              inactiveTrackColor: widget.foregroundColor.withValues(alpha: 0.2),
+              thumbColor: widget.palette.progress,
+              overlayColor: widget.palette.progress.withValues(alpha: 0.14),
               trackShape: const RoundedRectSliderTrackShape(),
             ),
             child: Slider(
-              value: position.inMilliseconds.toDouble().clamp(
-                0,
-                duration.inMilliseconds.toDouble(),
-              ),
+              value: effectiveMs,
               min: 0,
-              max: duration.inMilliseconds.toDouble(),
+              max: maxMs,
+              onChangeStart: (value) {
+                setState(() => _dragValueMs = value);
+              },
               onChanged: (value) {
-                audioService.seek(Duration(milliseconds: value.toInt()));
+                setState(() => _dragValueMs = value);
+              },
+              onChangeEnd: (value) {
+                setState(() => _dragValueMs = null);
+                widget.audioService.seek(Duration(milliseconds: value.toInt()));
               },
             ),
           ),
@@ -1569,17 +1639,17 @@ class _PlayerTimeline extends ConsumerWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  formatDuration(position),
+                  formatDuration(displayPosition),
                   style: TextStyle(
                     fontSize: 12,
-                    color: foregroundColor.withValues(alpha: 0.6),
+                    color: widget.foregroundColor.withValues(alpha: 0.6),
                   ),
                 ),
                 Text(
                   formatDuration(duration),
                   style: TextStyle(
                     fontSize: 12,
-                    color: foregroundColor.withValues(alpha: 0.6),
+                    color: widget.foregroundColor.withValues(alpha: 0.6),
                   ),
                 ),
               ],

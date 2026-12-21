@@ -28,18 +28,38 @@ public sealed class TagLibAudioMetadataExtractor : IAudioMetadataExtractor
             container);
         var duration = tagFile.Properties.Duration;
         var picture = tagFile.Tag.Pictures.FirstOrDefault(candidate =>
-            candidate.Data.Count > 0 &&
-            NormalizeCoverContentType(candidate.MimeType) != null);
-        var coverContentType = picture == null
-            ? null
-            : NormalizeCoverContentType(picture.MimeType);
+            candidate.Data.Count is > 0 and <= (int)EmbeddedTrackAssetWriter.MaxCoverBytes &&
+            EmbeddedTrackAssetWriter.TryDetectSupportedCover(
+                candidate.Data.Data,
+                NormalizeCoverContentType(candidate.MimeType),
+                out _));
         var coverData = picture?.Data.Data.ToArray();
+        string? coverContentType = null;
+        if (coverData != null &&
+            EmbeddedTrackAssetWriter.TryDetectSupportedCover(
+                coverData,
+                NormalizeCoverContentType(picture?.MimeType),
+                out var detectedCoverType))
+        {
+            coverContentType = detectedCoverType;
+        }
+        else
+        {
+            coverData = null;
+        }
+
+        var albumArtist = tagFile.Tag.AlbumArtists
+            .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate))
+            ?.Trim();
+        var trackNumber = tagFile.Tag.Track is > 0 and <= 9999 ? (int?)tagFile.Tag.Track : null;
+        var discNumber = tagFile.Tag.Disc is > 0 and <= 999 ? (int?)tagFile.Tag.Disc : null;
+        var year = tagFile.Tag.Year is >= 1000 and <= 3000 ? (int?)tagFile.Tag.Year : null;
 
         var metadata = new AudioMetadata(
             string.IsNullOrWhiteSpace(tagFile.Tag.Title)
                 ? Path.GetFileNameWithoutExtension(fileName)
                 : tagFile.Tag.Title.Trim(),
-            tagFile.Tag.Performers.FirstOrDefault()?.Trim(),
+            tagFile.Tag.Performers.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate))?.Trim(),
             string.IsNullOrWhiteSpace(tagFile.Tag.Album)
                 ? null
                 : tagFile.Tag.Album.Trim(),
@@ -56,7 +76,11 @@ public sealed class TagLibAudioMetadataExtractor : IAudioMetadataExtractor
             Channels: PositiveOrNull(tagFile.Properties.AudioChannels),
             BitRateKbps: PositiveOrNull(tagFile.Properties.AudioBitrate),
             ExactDurationMilliseconds: checked((long)Math.Round(duration.TotalMilliseconds)),
-            TimedLyrics: EmbeddedLyricsPolicy.Normalize(tagFile.Tag.Lyrics));
+            TimedLyrics: EmbeddedLyricsPolicy.Normalize(tagFile.Tag.Lyrics),
+            AlbumArtist: albumArtist,
+            TrackNumber: trackNumber,
+            DiscNumber: discNumber,
+            Year: year);
         return Task.FromResult(metadata);
     }
 
@@ -87,16 +111,17 @@ public sealed class TagLibAudioMetadataExtractor : IAudioMetadataExtractor
             value.Contains("mp3", StringComparison.Ordinal)) return "mp3";
         if (value.Contains("opus", StringComparison.Ordinal)) return "opus";
         if (value.Contains("vorbis", StringComparison.Ordinal)) return "vorbis";
-        if (value.Contains("wave", StringComparison.Ordinal) ||
+        if (value.Contains("aiff", StringComparison.Ordinal) ||
+            value.Contains("wave", StringComparison.Ordinal) ||
             value.Contains("pcm", StringComparison.Ordinal)) return "pcm";
         return container;
     }
     private static string? NormalizeCoverContentType(string? contentType) =>
         contentType?.Trim().ToLowerInvariant() switch
         {
-            "image/jpeg" or "image/jpg" => "image/jpeg",
-            "image/png" => "image/png",
-            "image/webp" => "image/webp",
+            "image/jpeg" or "image/jpg" or "jpg" or "jpeg" => "image/jpeg",
+            "image/png" or "png" => "image/png",
+            "image/webp" or "webp" => "image/webp",
             _ => null
         };
 

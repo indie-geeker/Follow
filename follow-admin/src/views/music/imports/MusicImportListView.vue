@@ -1,5 +1,5 @@
 <template>
-  <div class="music-import-page">
+  <div class="music-import-page admin-list-page">
     <section class="source-status" :class="{ 'source-status--ready': sourceReady }">
       <div class="source-status__signal" aria-hidden="true"></div>
       <div class="source-status__copy">
@@ -7,27 +7,40 @@
         <strong>{{ sourceStatusTitle }}</strong>
         <p>{{ sourceStatusDescription }}</p>
       </div>
-      <el-button
-        type="primary"
-        :disabled="!sourceReady"
-        @click="router.push({ name: 'MusicImportCreate' })"
-      >
-        创建导入任务
-      </el-button>
+      <div class="source-status__actions">
+        <el-button
+          type="primary"
+          :disabled="!capabilities?.canUpload"
+          @click="router.push({ name: 'MusicImportFolderUpload' })"
+        >
+          上传电脑文件夹
+        </el-button>
+        <el-button
+          type="primary"
+          :disabled="!sourceReady"
+          @click="router.push({ name: 'MusicImportCreate' })"
+        >
+          扫描服务器目录
+        </el-button>
+      </div>
     </section>
 
     <div v-if="errorMessage" class="inline-notice inline-notice--danger" role="alert">
       <span>{{ errorMessage }}</span>
-      <el-button link type="danger" @click="loadBatches">重试</el-button>
+      <el-button link type="danger" @click="loadBatches()">重试</el-button>
     </div>
 
-    <el-card class="operations-panel">
+    <el-card class="operations-panel admin-list-card">
       <div class="panel-toolbar">
         <div>
           <span class="eyebrow">IMPORT OPERATIONS</span>
           <h2>任务队列</h2>
         </div>
         <div class="toolbar-actions">
+          <span v-if="pollingActive" class="poll-indicator" role="status" aria-live="polite">
+            <span class="poll-indicator__dot" aria-hidden="true"></span>
+            每 5 秒自动刷新
+          </span>
           <el-select
             v-model="statusFilter"
             clearable
@@ -42,11 +55,12 @@
               :value="option.value"
             />
           </el-select>
-          <el-button :loading="loading" @click="loadBatches">刷新</el-button>
+          <el-button :loading="loading" @click="loadBatches()">刷新</el-button>
         </div>
       </div>
 
       <el-table
+        height="100%"
         v-loading="loading"
         :data="batches"
         empty-text="暂无音乐导入任务"
@@ -56,7 +70,7 @@
           <template #default="{ row }">
             <button class="batch-link" type="button" @click="openDetail(row.id)">
               <strong>{{ displayBatchSource(row) }}</strong>
-              <span>{{ shortId(row.id) }} · {{ formatDate(row.createdAt) }}</span>
+              <span>{{ shortId(row.id) }} · {{ formatDateTime(row.createdAt) }}</span>
             </button>
           </template>
         </el-table-column>
@@ -98,32 +112,51 @@
             <span class="mono-value">{{ formatMusicImportBytes(row.totalBytes) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row.id)">查看</el-button>
+            <el-button
+              v-if="row.folderUploadId"
+              link
+              type="primary"
+              @click="router.push({ name: 'MusicImportFolderUpload', params: { uploadId: row.folderUploadId } })"
+            >
+              上传进度
+            </el-button>
             <el-button
               v-if="row.status === 'awaitingReview'"
               link
               type="warning"
               @click="openReview(row.id)"
-            >人工复核</el-button>
+            >
+              人工复核
+            </el-button>
+            <el-button
+              v-else-if="canViewReviewLedger(row.status)"
+              link
+              type="info"
+              @click="openReview(row.id)"
+            >
+              复核明细
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
 
       <AdminPagination
         v-model:current-page="pagination.page"
-        :page-size="pagination.pageSize"
+        v-model:page-size="pagination.pageSize"
         :total="pagination.total"
-        @current-change="loadBatches"
+        @current-change="loadBatches()"
+        @size-change="handlePageSizeChange"
       />
     </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import musicImports from '@/api/musicImports'
 import AdminPagination from '@/components/AdminPagination.vue'
@@ -140,14 +173,38 @@ import {
   musicImportBatchStatusTones
 } from '@/types/musicImport'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { formatDateTime } from '@/utils/formatters'
+import { hasActiveMusicImportBatch } from '@/utils/musicImportReview'
+
+const POLL_INTERVAL_MS = 5000
 
 const router = useRouter()
+const route = useRoute()
 const loading = ref(false)
 const batches = ref<MusicImportBatchSummary[]>([])
 const capabilities = ref<MusicImportCapabilities | null>(null)
 const errorMessage = ref('')
-const statusFilter = ref<MusicImportBatchStatus | ''>('')
+const pollingActive = ref(false)
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let disposed = false
+
+function statusFromRoute(): MusicImportBatchStatus | '' {
+  const value = String(route.query.status || '')
+  return Object.prototype.hasOwnProperty.call(musicImportBatchStatusLabels, value)
+    ? (value as MusicImportBatchStatus)
+    : ''
+}
+
+const statusFilter = ref<MusicImportBatchStatus | ''>(statusFromRoute())
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 })
+let batchRequest = 0
+
+watch(() => route.query.status, () => {
+  if (disposed) return
+  statusFilter.value = statusFromRoute()
+  pagination.page = 1
+  void loadBatches()
+})
 
 const statusOptions = (Object.entries(musicImportBatchStatusLabels) as [MusicImportBatchStatus, string][])
   .map(([value, label]) => ({ value, label }))
@@ -160,7 +217,7 @@ const sourceReady = computed(() => Boolean(
 
 const sourceStatusTitle = computed(() => {
   if (!capabilities.value) return '正在检查导入能力'
-  if (!capabilities.value.enabled) return '音乐库初始化功能未启用'
+  if (!capabilities.value.enabled) return '服务器目录扫描未启用'
   if (!capabilities.value.fingerprintAvailable) return '声学指纹服务未就绪'
   if (!capabilities.value.sourceAvailable) return '服务器尚未配置音乐目录'
   return capabilities.value.sourceAlias
@@ -173,10 +230,55 @@ const sourceStatusDescription = computed(() => {
     return `声学指纹不可用时禁止新建导入任务：${capabilities.value.fingerprintErrorCode || 'FINGERPRINT_UNAVAILABLE'}。`
   }
   if (!sourceReady.value) {
-    return '需要运维人员启用功能，并以只读方式挂载服务器目录后才能创建任务。'
+    return capabilities.value?.canUpload
+      ? '可以直接上传电脑中的音乐文件夹；扫描服务器目录需要先配置只读音乐根目录。'
+      : '服务器目录扫描需要先配置只读音乐根目录。'
   }
   return `源目录按服务器只读挂载契约提供；当前处理并发数为 ${capabilities.value?.processingConcurrency ?? 1}。`
 })
+
+function stopPolling() {
+  pollingActive.value = false
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+function syncPollingState() {
+  if (disposed || document.hidden) {
+    stopPolling()
+    return
+  }
+
+  if (!hasActiveMusicImportBatch(batches.value)) {
+    stopPolling()
+    return
+  }
+
+  pollingActive.value = true
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer)
+  }
+  pollTimer = setTimeout(() => {
+    pollTimer = null
+    if (!disposed && !document.hidden) {
+      void loadBatches({ silent: true })
+    }
+  }, POLL_INTERVAL_MS)
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopPolling()
+  } else if (!disposed && hasActiveMusicImportBatch(batches.value)) {
+    void loadBatches({ silent: true })
+  }
+}
+
+function canViewReviewLedger(status: MusicImportBatchStatus): boolean {
+  return ['readyToApply', 'applying', 'completed', 'completedWithErrors', 'failed'].includes(status)
+}
 
 async function loadCapabilities() {
   try {
@@ -186,8 +288,15 @@ async function loadCapabilities() {
   }
 }
 
-async function loadBatches() {
-  loading.value = true
+async function loadBatches(options: { silent?: boolean } = {}) {
+  if (!options.silent && pollTimer !== null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  const request = ++batchRequest
+  if (!options.silent) {
+    loading.value = true
+  }
   errorMessage.value = ''
   try {
     const response = await musicImports.listBatches({
@@ -195,16 +304,25 @@ async function loadBatches() {
       pageSize: pagination.pageSize,
       status: statusFilter.value || undefined
     })
+    if (request !== batchRequest || disposed) return
     batches.value = response.batches
     pagination.total = response.totalCount
+    syncPollingState()
   } catch (error) {
+    if (request !== batchRequest || disposed) return
     errorMessage.value = getApiErrorMessage(error, '导入任务加载失败，请稍后重试')
+    stopPolling()
   } finally {
-    loading.value = false
+    if (request === batchRequest) loading.value = false
   }
 }
 
 function handleFilterChange() {
+  void router.replace({ query: { ...route.query, status: statusFilter.value || undefined } })
+}
+
+function handlePageSizeChange(size: number) {
+  pagination.pageSize = size
   pagination.page = 1
   void loadBatches()
 }
@@ -227,7 +345,7 @@ function displayDirectory(relativeDirectory: string): string {
 
 function displayBatchSource(value: MusicImportBatchSummary): string {
   return value.sourceKind === 'browserStaging'
-    ? '浏览器上传暂存'
+    ? (value.folderUploadId ? `文件夹上传：${value.relativeDirectory}` : '浏览器上传暂存')
     : displayDirectory(value.relativeDirectory)
 }
 
@@ -239,30 +357,23 @@ function batchStatusTone(status: MusicImportBatchStatus) {
   return musicImportBatchStatusTones[status]
 }
 
-function formatDate(value: string): string {
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  }).format(new Date(value))
-}
-
 onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   void Promise.all([loadCapabilities(), loadBatches()])
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  batchRequest += 1
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  stopPolling()
 })
 </script>
 
 <style scoped>
 .music-import-page {
-  display: grid;
+  display: flex;
   gap: 20px;
-  animation: importPageIn 0.35s ease-out;
-}
-
-@keyframes importPageIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
 }
 
 .source-status {
@@ -271,31 +382,32 @@ onMounted(() => {
   align-items: center;
   gap: 16px;
   padding: 18px 20px;
-  color: #fff;
-  background: rgba(15, 23, 42, 0.58);
-  border: 1px solid rgba(251, 191, 36, 0.38);
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-notice-warning);
   border-radius: var(--radius-lg);
-  box-shadow: 0 12px 36px rgba(3, 7, 18, 0.22);
+  box-shadow: var(--shadow-card);
   backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
 .source-status--ready {
-  border-color: rgba(52, 211, 153, 0.4);
+  border-color: var(--border-notice-success);
 }
 
 .source-status__signal {
   width: 12px;
   height: 12px;
-  background: #fbbf24;
-  border: 3px solid rgba(251, 191, 36, 0.2);
+  background: var(--el-color-warning);
+  border: 3px solid var(--bg-notice-warning);
   border-radius: 50%;
-  box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.08);
+  box-shadow: 0 0 0 4px var(--bg-notice-warning);
 }
 
 .source-status--ready .source-status__signal {
-  background: #34d399;
-  border-color: rgba(52, 211, 153, 0.2);
-  box-shadow: 0 0 0 6px rgba(52, 211, 153, 0.08);
+  background: var(--el-color-success);
+  border-color: var(--bg-notice-success);
+  box-shadow: 0 0 0 4px var(--bg-notice-success);
 }
 
 .source-status__copy {
@@ -303,41 +415,25 @@ onMounted(() => {
   gap: 4px;
 }
 
+.source-status__actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.source-status__actions .el-button {
+  margin-left: 0;
+}
+
 .source-status__copy strong {
   font-size: 16px;
+  color: var(--text-primary);
 }
 
 .source-status__copy p {
   margin: 0;
-  color: rgba(255, 255, 255, 0.68);
+  color: var(--text-secondary);
   font-size: 13px;
-}
-
-.eyebrow {
-  color: #9ca3ff;
-  font: 700 11px/1.2 'SF Mono', ui-monospace, monospace;
-  letter-spacing: 0.12em;
-}
-
-.inline-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 16px;
-  color: #fee2e2;
-  background: rgba(127, 29, 29, 0.42);
-  border: 1px solid rgba(248, 113, 113, 0.38);
-  border-radius: var(--radius-md);
-}
-
-.operations-panel {
-  overflow: hidden;
-  background: rgba(15, 23, 42, 0.52);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 16px 44px rgba(3, 7, 18, 0.28);
-  backdrop-filter: blur(20px);
 }
 
 .operations-panel :deep(.el-card__body) {
@@ -350,12 +446,12 @@ onMounted(() => {
   justify-content: space-between;
   gap: 18px;
   padding: 20px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .panel-toolbar h2 {
   margin: 4px 0 0;
-  color: #fff;
+  color: var(--text-primary);
   font-size: 20px;
 }
 
@@ -363,27 +459,37 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .toolbar-actions :deep(.el-select) {
   width: 170px;
 }
 
-.operations-table {
-  --el-table-bg-color: transparent;
-  --el-table-tr-bg-color: transparent;
-  --el-table-header-bg-color: rgba(255, 255, 255, 0.055);
-  --el-table-row-hover-bg-color: rgba(255, 255, 255, 0.065);
-  --el-table-border-color: rgba(255, 255, 255, 0.08);
-  --el-table-text-color: rgba(255, 255, 255, 0.82);
-  --el-table-header-text-color: rgba(255, 255, 255, 0.62);
+.poll-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-notice-success);
+  border: 1px solid var(--border-notice-success);
+  color: var(--text-success);
+  font: 12px/1.2 'SF Mono', ui-monospace, monospace;
+}
+
+.poll-indicator__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .batch-link {
   display: grid;
   gap: 5px;
   padding: 4px 0;
-  color: #fff;
+  color: var(--text-primary);
   text-align: left;
   background: none;
   border: 0;
@@ -391,12 +497,12 @@ onMounted(() => {
 }
 
 .batch-link:hover strong {
-  color: #a5b4fc;
+  color: var(--text-accent);
 }
 
 .batch-link span,
 .mono-value {
-  color: rgba(255, 255, 255, 0.52);
+  color: var(--text-muted);
   font: 12px/1.4 'SF Mono', ui-monospace, monospace;
 }
 
@@ -409,12 +515,12 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  color: rgba(255, 255, 255, 0.62);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 
 .progress-cell__meta strong {
-  color: #fff;
+  color: var(--text-primary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -423,13 +529,13 @@ progress {
   height: 7px;
   overflow: hidden;
   appearance: none;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--bg-progress-track);
   border: 0;
   border-radius: 999px;
 }
 
 progress::-webkit-progress-bar {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--bg-progress-track);
 }
 
 progress::-webkit-progress-value {
@@ -446,16 +552,16 @@ progress::-moz-progress-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  color: rgba(255, 255, 255, 0.58);
+  color: var(--text-secondary);
   font-size: 12px;
 }
 
 .result-counts__success {
-  color: #6ee7b7;
+  color: var(--text-success);
 }
 
 .result-counts__danger {
-  color: #fca5a5;
+  color: var(--text-danger);
 }
 
 @media (max-width: 767px) {
@@ -463,8 +569,11 @@ progress::-moz-progress-bar {
     grid-template-columns: auto minmax(0, 1fr);
   }
 
-  .source-status .el-button {
+  .source-status__actions {
     grid-column: 1 / -1;
+  }
+
+  .source-status__actions .el-button {
     width: 100%;
   }
 

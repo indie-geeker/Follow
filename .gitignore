@@ -37,7 +37,6 @@ Thumbs.db
 # Docker (optional local overrides)
 # ----------------
 docker-compose.override.yml
-docker-compose.local.yml
 
 # ----------------
 # Logs
@@ -59,8 +58,3 @@ temp/
 # ----------------
 .claude/
 .gstack/
-
-# ----------------
-# Local documentation
-# ----------------
-/docs/

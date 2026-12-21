@@ -47,6 +47,7 @@ class PlayerPaletteResolver {
     }
 
     final pending = _resolveCover(
+      key: key,
       coverUri: coverUri,
       brightness: brightness,
       tokens: tokens,
@@ -59,6 +60,7 @@ class PlayerPaletteResolver {
   }
 
   Future<PlayerPalette> _resolveCover({
+    required _PaletteCacheKey key,
     required Uri coverUri,
     required Brightness brightness,
     required FollowThemeTokens tokens,
@@ -77,6 +79,7 @@ class PlayerPaletteResolver {
         tokens: tokens,
       );
     } catch (_) {
+      _cache.remove(key);
       return PlayerPalette.fallback(brightness: brightness, tokens: tokens);
     }
   }

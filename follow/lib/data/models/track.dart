@@ -11,11 +11,23 @@ abstract class Track with _$Track {
     @Default(0) int durationSeconds,
     String? coverUrl,
     String? lyricsUrl,
+    @Default(false) bool externalLyrics,
+    @Default(false) bool lyricsInstrumental,
+    String? lyricsFormat,
+    String? codec,
+    bool? isLossless,
+    int? sampleRateHz,
+    int? bitDepth,
+    int? bitRateKbps,
+    String? downloadedQuality,
     @Default(0) int bitRate,
     String? format,
     Artist? artist,
     Album? album,
     DateTime? createdAt,
+    DateTime? missingSince,
+    String? audioVersion,
+    @Default(false) bool metadataLocked,
     @Default(false) bool isDownloaded,
     String? localPath,
   }) = _Track;
@@ -30,6 +42,7 @@ abstract class Artist with _$Artist {
     required String name,
     String? coverUrl,
     String? bio,
+    int? trackCount,
   }) = _Artist;
 
   factory Artist.fromJson(Map<String, dynamic> json) => _$ArtistFromJson(json);
@@ -43,6 +56,7 @@ abstract class Album with _$Album {
     int? year,
     String? coverUrl,
     Artist? artist,
+    int? trackCount,
   }) = _Album;
 
   factory Album.fromJson(Map<String, dynamic> json) => _$AlbumFromJson(json);

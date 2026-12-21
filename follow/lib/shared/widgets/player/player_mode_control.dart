@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/shared/widgets/player/player_control_button.dart';
 
@@ -181,11 +182,21 @@ class _PlayerModeControlState extends ConsumerState<PlayerModeControl>
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final mode = ref.watch(playerModeProvider);
     final (icon, tooltip) = switch (mode) {
-      PlayMode.sequence => (Icons.repeat_rounded, '播放模式：顺序播放'),
-      PlayMode.shuffle => (Icons.shuffle_rounded, '播放模式：随机播放'),
-      PlayMode.single => (Icons.repeat_one_rounded, '播放模式：单曲循环'),
+      PlayMode.sequence => (
+        Icons.repeat_rounded,
+        l10n.get('playModeSequenceTooltip'),
+      ),
+      PlayMode.shuffle => (
+        Icons.shuffle_rounded,
+        l10n.get('playModeShuffleTooltip'),
+      ),
+      PlayMode.single => (
+        Icons.repeat_one_rounded,
+        l10n.get('playModeSingleTooltip'),
+      ),
     };
 
     return CompositedTransformTarget(
@@ -213,16 +224,20 @@ class _ModePopupItem extends StatelessWidget {
   final bool isSelected;
   final VoidCallback onTap;
 
-  String get _label => switch (mode) {
-    PlayMode.sequence => '列表播放',
-    PlayMode.shuffle => '随机模式',
-    PlayMode.single => '单曲循环',
+  String _label(AppLocalizations l10n) => switch (mode) {
+    PlayMode.sequence => l10n.get('playModeSequence'),
+    PlayMode.shuffle => l10n.get('playModeShuffle'),
+    PlayMode.single => l10n.get('playModeSingle'),
   };
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final label = _label(l10n);
     final colorScheme = Theme.of(context).colorScheme;
-    final semanticsLabel = isSelected ? '$_label，已选择' : _label;
+    final semanticsLabel = isSelected
+        ? l10n.format('selectedSuffix', {'label': label})
+        : label;
 
     return Semantics(
       button: true,
@@ -250,15 +265,19 @@ class _ModePopupItem extends StatelessWidget {
                         : null,
                   ),
                   const SizedBox(width: 4),
-                  Text(
-                    _label,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: isSelected
-                          ? colorScheme.primary
-                          : colorScheme.onSurface,
-                      fontWeight: isSelected
-                          ? FontWeight.w600
-                          : FontWeight.w500,
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: isSelected
+                            ? colorScheme.primary
+                            : colorScheme.onSurface,
+                        fontWeight: isSelected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
                     ),
                   ),
                 ],

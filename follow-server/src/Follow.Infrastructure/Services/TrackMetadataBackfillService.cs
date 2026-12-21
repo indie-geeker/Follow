@@ -2,10 +2,18 @@ using Follow.Core.Entities;
 using Follow.Core.Interfaces;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
+using Follow.Infrastructure.Options;
 using Follow.Shared.DTOs;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Follow.Infrastructure.Services;
+
+public sealed class TrackMetadataBackfillGate
+{
+    public SemaphoreSlim Semaphore { get; } = new(1, 1);
+}
 
 public sealed class TrackMetadataBackfillService
 {
@@ -14,7 +22,10 @@ public sealed class TrackMetadataBackfillService
     private readonly IAudioMetadataExtractor _extractor;
     private readonly EmbeddedTrackAssetWriter _assetWriter;
     private readonly StorageDeletionQueue _deletionQueue;
+    private readonly ILogger<TrackMetadataBackfillService> _logger;
     private readonly Func<string> _temporaryPathFactory;
+    private readonly LibraryRuntimeSettings _librarySettings;
+    private readonly TrackMetadataBackfillGate _gate;
 
     public TrackMetadataBackfillService(
         FollowDbContext context,
@@ -22,16 +33,22 @@ public sealed class TrackMetadataBackfillService
         IAudioMetadataExtractor extractor,
         EmbeddedTrackAssetWriter assetWriter,
         StorageDeletionQueue deletionQueue,
-        Func<string>? temporaryPathFactory = null)
+        ILogger<TrackMetadataBackfillService>? logger = null,
+        Func<string>? temporaryPathFactory = null,
+        LibraryRuntimeSettings? librarySettings = null,
+        TrackMetadataBackfillGate? gate = null)
     {
         _context = context;
         _storage = storage;
         _extractor = extractor;
         _assetWriter = assetWriter;
         _deletionQueue = deletionQueue;
+        _logger = logger ?? NullLogger<TrackMetadataBackfillService>.Instance;
         _temporaryPathFactory = temporaryPathFactory ?? (() => Path.Combine(
             Path.GetTempPath(),
             $"follow-metadata-backfill-{Guid.NewGuid():N}.tmp"));
+        _librarySettings = librarySettings ?? new LibraryRuntimeSettings();
+        _gate = gate ?? new TrackMetadataBackfillGate();
     }
 
     public async Task<TrackMetadataBackfillResponse> RunAsync(
@@ -43,36 +60,50 @@ public sealed class TrackMetadataBackfillService
                 nameof(request.Limit),
                 "Limit must be between 1 and 100.");
 
-        var query = _context.Tracks
-            .AsNoTracking()
-            .Where(track => track.CoverUrl == null || track.LyricsUrl == null);
-        if (request.AfterId.HasValue)
+        if (!await _gate.Semaphore.WaitAsync(0, cancellationToken))
+            throw new Follow.Core.Exceptions.DomainConflictException("元数据回填任务正在执行中，请稍后再试。");
+
+        try
         {
-            var afterId = request.AfterId.Value;
-            query = query.Where(track => track.Id.CompareTo(afterId) > 0);
+            var query = _context.Tracks
+                .AsNoTracking()
+                .Where(track => track.MissingSince == null &&
+                                (track.CoverUrl == null ||
+                                 (track.LyricsUrl == null &&
+                                  !track.LyricsInstrumental &&
+                                  track.LyricsSource != "manual")));
+            if (request.AfterId.HasValue)
+            {
+                var afterId = request.AfterId.Value;
+                query = query.Where(track => track.Id.CompareTo(afterId) > 0);
+            }
+
+            var candidates = await query
+                .OrderBy(track => track.Id)
+                .Take(request.Limit)
+                .ToListAsync(cancellationToken);
+            var entries = new List<TrackMetadataBackfillEntryDto>(candidates.Count);
+
+            foreach (var track in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                entries.Add(await ProcessTrackAsync(track, request.DryRun, cancellationToken));
+            }
+
+            return new TrackMetadataBackfillResponse(
+                request.DryRun,
+                candidates.Count,
+                entries.Count(entry => entry.CoverAvailable),
+                entries.Count(entry => entry.LyricsAvailable),
+                entries.Count(entry => entry.CoverUpdated || entry.LyricsUpdated),
+                entries.Count(entry => entry.Status == "failed"),
+                candidates.Count == 0 ? null : candidates[^1].Id,
+                entries);
         }
-
-        var candidates = await query
-            .OrderBy(track => track.Id)
-            .Take(request.Limit)
-            .ToListAsync(cancellationToken);
-        var entries = new List<TrackMetadataBackfillEntryDto>(candidates.Count);
-
-        foreach (var track in candidates)
+        finally
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            entries.Add(await ProcessTrackAsync(track, request.DryRun, cancellationToken));
+            _gate.Semaphore.Release();
         }
-
-        return new TrackMetadataBackfillResponse(
-            request.DryRun,
-            candidates.Count,
-            entries.Count(entry => entry.CoverAvailable),
-            entries.Count(entry => entry.LyricsAvailable),
-            entries.Count(entry => entry.CoverUpdated || entry.LyricsUpdated),
-            entries.Count(entry => entry.Status == "failed"),
-            candidates.Count == 0 ? null : candidates[^1].Id,
-            entries);
     }
 
     private async Task<TrackMetadataBackfillEntryDto> ProcessTrackAsync(
@@ -84,37 +115,90 @@ public sealed class TrackMetadataBackfillService
         var temporaryPath = _temporaryPathFactory();
         try
         {
-            var objectMetadata = await _storage.GetObjectMetadataAsync(
-                track.FilePath,
-                cancellationToken);
-            if (objectMetadata == null)
-                return Failed(track.Id, "AUDIO_NOT_FOUND");
+            if (track.AudioStorageKind == AudioStorageKind.ExternalLibrary)
+            {
+                if (!_librarySettings.IsDirectMode ||
+                    string.IsNullOrWhiteSpace(_librarySettings.DirectRoot) ||
+                    string.IsNullOrWhiteSpace(track.ExternalRelativePath))
+                {
+                    return Failed(track.Id, "AUDIO_NOT_FOUND");
+                }
 
-            await using var temporaryFile = new FileStream(
-                temporaryPath,
-                FileMode.CreateNew,
-                FileAccess.ReadWrite,
-                FileShare.None,
-                64 * 1024,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            await _storage.CopyRangeToAsync(
-                track.FilePath,
-                0,
-                objectMetadata.Length,
-                temporaryFile,
-                cancellationToken);
-            temporaryFile.Position = 0;
-            metadata = await _extractor.ExtractAsync(
-                temporaryFile,
-                track.OriginalFileName ?? Path.GetFileName(track.FilePath),
-                cancellationToken);
+                var resolved = MusicImportPathPolicy.Resolve(
+                    _librarySettings.DirectRoot,
+                    track.ExternalRelativePath,
+                    _librarySettings.MaximumRelativePathLength);
+                TrackMediaResolver.EnsureNoReparsePoints(_librarySettings.DirectRoot, resolved.RelativePath);
+                var fileInfo = new FileInfo(resolved.FullPath);
+                if (!fileInfo.Exists || MusicImportPathPolicy.IsReparsePoint(fileInfo))
+                    return Failed(track.Id, "AUDIO_NOT_FOUND");
+
+                await using var externalStream = new FileStream(
+                    resolved.FullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read | FileShare.Delete,
+                    64 * 1024,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                metadata = await _extractor.ExtractAsync(
+                    externalStream,
+                    track.OriginalFileName ?? Path.GetFileName(resolved.FullPath),
+                    cancellationToken);
+            }
+            else if (_storage is LocalFileStorageService localStorage)
+            {
+                var fullPath = localStorage.ResolveMediaPath(track.FilePath);
+                var fileInfo = new FileInfo(fullPath);
+                if (!fileInfo.Exists || MusicImportPathPolicy.IsReparsePoint(fileInfo))
+                    return Failed(track.Id, "AUDIO_NOT_FOUND");
+
+                await using var localStream = new FileStream(
+                    fullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read | FileShare.Delete,
+                    64 * 1024,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                metadata = await _extractor.ExtractAsync(
+                    localStream,
+                    track.OriginalFileName ?? Path.GetFileName(fullPath),
+                    cancellationToken);
+            }
+            else
+            {
+                var objectMetadata = await _storage.GetObjectMetadataAsync(
+                    track.FilePath,
+                    cancellationToken);
+                if (objectMetadata == null)
+                    return Failed(track.Id, "AUDIO_NOT_FOUND");
+
+                await using var temporaryFile = new FileStream(
+                    temporaryPath,
+                    FileMode.CreateNew,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    64 * 1024,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                await _storage.CopyRangeToAsync(
+                    track.FilePath,
+                    0,
+                    objectMetadata.Length,
+                    temporaryFile,
+                    cancellationToken);
+                temporaryFile.Position = 0;
+                metadata = await _extractor.ExtractAsync(
+                    temporaryFile,
+                    track.OriginalFileName ?? Path.GetFileName(track.FilePath),
+                    cancellationToken);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (Exception exception)
         {
+            _logger.LogWarning(exception, "Metadata backfill extraction failed for track {TrackId}", track.Id);
             return Failed(track.Id, "EXTRACTION_FAILED");
         }
         finally
@@ -126,7 +210,9 @@ public sealed class TrackMetadataBackfillService
             EmbeddedTrackAssetWriter.IsSupportedCover(
                 metadata.CoverData,
                 metadata.CoverContentType);
-        var timedLyrics = track.LyricsUrl == null
+        var timedLyrics = track.LyricsUrl == null &&
+            !track.LyricsInstrumental &&
+            !string.Equals(track.LyricsSource, "manual", StringComparison.Ordinal)
             ? EmbeddedLyricsPolicy.Normalize(metadata.TimedLyrics)
             : null;
         var lyricsAvailable = timedLyrics != null;
@@ -157,8 +243,9 @@ public sealed class TrackMetadataBackfillService
         {
             throw;
         }
-        catch
+        catch (Exception exception)
         {
+            _logger.LogWarning(exception, "Metadata backfill asset write failed for track {TrackId}", track.Id);
             return Failed(
                 track.Id,
                 "ASSET_WRITE_FAILED",
@@ -172,9 +259,15 @@ public sealed class TrackMetadataBackfillService
                 track.Id,
                 assets,
                 cancellationToken);
-            if (!coverUpdated && !lyricsUpdated)
+
+            var unpersistedPaths = new List<string>(2);
+            if (assets.CoverUrl != null && !coverUpdated)
+                unpersistedPaths.Add(assets.CoverUrl);
+            if (assets.LyricsUrl != null && !lyricsUpdated)
+                unpersistedPaths.Add(assets.LyricsUrl);
+            if (unpersistedPaths.Count > 0)
             {
-                await CompensateAsync(assets.NewObjectPaths);
+                await CompensateAsync(unpersistedPaths);
             }
 
             return new TrackMetadataBackfillEntryDto(
@@ -192,8 +285,9 @@ public sealed class TrackMetadataBackfillService
             await CompensateAsync(assets.NewObjectPaths);
             throw;
         }
-        catch
+        catch (Exception exception)
         {
+            _logger.LogWarning(exception, "Metadata backfill database write failed for track {TrackId}", track.Id);
             _context.ChangeTracker.Clear();
             await CompensateAsync(assets.NewObjectPaths);
             return Failed(
@@ -211,49 +305,82 @@ public sealed class TrackMetadataBackfillService
     {
         if (_context.Database.IsRelational())
         {
-            var query = _context.Tracks.Where(track => track.Id == trackId);
-            if (assets.CoverUrl != null && assets.LyricsUrl != null)
-            {
-                var updated = await query
-                    .Where(track => track.CoverUrl == null && track.LyricsUrl == null)
-                    .ExecuteUpdateAsync(setters => setters
-                        .SetProperty(track => track.CoverUrl, assets.CoverUrl)
-                        .SetProperty(track => track.LyricsUrl, assets.LyricsUrl)
-                        .SetProperty(track => track.UpdatedAt, DateTime.UtcNow),
-                        cancellationToken);
-                return (updated == 1, updated == 1);
-            }
+            // Wrap both ExecuteUpdateAsync statements in one database transaction so a failure
+            // in the second update rolls back the first and compensation can NEVER delete an
+            // already-committed cover object referenced in PostgreSQL.
+            await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+            var relationalCoverUpdated = false;
+            var relationalLyricsUpdated = false;
+            var now = DateTime.UtcNow;
 
             if (assets.CoverUrl != null)
             {
-                var updated = await query
-                    .Where(track => track.CoverUrl == null)
+                var updatedCoverRows = await _context.Tracks
+                    .Where(track => track.Id == trackId && track.CoverUrl == null)
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(track => track.CoverUrl, assets.CoverUrl)
-                        .SetProperty(track => track.UpdatedAt, DateTime.UtcNow),
+                        .SetProperty(track => track.UpdatedAt, now),
                         cancellationToken);
-                return (updated == 1, false);
+                relationalCoverUpdated = updatedCoverRows == 1;
+                if (relationalCoverUpdated)
+                {
+                    await _context.Albums
+                        .Where(album => album.CoverUrl == null &&
+                                        album.Tracks.Any(t => t.Id == trackId))
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(album => album.CoverUrl, assets.CoverUrl)
+                            .SetProperty(album => album.UpdatedAt, now),
+                            cancellationToken);
+                }
             }
 
-            var updatedLyricsRows = await query
-                .Where(track => track.LyricsUrl == null)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(track => track.LyricsUrl, assets.LyricsUrl)
-                    .SetProperty(track => track.UpdatedAt, DateTime.UtcNow),
-                    cancellationToken);
-            return (false, updatedLyricsRows == 1);
+            if (assets.LyricsUrl != null)
+            {
+                var updatedLyricsRows = await _context.Tracks
+                    .Where(track => track.Id == trackId &&
+                                    track.LyricsUrl == null &&
+                                    !track.LyricsInstrumental &&
+                                    track.LyricsSource != "manual")
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(track => track.LyricsUrl, assets.LyricsUrl)
+                        .SetProperty(track => track.LyricsSource, "embedded")
+                        .SetProperty(track => track.LyricsFormat, "synced")
+                        .SetProperty(track => track.LyricsInstrumental, false)
+                        .SetProperty(track => track.UpdatedAt, now),
+                        cancellationToken);
+                relationalLyricsUpdated = updatedLyricsRows == 1;
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return (relationalCoverUpdated, relationalLyricsUpdated);
         }
 
         _context.ChangeTracker.Clear();
-        var current = await _context.Tracks.SingleOrDefaultAsync(
-            track => track.Id == trackId,
-            cancellationToken);
+        var current = await _context.Tracks
+            .Include(track => track.Album)
+            .SingleOrDefaultAsync(
+                track => track.Id == trackId,
+                cancellationToken);
         if (current == null) return (false, false);
 
         var coverUpdated = current.CoverUrl == null && assets.CoverUrl != null;
-        var lyricsUpdated = current.LyricsUrl == null && assets.LyricsUrl != null;
-        if (coverUpdated) current.CoverUrl = assets.CoverUrl;
-        if (lyricsUpdated) current.LyricsUrl = assets.LyricsUrl;
+        var lyricsUpdated = current.LyricsUrl == null &&
+            !current.LyricsInstrumental &&
+            !string.Equals(current.LyricsSource, "manual", StringComparison.Ordinal) &&
+            assets.LyricsUrl != null;
+        if (coverUpdated)
+        {
+            current.CoverUrl = assets.CoverUrl;
+            if (current.Album != null && current.Album.CoverUrl == null)
+                current.Album.CoverUrl = assets.CoverUrl;
+        }
+        if (lyricsUpdated)
+        {
+            current.LyricsUrl = assets.LyricsUrl;
+            current.LyricsSource = "embedded";
+            current.LyricsFormat = "synced";
+            current.LyricsInstrumental = false;
+        }
         if (coverUpdated || lyricsUpdated)
         {
             current.UpdatedAt = DateTime.UtcNow;

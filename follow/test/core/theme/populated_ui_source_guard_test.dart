@@ -11,7 +11,6 @@ const _migratedSources = <String>[
   'lib/features/library/widgets/artists_tab.dart',
   'lib/features/library/widgets/library_search_box.dart',
   'lib/features/search/search_page.dart',
-  'lib/features/search/widgets/sidebar_search_box.dart',
   'lib/features/downloads/downloads_page.dart',
   'lib/features/settings/settings_page.dart',
   'lib/shared/widgets/app_logo.dart',
@@ -81,7 +80,6 @@ void main() {
 
     for (final path in [
       'lib/features/library/widgets/library_search_box.dart',
-      'lib/features/search/widgets/sidebar_search_box.dart',
     ]) {
       final source = _source(path);
       expect(source, contains('GlassPanel('), reason: path);

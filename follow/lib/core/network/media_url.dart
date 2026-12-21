@@ -1,3 +1,4 @@
+import 'package:follow/core/network/audio_quality.dart';
 import 'package:flutter/foundation.dart';
 import 'package:follow/core/config/app_config.dart';
 
@@ -28,8 +29,28 @@ Uri? resolveCoverUri(String? coverUrl, {String? apiBaseUrl}) {
   ], apiBaseUrl: apiBaseUrl);
 }
 
-Uri resolveTrackStreamUri(String trackId, {String? apiBaseUrl}) {
-  return _trackMediaUri(trackId, 'stream', apiBaseUrl: apiBaseUrl);
+Uri resolveTrackStreamUri(
+  String trackId, {
+  String? apiBaseUrl,
+  AudioQuality quality = AudioQuality.original,
+  String? expectedContentType,
+  String? expectedAudioVersion,
+}) {
+  final uri = _trackMediaUri(trackId, 'stream', apiBaseUrl: apiBaseUrl);
+  if (quality == AudioQuality.original &&
+      expectedContentType == null &&
+      expectedAudioVersion == null) {
+    return uri;
+  }
+  return uri.replace(
+    queryParameters: {
+      if (quality != AudioQuality.original) 'quality': quality.name,
+      if (expectedContentType != null)
+        'expectedContentType': expectedContentType,
+      if (expectedAudioVersion != null)
+        'expectedAudioVersion': expectedAudioVersion,
+    },
+  );
 }
 
 Uri resolveTrackLyricsUri(String trackId, {String? apiBaseUrl}) {

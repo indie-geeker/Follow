@@ -158,6 +158,47 @@ test('stale conflict normalizes the current server group for refresh', async () 
   assert.equal(normalizeReviewConflict({ response: { status: 500, data: current } }), null)
 })
 
+test('non-group 409 error envelopes are rejected by normalizeReviewConflict', async () => {
+  const { normalizeReviewConflict } = await loadReviewModel()
+
+  assert.equal(
+    normalizeReviewConflict({
+      response: {
+        status: 409,
+        data: { code: 409, message: '批次当前状态不允许提交审核决定' }
+      }
+    }),
+    null
+  )
+  assert.equal(
+    normalizeReviewConflict({
+      response: {
+        status: 409,
+        data: { error: 'CONFLICT' }
+      }
+    }),
+    null
+  )
+  assert.equal(
+    normalizeReviewConflict({
+      response: {
+        status: 409,
+        data: { ...group(), status: 'invalidStatus' }
+      }
+    }),
+    null
+  )
+  assert.equal(
+    normalizeReviewConflict({
+      response: {
+        status: 409,
+        data: 'plain conflict text'
+      }
+    }),
+    null
+  )
+})
+
 test('only decisions that ingest candidate audio render file-selection badges', async () => {
   const { canTreatAsSeparateRecording, isFileSelectionDecision } = await loadReviewModel()
 

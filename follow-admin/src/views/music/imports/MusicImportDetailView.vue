@@ -13,7 +13,7 @@
 
     <div v-if="pageError" class="inline-notice" role="alert">
       <span>{{ pageError }}</span>
-      <el-button link type="danger" @click="loadAll">重试</el-button>
+      <el-button link type="danger" @click="retryLoadAll">重试</el-button>
     </div>
 
     <template v-if="batch">
@@ -29,6 +29,13 @@
           <p>{{ batchSourceDescription }}</p>
         </div>
         <div class="batch-actions">
+          <el-button v-if="batch.folderUploadId" @click="router.push({ name: 'MusicImportFolderUpload', params: { uploadId: batch.folderUploadId } })">
+            查看 / 继续上传
+          </el-button>
+          <el-button v-if="batch.status === 'awaitingReview' && batch.discoveredFileCount === 1 && batch.progress.failed === 0"
+            :loading="quickApplying" :disabled="Boolean(activeAction)" @click="quickApplySingle">
+            无冲突时快速入库
+          </el-button>
           <el-button
             v-if="batch.status === 'awaitingReview'"
             type="primary"
@@ -37,12 +44,18 @@
             进入人工复核
           </el-button>
           <el-button
+            v-else-if="hasReviewLedger"
+            @click="router.push({ name: 'MusicImportReview', params: { jobId: batch.id } })"
+          >
+            查看复核明细
+          </el-button>
+          <el-button
             v-for="action in availableActions"
             :key="action"
             :type="action === 'cancel' ? 'danger' : 'primary'"
             :plain="action === 'cancel'"
             :loading="activeAction === action"
-            :disabled="Boolean(activeAction)"
+            :disabled="Boolean(activeAction) || quickApplying"
             @click="runAction(action)"
           >
             {{ actionLabels[action] }}
@@ -115,6 +128,7 @@
         </div>
 
         <el-table
+          max-height="min(55dvh, 640px)"
           v-loading="itemsLoading"
           :data="items"
           empty-text="扫描后将在此显示文件"
@@ -157,16 +171,17 @@
           </el-table-column>
           <el-table-column label="更新时间" width="150">
             <template #default="{ row }">
-              <span class="muted-value">{{ formatDate(row.updatedAt) }}</span>
+              <span class="muted-value">{{ formatDateTime(row.updatedAt) }}</span>
             </template>
           </el-table-column>
         </el-table>
 
         <AdminPagination
           v-model:current-page="pagination.page"
-          :page-size="pagination.pageSize"
+          v-model:page-size="pagination.pageSize"
           :total="pagination.total"
-          @current-change="loadItems"
+          @current-change="() => loadItems()"
+          @size-change="handlePageSizeChange"
         />
       </el-card>
     </template>
@@ -178,7 +193,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft } from '@element-plus/icons-vue'
@@ -200,23 +215,26 @@ import {
   musicImportItemStatusTones
 } from '@/types/musicImport'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { formatDateTime } from '@/utils/formatters'
 import { createLatestRequestGate } from '@/utils/latestRequest'
 
 const route = useRoute()
 const router = useRouter()
-const batchId = String(route.params.jobId)
+const batchId = computed(() => String(route.params.jobId ?? ''))
 const batch = ref<MusicImportBatchDetail | null>(null)
 const items = ref<MusicImportItem[]>([])
 const loadingBatch = ref(false)
 const itemsLoading = ref(false)
 const pageError = ref('')
 const activeAction = ref<MusicImportAction | null>(null)
+const quickApplying = ref(false)
 const itemStatusFilter = ref<MusicImportItemStatus | ''>('')
 const pagination = reactive({ page: 1, pageSize: 20, total: 0 })
 const pollTimer = ref<ReturnType<typeof setTimeout> | null>(null)
 const pollingActive = ref(false)
 const batchRequestGate = createLatestRequestGate()
 const itemRequestGate = createLatestRequestGate()
+let disposed = false
 
 const actionLabels: Record<MusicImportAction, string> = {
   start: '开始相似分析',
@@ -241,6 +259,11 @@ const availableActions = computed(() => batch.value
   ? getAvailableMusicImportActions(batch.value.status, batch.value.progress.retryableFailed)
   : [])
 
+const hasReviewLedger = computed(() => Boolean(
+  batch.value &&
+  ['readyToApply', 'applying', 'completed', 'completedWithErrors', 'failed'].includes(batch.value.status)
+))
+
 const batchSourceDescription = computed(() => batch.value?.sourceKind === 'browserStaging'
   ? '源文件来自浏览器上传暂存。应用决定前不会写入曲目库；取消任务会清理暂存文件。'
   : '源文件来自服务器只读挂载。取消任务只停止后续处理，已导入曲目会被保留。')
@@ -252,10 +275,12 @@ const pollingStatusText = computed(() => {
 })
 
 async function loadBatch(showLoading = false) {
+  const currentBatchId = batchId.value
+  if (!currentBatchId) return
   const requestToken = batchRequestGate.begin()
   if (showLoading) loadingBatch.value = true
   try {
-    const response = await musicImports.getBatch(batchId)
+    const response = await musicImports.getBatch(currentBatchId)
     if (!batchRequestGate.isLatest(requestToken)) return
 
     batch.value = response
@@ -269,11 +294,13 @@ async function loadBatch(showLoading = false) {
   }
 }
 
-async function loadItems() {
+async function loadItems(silent = false) {
+  const currentBatchId = batchId.value
+  if (!currentBatchId) return
   const requestToken = itemRequestGate.begin()
-  itemsLoading.value = true
+  if (!silent) itemsLoading.value = true
   try {
-    const response = await musicImports.listItems(batchId, {
+    const response = await musicImports.listItems(currentBatchId, {
       page: pagination.page,
       pageSize: pagination.pageSize,
       status: itemStatusFilter.value || undefined
@@ -284,7 +311,7 @@ async function loadItems() {
     pagination.total = response.totalCount
   } catch (error) {
     if (!itemRequestGate.isLatest(requestToken)) return
-    ElMessage.error(getApiErrorMessage(error, '文件明细加载失败'))
+    if (!silent) ElMessage.error(getApiErrorMessage(error, '文件明细加载失败'))
   } finally {
     if (itemRequestGate.isLatest(requestToken)) itemsLoading.value = false
   }
@@ -294,9 +321,49 @@ async function loadAll() {
   await Promise.all([loadBatch(true), loadItems()])
 }
 
+async function retryLoadAll() {
+  await loadAll()
+  if (!disposed) schedulePoll()
+}
+
 function handleItemFilterChange() {
   pagination.page = 1
   void loadItems()
+}
+
+function handlePageSizeChange(size: number) {
+  pagination.pageSize = size
+  pagination.page = 1
+  void loadItems()
+}
+
+async function quickApplySingle() {
+  const id = batchId.value
+  try {
+    await ElMessageBox.confirm('分析确认无冲突后，将锁定决定并提交这首曲目入库。', '确认快速入库', {
+      type: 'warning',
+      confirmButtonText: '确认入库'
+    })
+  } catch {
+    return
+  }
+
+  if (id !== batchId.value || activeAction.value || quickApplying.value) return
+  quickApplying.value = true
+  try {
+    const result = await musicImports.bulkDecide(id, 'createAllConflictFree', true)
+    if (id !== batchId.value || disposed) return
+    if (result.lockedForApply) ElMessage.success('曲目已提交入库')
+    else ElMessage.warning('审核状态已变化，请刷新后重试')
+    await loadAll()
+    if (!disposed && id === batchId.value) schedulePoll()
+  } catch (error) {
+    if (id === batchId.value && !disposed) {
+      ElMessage.error(getApiErrorMessage(error, '无法快速入库，请查看人工复核'))
+    }
+  } finally {
+    if (id === batchId.value) quickApplying.value = false
+  }
 }
 
 async function runAction(action: MusicImportAction) {
@@ -314,45 +381,69 @@ async function runAction(action: MusicImportAction) {
     }
   }
 
+  const currentBatchId = batchId.value
   stopPolling()
   invalidatePendingReads()
   activeAction.value = action
   try {
-    if (action === 'start') await musicImports.start(batchId)
-    if (action === 'pause') await musicImports.pause(batchId)
-    if (action === 'resume') await musicImports.resume(batchId)
-    if (action === 'cancel') await musicImports.cancel(batchId)
-    if (action === 'retryFailures') await musicImports.retryFailures(batchId)
+    if (action === 'start') await musicImports.start(currentBatchId)
+    if (action === 'pause') await musicImports.pause(currentBatchId)
+    if (action === 'resume') await musicImports.resume(currentBatchId)
+    if (action === 'cancel') await musicImports.cancel(currentBatchId)
+    if (action === 'retryFailures') await musicImports.retryFailures(currentBatchId)
 
+    if (disposed || batchId.value !== currentBatchId) return
     invalidatePendingReads()
     ElMessage.success(`${actionLabels[action]}请求已提交`)
     await Promise.all([loadBatch(), loadItems()])
   } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, `${actionLabels[action]}失败`))
+    if (!disposed && batchId.value === currentBatchId) {
+      ElMessage.error(getApiErrorMessage(error, `${actionLabels[action]}失败`))
+    }
   } finally {
-    activeAction.value = null
-    if (batch.value && !isTerminalStatus(batch.value.status)) schedulePoll()
+    if (batchId.value === currentBatchId) {
+      activeAction.value = null
+      if (!disposed && batch.value && !isTerminalStatus(batch.value.status)) schedulePoll()
+    }
   }
 }
 
 function schedulePoll() {
-  if (pollingActive.value || (batch.value && isTerminalStatus(batch.value.status))) return
+  if (
+    disposed ||
+    pollingActive.value ||
+    document.hidden ||
+    !batch.value ||
+    isTerminalStatus(batch.value.status) ||
+    isIdleStatus(batch.value.status)
+  ) return
   pollingActive.value = true
   scheduleNextPoll()
 }
 
 function scheduleNextPoll() {
-  if (!pollingActive.value) return
+  if (disposed || !pollingActive.value) return
 
   pollTimer.value = setTimeout(async () => {
     pollTimer.value = null
     await pollServerState()
-    if (pollingActive.value) scheduleNextPoll()
+    if (
+      !disposed &&
+      pollingActive.value &&
+      !document.hidden &&
+      batch.value &&
+      !isTerminalStatus(batch.value.status) &&
+      !isIdleStatus(batch.value.status)
+    ) {
+      scheduleNextPoll()
+    } else {
+      pollingActive.value = false
+    }
   }, 3000)
 }
 
 async function pollServerState() {
-  await Promise.all([loadBatch(), loadItems()])
+  await Promise.all([loadBatch(), loadItems(true)])
 }
 
 function stopPolling() {
@@ -374,6 +465,20 @@ function isTerminalStatus(status: MusicImportBatchDetail['status']): boolean {
   return ['cancelled', 'completed', 'completedWithErrors', 'failed'].includes(status)
 }
 
+function isIdleStatus(status: MusicImportBatchDetail['status']): boolean {
+  return ['ready', 'paused', 'awaitingReview'].includes(status)
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopPolling()
+  } else if (!disposed && batch.value && !isTerminalStatus(batch.value.status) && !isIdleStatus(batch.value.status)) {
+    void pollServerState().then(() => {
+      if (!disposed) schedulePoll()
+    })
+  }
+}
+
 function shortId(value: string): string {
   return value.slice(0, 8).toUpperCase()
 }
@@ -384,7 +489,7 @@ function displayDirectory(relativeDirectory: string): string {
 
 function displayBatchSource(value: MusicImportBatchDetail): string {
   return value.sourceKind === 'browserStaging'
-    ? '浏览器上传暂存'
+    ? (value.folderUploadId ? `文件夹上传：${value.relativeDirectory}` : '浏览器上传暂存')
     : displayDirectory(value.relativeDirectory)
 }
 
@@ -396,21 +501,38 @@ function itemStatusTone(status: MusicImportItemStatus) {
   return musicImportItemStatusTones[status]
 }
 
-function formatDate(value: string): string {
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  }).format(new Date(value))
+async function syncBatch(targetBatchId: string) {
+  stopPolling()
+  invalidatePendingReads()
+  batch.value = null
+  items.value = []
+  pageError.value = ''
+  activeAction.value = null
+  quickApplying.value = false
+  itemStatusFilter.value = ''
+  pagination.page = 1
+  pagination.total = 0
+  if (!targetBatchId) return
+  await loadAll()
+  if (!disposed && batchId.value === targetBatchId) {
+    schedulePoll()
+  }
 }
 
-onMounted(async () => {
-  await loadAll()
-  schedulePoll()
+watch(batchId, (nextBatchId, previousBatchId) => {
+  if (nextBatchId !== previousBatchId) {
+    void syncBatch(nextBatchId)
+  }
+})
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  void syncBatch(batchId.value)
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   stopPolling()
   invalidatePendingReads()
 })
@@ -429,40 +551,24 @@ onBeforeUnmount(() => {
   gap: 16px;
 }
 
-.back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 40px;
-  padding: 0;
-  color: rgba(255, 255, 255, 0.72);
-  background: none;
-  border: 0;
-  cursor: pointer;
-}
-
-.back-link:hover {
-  color: #fff;
-}
-
 .poll-state {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: rgba(255, 255, 255, 0.48);
+  color: var(--text-muted);
   font: 11px/1.2 'SF Mono', ui-monospace, monospace;
 }
 
 .poll-state span {
   width: 7px;
   height: 7px;
-  background: rgba(255, 255, 255, 0.32);
+  background: var(--text-muted);
   border-radius: 50%;
 }
 
 .poll-state--active span {
-  background: #34d399;
-  box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.1);
+  background: var(--el-color-success);
+  box-shadow: 0 0 0 4px var(--bg-notice-success);
 }
 
 .inline-notice,
@@ -472,9 +578,9 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 16px;
   padding: 12px 16px;
-  color: #fecaca;
-  background: rgba(127, 29, 29, 0.36);
-  border: 1px solid rgba(248, 113, 113, 0.34);
+  color: var(--text-danger);
+  background: var(--bg-notice-danger);
+  border: 1px solid var(--border-notice-danger);
   border-radius: var(--radius-md);
 }
 
@@ -483,21 +589,13 @@ onBeforeUnmount(() => {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 20px 28px;
   padding: 26px;
-  color: #fff;
-  background:
-    radial-gradient(circle at 95% 0%, rgba(34, 211, 238, 0.13), transparent 32%),
-    linear-gradient(150deg, rgba(79, 70, 229, 0.2), transparent 52%),
-    rgba(15, 23, 42, 0.58);
-  border: 1px solid rgba(129, 140, 248, 0.25);
+  color: var(--text-primary);
+  background: var(--bg-hero);
+  border: 1px solid var(--border-accent);
   border-radius: var(--radius-lg);
-  box-shadow: 0 18px 48px rgba(3, 7, 18, 0.3);
+  box-shadow: var(--shadow-card);
   backdrop-filter: blur(20px);
-}
-
-.eyebrow {
-  color: #9ca3ff;
-  font: 700 11px/1.2 'SF Mono', ui-monospace, monospace;
-  letter-spacing: 0.12em;
+  -webkit-backdrop-filter: blur(20px);
 }
 
 .title-line {
@@ -510,6 +608,7 @@ onBeforeUnmount(() => {
 
 .title-line h2 {
   margin: 0;
+  color: var(--text-primary);
   font-size: clamp(22px, 3vw, 30px);
   overflow-wrap: anywhere;
 }
@@ -517,7 +616,7 @@ onBeforeUnmount(() => {
 .batch-hero__main p {
   max-width: 720px;
   margin: 0;
-  color: rgba(255, 255, 255, 0.58);
+  color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -544,17 +643,17 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  color: rgba(255, 255, 255, 0.65);
+  color: var(--text-secondary);
   font-size: 13px;
 }
 
 .hero-progress__meta strong {
-  color: #fff;
+  color: var(--text-primary);
   font: 700 14px/1 'SF Mono', ui-monospace, monospace;
 }
 
 .hero-progress__bytes {
-  color: rgba(255, 255, 255, 0.42);
+  color: var(--text-muted);
   font: 11px/1.2 'SF Mono', ui-monospace, monospace;
   text-align: right;
 }
@@ -564,13 +663,13 @@ progress {
   height: 9px;
   overflow: hidden;
   appearance: none;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--bg-progress-track);
   border: 0;
   border-radius: 999px;
 }
 
 progress::-webkit-progress-bar {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--bg-progress-track);
 }
 
 progress::-webkit-progress-value {
@@ -587,10 +686,11 @@ progress::-moz-progress-bar {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   overflow: hidden;
-  background: rgba(15, 23, 42, 0.52);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
   backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 
 .metric {
@@ -598,7 +698,7 @@ progress::-moz-progress-bar {
   gap: 4px;
   min-width: 0;
   padding: 18px 20px;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  border-right: 1px solid var(--border-subtle);
 }
 
 .metric:last-child {
@@ -606,30 +706,30 @@ progress::-moz-progress-bar {
 }
 
 .metric > span {
-  color: rgba(255, 255, 255, 0.42);
+  color: var(--text-muted);
   font: 700 10px/1 'SF Mono', ui-monospace, monospace;
   letter-spacing: 0.12em;
 }
 
 .metric strong {
-  color: #fff;
+  color: var(--text-primary);
   font: 700 26px/1.2 'SF Mono', ui-monospace, monospace;
 }
 
 .metric small {
-  color: rgba(255, 255, 255, 0.56);
+  color: var(--text-secondary);
 }
 
 .metric--success strong {
-  color: #6ee7b7;
+  color: var(--text-success);
 }
 
 .metric--duplicate strong {
-  color: #67e8f9;
+  color: var(--text-cyan);
 }
 
 .metric--danger strong {
-  color: #fca5a5;
+  color: var(--text-danger);
 }
 
 .batch-error {
@@ -644,11 +744,12 @@ progress::-moz-progress-bar {
 
 .items-panel {
   overflow: hidden;
-  background: rgba(15, 23, 42, 0.52);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
-  box-shadow: 0 16px 44px rgba(3, 7, 18, 0.24);
+  box-shadow: var(--shadow-card);
   backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
 }
 
 .items-panel :deep(.el-card__body) {
@@ -661,12 +762,12 @@ progress::-moz-progress-bar {
   justify-content: space-between;
   gap: 18px;
   padding: 20px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .panel-toolbar h3 {
   margin: 5px 0 0;
-  color: #fff;
+  color: var(--text-primary);
   font-size: 18px;
 }
 
@@ -679,16 +780,6 @@ progress::-moz-progress-bar {
   width: 180px;
 }
 
-.items-table {
-  --el-table-bg-color: transparent;
-  --el-table-tr-bg-color: transparent;
-  --el-table-header-bg-color: rgba(255, 255, 255, 0.055);
-  --el-table-row-hover-bg-color: rgba(255, 255, 255, 0.065);
-  --el-table-border-color: rgba(255, 255, 255, 0.08);
-  --el-table-text-color: rgba(255, 255, 255, 0.82);
-  --el-table-header-text-color: rgba(255, 255, 255, 0.62);
-}
-
 .path-cell,
 .item-error {
   display: grid;
@@ -696,13 +787,13 @@ progress::-moz-progress-bar {
 }
 
 .path-cell strong {
-  color: rgba(255, 255, 255, 0.9);
+  color: var(--text-primary);
 }
 
 .path-cell span {
   max-width: 460px;
   overflow: hidden;
-  color: rgba(255, 255, 255, 0.42);
+  color: var(--text-muted);
   font: 11px/1.4 'SF Mono', ui-monospace, monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -710,22 +801,22 @@ progress::-moz-progress-bar {
 
 .mono-value,
 .muted-value {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--text-muted);
   font: 12px/1.4 'SF Mono', ui-monospace, monospace;
 }
 
 .track-result {
-  color: #6ee7b7;
+  color: var(--text-success);
   font: 12px/1.4 'SF Mono', ui-monospace, monospace;
 }
 
 .item-error strong {
-  color: #fca5a5;
+  color: var(--text-danger);
   font: 700 10px/1.2 'SF Mono', ui-monospace, monospace;
 }
 
 .item-error span {
-  color: rgba(254, 202, 202, 0.76);
+  color: var(--text-danger);
   font-size: 12px;
 }
 
@@ -733,9 +824,9 @@ progress::-moz-progress-bar {
   display: grid;
   place-items: center;
   min-height: 260px;
-  color: rgba(255, 255, 255, 0.62);
-  background: rgba(15, 23, 42, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-secondary);
+  background: var(--bg-panel-subtle);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
 }
 
@@ -757,7 +848,7 @@ progress::-moz-progress-bar {
   }
 
   .metric:nth-child(-n + 2) {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-bottom: 1px solid var(--border-subtle);
   }
 }
 

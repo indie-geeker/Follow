@@ -1,7 +1,9 @@
 import 'package:auto_route/auto_route.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/models/track.dart';
@@ -15,15 +17,16 @@ class AlbumsTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final albumsAsync = ref.watch(albumsProvider);
 
     return albumsAsync.when(
       data: (albums) {
         if (albums.isEmpty) {
-          return const AppStateView(
+          return AppStateView(
             kind: AppStateKind.emptyLibrary,
-            title: '暂无专辑',
-            description: '添加音乐后，专辑会自动整理在这里。',
+            title: l10n.get('noAlbums'),
+            description: l10n.get('noAlbumsDesc'),
           );
         }
 
@@ -50,9 +53,9 @@ class AlbumsTab extends ConsumerWidget {
       ),
       error: (error, stack) => AppStateView(
         kind: AppStateKind.failure,
-        title: '专辑加载失败',
-        description: '暂时无法读取专辑，请稍后重试。',
-        actionLabel: '重试',
+        title: l10n.get('albumsLoadFailed'),
+        description: l10n.get('albumsLoadFailedDesc'),
+        actionLabel: l10n.get('retry'),
         onAction: () => ref.read(albumsProvider.notifier).refresh(),
       ),
     );
@@ -90,10 +93,12 @@ class _AlbumCard extends StatelessWidget {
                     top: Radius.circular(16),
                   ),
                   child: coverUri != null
-                      ? Image.network(
-                          coverUri.toString(),
+                      ? CachedNetworkImage(
+                          imageUrl: coverUri.toString(),
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) =>
+                          memCacheWidth: 400,
+                          placeholder: (_, __) => _buildPlaceholder(context),
+                          errorWidget: (_, __, ___) =>
                               _buildPlaceholder(context),
                         )
                       : _buildPlaceholder(context),
@@ -118,7 +123,8 @@ class _AlbumCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    album.artist?.name ?? '未知艺术家',
+                    album.artist?.name ??
+                        AppLocalizations.of(context).get('unknownArtist'),
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: isDark
                           ? context.followTokens.textSecondary

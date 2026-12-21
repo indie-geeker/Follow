@@ -1,0 +1,476 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using Follow.Core.Interfaces;
+using Follow.Infrastructure.Options;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Follow.Infrastructure.Services;
+
+public sealed class TranscodingOptions
+{
+    public bool Enabled { get; set; } = true;
+    public string FfmpegExecutablePath { get; set; } = "ffmpeg";
+    public string? CacheDirectory { get; set; }
+    public long MaxCacheBytes { get; set; } = 4L * 1024 * 1024 * 1024;
+    public int MaxConcurrentJobs { get; set; } = 2;
+    public int FfmpegThreads { get; set; } = 2;
+    public int DisconnectGraceSeconds { get; set; } = 15;
+    public int JobTimeoutSeconds { get; set; } = 120;
+    public int MaxSourceDurationSeconds { get; set; } = 3600;
+}
+
+public sealed record TranscodedAudio(FileStream Stream, string ETag);
+
+public sealed class AudioTranscodeCache(
+    IOptions<TranscodingOptions> options,
+    StorageRuntimeSettings storageSettings,
+    LibraryRuntimeSettings library,
+    IStorageService storage,
+    ILogger<AudioTranscodeCache> logger) : BackgroundService
+{
+    public static IReadOnlyDictionary<string, int> Profiles { get; } =
+        new Dictionary<string, int>(StringComparer.Ordinal) { ["high"] = 256, ["medium"] = 192, ["low"] = 128 };
+    private readonly object _lock = new();
+    private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _slots = new(Math.Clamp(options.Value.MaxConcurrentJobs, 1, 8));
+    private readonly CancellationTokenSource _stopping = new();
+    private string? _directory;
+    private volatile bool _available;
+
+    public bool Available => _available;
+    public bool Enabled => options.Value.Enabled;
+
+    public bool ShouldTranscode(TrackAudioMedia media, string quality)
+    {
+        if (!Available || !Profiles.TryGetValue(quality, out var bitrate) ||
+            TryGetDemuxer(media.ContentType) == null ||
+            media.Facts.ExactDurationMilliseconds is not > 0 ||
+            media.Facts.ExactDurationMilliseconds > (long)options.Value.MaxSourceDurationSeconds * 1000)
+            return false;
+        return !(media.Facts.IsLossless == false && media.Facts.BitRateKbps is > 0 &&
+                 media.Facts.BitRateKbps <= bitrate && media.ContentType is "audio/mpeg" or "audio/aac" or "audio/mp4");
+    }
+
+    public async Task<TranscodedAudio?> TryOpenCachedAsync(TrackAudioMedia media, string quality, CancellationToken token)
+    {
+        var directory = _directory;
+        if (!Available || directory == null || !Profiles.ContainsKey(quality))
+            return null;
+        var source = media.ManagedObjectPath == null ? null :
+            await storage.GetObjectMetadataAsync(media.ManagedObjectPath, token)
+            ?? throw new FileNotFoundException("Audio source was removed.");
+        var version = source?.ETag ?? media.ETag;
+        if (string.IsNullOrEmpty(version) && media.Facts.ContentSha256 is { Length: > 0 } hash)
+            version = Convert.ToHexString(hash);
+        if (string.IsNullOrEmpty(version))
+            return null;
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"aac-lc-v1:{media.TrackId:N}:{media.ManagedObjectPath}:{version}:{source?.Length ?? media.KnownLength}:{quality}")));
+        var path = Path.Combine(directory, key + ".m4a");
+        lock (_lock)
+            return TryOpen(path, key);
+    }
+
+    private static string? TryGetDemuxer(string? contentType) => contentType switch
+    {
+        "audio/flac" or "audio/x-flac" => "flac",
+        "audio/wav" or "audio/x-wav" => "wav",
+        "audio/aiff" or "audio/x-aiff" => "aiff",
+        "audio/mpeg" => "mp3",
+        "audio/ogg" => "ogg",
+        "audio/mp4" or "audio/x-m4a" or "audio/m4a" => "mov",
+        "audio/aac" or "audio/x-aac" => "aac",
+        _ => null
+    };
+
+    public async Task<TranscodedAudio> OpenAsync(TrackAudioMedia media, string quality, CancellationToken token)
+    {
+        var source = media.ManagedObjectPath == null ? null :
+            await storage.GetObjectMetadataAsync(media.ManagedObjectPath, token)
+            ?? throw new FileNotFoundException("Audio source was removed.");
+        var version = source?.ETag ?? media.ETag;
+        if (string.IsNullOrEmpty(version) && media.Facts.ContentSha256 is { Length: > 0 } hash)
+            version = Convert.ToHexString(hash);
+        if (string.IsNullOrEmpty(version))
+            throw new IOException("Audio source lacks a version identifier.");
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"aac-lc-v1:{media.TrackId:N}:{media.ManagedObjectPath}:{version}:{source?.Length ?? media.KnownLength}:{quality}")));
+        var directory = _directory ?? throw new IOException("Audio cache is unavailable.");
+        var path = Path.Combine(directory, key + ".m4a");
+
+        Job job;
+        lock (_lock)
+        {
+            if (TryOpen(path, key) is { } cached) return cached;
+            if (!_jobs.TryGetValue(path, out job!))
+            {
+                if (_jobs.Count >= 16) throw new IOException("Audio transcode queue is full.");
+                job = new Job();
+                _jobs.Add(path, job);
+                job.Completion = GenerateAsync(media, source?.Length, source?.ETag, Profiles[quality], path, job.Cancellation.Token);
+                _ = job.Completion.ContinueWith(done =>
+                {
+                    _ = done.Exception;
+                    lock (_lock)
+                    {
+                        if (job.Waiters == 0)
+                        {
+                            CancelIdleTimerLocked(job);
+                            RemoveAndDisposeJobLocked(path, job);
+                        }
+                    }
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            else
+            {
+                CancelIdleTimerLocked(job);
+            }
+            job.Waiters++;
+        }
+
+        try
+        {
+            await job.Completion.WaitAsync(token);
+            lock (_lock)
+                return TryOpen(path, key) ?? throw new IOException("Transcode output is missing.");
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                if (--job.Waiters == 0)
+                {
+                    if (job.Completion.IsCompleted)
+                    {
+                        CancelIdleTimerLocked(job);
+                        RemoveAndDisposeJobLocked(path, job);
+                    }
+                    else
+                    {
+                        var graceSeconds = Math.Clamp(options.Value.DisconnectGraceSeconds, 0, 120);
+                        if (graceSeconds == 0)
+                        {
+                            RemoveJobLocked(path, job);
+                            TryCancel(job.Cancellation);
+                        }
+                        else
+                        {
+                            ScheduleIdleCancelLocked(path, job, TimeSpan.FromSeconds(graceSeconds));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private async Task GenerateAsync(TrackAudioMedia media, long? sourceLength, string? sourceETag,
+        int bitrate, string output, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.Value.JobTimeoutSeconds, 5, 600)));
+        var token = deadline.Token;
+        await _slots.WaitAsync(token);
+        var prefix = Path.Combine(Path.GetDirectoryName(output)!, Guid.NewGuid().ToString("N"));
+        var tempOutput = prefix + ".tmp";
+        var tempInput = prefix + ".source";
+        try
+        {
+            var input = media.FullFilePath;
+            if (input == null && storage is LocalFileStorageService local && media.ManagedObjectPath != null)
+                input = local.ResolveMediaPath(media.ManagedObjectPath);
+            if (input == null)
+            {
+                if (media.ManagedObjectPath == null || sourceLength is not (> 0 and <= 2147483648))
+                    throw new IOException("Audio source exceeds the transcode input limit.");
+                await using (var copy = new FileStream(tempInput, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
+                    await storage.CopyRangeToAsync(media.ManagedObjectPath, 0, sourceLength.Value, copy, token);
+                input = tempInput;
+            }
+
+            var demuxer = TryGetDemuxer(media.ContentType)
+                ?? throw new IOException("Audio source type is unsupported for transcoding.");
+            var ffmpegThreads = Math.Clamp(options.Value.FfmpegThreads, 1, 4)
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await RunFfmpegAsync([
+                "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-protocol_whitelist", "file", "-f", demuxer, "-i", input,
+                "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
+                "-t", options.Value.MaxSourceDurationSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-threads", ffmpegThreads, "-c:a", "aac", "-b:a", $"{bitrate}k", "-ar", "44100", "-ac", "2",
+                "-movflags", "+faststart", "-f", "ipod", tempOutput
+            ], token);
+            if (media.ManagedObjectPath != null)
+            {
+                var version = await storage.GetObjectMetadataAsync(media.ManagedObjectPath, token);
+                if (version?.Length != sourceLength || version?.ETag != sourceETag)
+                    throw new IOException("Audio source changed during transcoding.");
+            }
+            else
+            {
+                var source = new FileInfo(input);
+                if (!source.Exists || $"{source.Length:x}-{source.LastWriteTimeUtc.Ticks:x}" != media.ETag)
+                    throw new IOException("Audio source changed during transcoding.");
+            }
+            var info = new FileInfo(tempOutput);
+            if (!info.Exists || info.Length == 0 || info.Length > options.Value.MaxCacheBytes)
+                throw new IOException("Transcode output exceeds cache limits or is empty.");
+            token.ThrowIfCancellationRequested();
+            lock (_lock)
+            {
+                token.ThrowIfCancellationRequested();
+                TrimCache(incomingBytes: info.Length);
+                File.Move(tempOutput, output, overwrite: true);
+            }
+        }
+        finally
+        {
+            try
+            {
+                try { File.Delete(tempOutput); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                try { File.Delete(tempInput); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            finally { _slots.Release(); }
+        }
+    }
+
+    private static TranscodedAudio? TryOpen(string path, string key)
+    {
+        var fileInfo = new FileInfo(path);
+        if (!fileInfo.Exists) return null;
+        var now = DateTime.UtcNow;
+        if (now - fileInfo.LastWriteTimeUtc > TimeSpan.FromMinutes(5))
+        {
+            try { File.SetLastWriteTimeUtc(path, now); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return new TranscodedAudio(
+            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, true), key);
+    }
+
+    internal void TrimCache(long incomingBytes)
+    {
+        var files = new DirectoryInfo(_directory!).EnumerateFiles("*.m4a")
+            .Where(file => file.Name.Length == 68 && file.Name[..64].All(Uri.IsHexDigit))
+            .OrderBy(file => file.LastWriteTimeUtc).ToArray();
+        var total = files.Sum(file => file.Length) + incomingBytes;
+        foreach (var file in files)
+        {
+            if (total <= options.Value.MaxCacheBytes) break;
+            if (_jobs.ContainsKey(file.FullName)) continue;
+            var length = file.Length;
+            try
+            {
+                file.Delete();
+                total -= length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Could not delete expired transcode cache file {FileName}", file.Name);
+            }
+        }
+        if (total > options.Value.MaxCacheBytes && incomingBytes > 0)
+            throw new IOException("Audio cache is full.");
+    }
+
+    private void RemoveJobLocked(string path, Job job)
+    {
+        if (_jobs.TryGetValue(path, out var current) && ReferenceEquals(current, job))
+            _jobs.Remove(path);
+    }
+
+    private void RemoveAndDisposeJobLocked(string path, Job job)
+    {
+        RemoveJobLocked(path, job);
+        if (!job.Disposed)
+        {
+            job.Disposed = true;
+            job.Cancellation.Dispose();
+        }
+    }
+
+    private static void CancelIdleTimerLocked(Job job)
+    {
+        if (job.IdleCancelCts == null) return;
+        TryCancel(job.IdleCancelCts);
+        job.IdleCancelCts.Dispose();
+        job.IdleCancelCts = null;
+    }
+
+    private void ScheduleIdleCancelLocked(string path, Job job, TimeSpan graceDelay)
+    {
+        CancelIdleTimerLocked(job);
+        var idleCts = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
+        job.IdleCancelCts = idleCts;
+        _ = Task.Delay(graceDelay, idleCts.Token).ContinueWith(delayTask =>
+        {
+            if (delayTask.IsCanceled) return;
+            lock (_lock)
+            {
+                if (!ReferenceEquals(job.IdleCancelCts, idleCts)) return;
+                job.IdleCancelCts = null;
+                idleCts.Dispose();
+                if (job.Waiters == 0 && !job.Completion.IsCompleted)
+                {
+                    RemoveJobLocked(path, job);
+                    TryCancel(job.Cancellation);
+                }
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static void TryCancel(CancellationTokenSource cts)
+    {
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (!Enabled) return;
+        using var stopRegistration = stoppingToken.Register(() => _stopping.Cancel());
+        try
+        {
+            var settings = options.Value;
+            _directory = settings.CacheDirectory ?? Path.Combine(
+                storageSettings.Provider == StorageProviderKind.Local ? storageSettings.LocalRoot : Path.GetTempPath(),
+                "_follow_transcode_cache");
+            _directory = Path.GetFullPath(_directory);
+            if (library.IsDirectMode && Follow.Core.Services.MusicImportPathPolicy.IsWithinRoot(library.DirectRoot, _directory))
+                throw new IOException("Transcoding cache must be outside the read-only music library.");
+            Directory.CreateDirectory(_directory);
+            if (Follow.Core.Services.MusicImportPathPolicy.IsReparsePoint(new DirectoryInfo(_directory)))
+                throw new IOException("Transcoding cache cannot use a symbolic link.");
+            using (var probe = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
+            {
+                probe.CancelAfter(TimeSpan.FromSeconds(10));
+                var encoders = await RunFfmpegAsync(["-hide_banner", "-encoders"], probe.Token);
+                _available = encoders.Split('\n').Any(line =>
+                    line.TrimStart().Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1) == "aac");
+            }
+            if (!_available) return;
+            try
+            {
+                RunMaintenancePass(cleanAllStaleTemps: true);
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Startup transcode cache sweep encountered an error");
+            }
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(10));
+            do
+            {
+                try
+                {
+                    RunMaintenancePass();
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    logger.LogWarning(ex, "Transcode cache maintenance pass encountered an error; keeping transcoding active");
+                }
+            } while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Audio transcoding unavailable");
+        }
+        finally { _available = false; }
+    }
+
+    private async Task<string> RunFfmpegAsync(IEnumerable<string> arguments, CancellationToken token)
+    {
+        var start = new ProcessStartInfo(options.Value.FfmpegExecutablePath)
+        {
+            UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true
+        };
+        foreach (var arg in arguments) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start) ?? throw new IOException("Could not start ffmpeg.");
+        const int maxOutputBytes = 256 * 1024;
+        const int maxErrorBytes = 64 * 1024;
+        var stdout = ReadBoundedAsync(process.StandardOutput.BaseStream, maxOutputBytes, CancellationToken.None);
+        var stderr = ReadBoundedAsync(process.StandardError.BaseStream, maxErrorBytes, CancellationToken.None);
+        try
+        {
+            await process.WaitForExitAsync(token);
+            var result = await stdout;
+            var error = await stderr;
+            if (process.ExitCode != 0)
+            {
+                logger.LogWarning("ffmpeg exited with code {ExitCode}: {Error}", process.ExitCode, error[..Math.Min(error.Length, 512)]);
+                throw new IOException("Audio transcoding failed.");
+            }
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+            }
+            await process.WaitForExitAsync(CancellationToken.None);
+            await Task.WhenAll(stdout, stderr);
+            throw;
+        }
+    }
+
+    private static async Task<string> ReadBoundedAsync(Stream stream, int maxBytes, CancellationToken token)
+    {
+        using var retained = new MemoryStream(Math.Min(maxBytes, 16 * 1024));
+        var buffer = new byte[4096];
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, token);
+            if (read == 0) break;
+            var remaining = maxBytes - (int)retained.Length;
+            if (remaining > 0)
+                retained.Write(buffer, 0, Math.Min(remaining, read));
+        }
+        return Encoding.UTF8.GetString(retained.ToArray());
+    }
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        _stopping.Dispose();
+        _slots.Dispose();
+    }
+
+    internal void RunMaintenancePass(bool cleanAllStaleTemps = false)
+    {
+        if (string.IsNullOrEmpty(_directory)) return;
+        lock (_lock)
+        {
+            TrimCache(0);
+            var cutoff = cleanAllStaleTemps ? DateTime.UtcNow : DateTime.UtcNow.AddHours(-1);
+            foreach (var file in new DirectoryInfo(_directory).EnumerateFiles("*"))
+            {
+                if ((file.Extension is ".source" or ".tmp") &&
+                    Guid.TryParseExact(Path.GetFileNameWithoutExtension(file.Name), "N", out _) &&
+                    (cleanAllStaleTemps || file.LastWriteTimeUtc < cutoff))
+                {
+                    try
+                    {
+                        file.Delete();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        logger.LogWarning(ex, "Could not delete stale transcode temporary file {FileName}", file.Name);
+                    }
+                }
+            }
+        }
+    }
+
+    private sealed class Job
+    {
+        public CancellationTokenSource Cancellation { get; } = new();
+        public CancellationTokenSource? IdleCancelCts { get; set; }
+        public Task Completion { get; set; } = Task.CompletedTask;
+        public int Waiters { get; set; }
+        public bool Disposed { get; set; }
+    }
+}

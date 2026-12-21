@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/utils/duration_utils.dart';
@@ -116,7 +117,11 @@ class TrackTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${track.artist?.name ?? '未知艺术家'}${track.album != null ? ' · ${track.album!.title}' : ''}',
+                      track.missingSince != null
+                          ? AppLocalizations.of(
+                              context,
+                            ).get('missingTrackSource')
+                          : '${track.artist?.name ?? AppLocalizations.of(context).get('unknownArtist')}${track.album != null ? ' · ${track.album!.title}' : ''}',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -220,6 +225,7 @@ class TrackTile extends StatelessWidget {
         imageUrl: coverUri.toString(),
         width: size,
         height: size,
+        memCacheWidth: (size * 2).round(),
         fit: BoxFit.cover,
         placeholder: (context, url) => _buildPlaceholder(context, size),
         errorWidget: (context, url, error) => _buildPlaceholder(context, size),

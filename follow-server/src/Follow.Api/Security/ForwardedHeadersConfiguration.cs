@@ -14,11 +14,12 @@ public static class ForwardedHeadersConfiguration
 
     public static ForwardedHeadersOptions CreateOptions(IConfiguration configuration)
     {
+        var forwardLimit = configuration.GetValue<int?>("ForwardedHeaders:ForwardLimit") ?? 1;
         var options = new ForwardedHeadersOptions
         {
             ForwardedHeaders = ForwardedHeaders.XForwardedFor |
                                ForwardedHeaders.XForwardedProto,
-            ForwardLimit = 1
+            ForwardLimit = Math.Clamp(forwardLimit, 1, 10)
         };
         options.KnownIPNetworks.Clear();
         options.KnownProxies.Clear();

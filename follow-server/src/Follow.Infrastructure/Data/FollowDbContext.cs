@@ -23,8 +23,12 @@ public class FollowDbContext : DbContext
     public DbSet<StorageDeletionJob> StorageDeletionJobs => Set<StorageDeletionJob>();
     public DbSet<MusicImportBatch> MusicImportBatches => Set<MusicImportBatch>();
     public DbSet<MusicImportItem> MusicImportItems => Set<MusicImportItem>();
+    public DbSet<MusicImportFolderUpload> MusicImportFolderUploads => Set<MusicImportFolderUpload>();
+    public DbSet<MusicImportUploadFile> MusicImportUploadFiles => Set<MusicImportUploadFile>();
+    public DbSet<MusicImportUploadPart> MusicImportUploadParts => Set<MusicImportUploadPart>();
     public DbSet<MusicImportReviewGroup> MusicImportReviewGroups => Set<MusicImportReviewGroup>();
     public DbSet<TrackAudioRevision> TrackAudioRevisions => Set<TrackAudioRevision>();
+    public DbSet<LibrarySyncRun> LibrarySyncRuns => Set<LibrarySyncRun>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -50,6 +54,7 @@ public class FollowDbContext : DbContext
             entity.Property(e => e.DeviceName).HasMaxLength(64);
             entity.Property(e => e.ClientType).HasMaxLength(16);
             entity.Property(e => e.UserAgent).HasMaxLength(256);
+            entity.Property(e => e.IpAddress).HasMaxLength(64);
             entity.Property(e => e.Version).IsConcurrencyToken();
             entity.HasIndex(e => e.RefreshTokenHash).IsUnique();
             entity.HasIndex(e => new { e.UserId, e.RevokedAt });
@@ -85,6 +90,33 @@ public class FollowDbContext : DbContext
                 .IsUnique()
                 .HasDatabaseName("UX_MusicImportBatches_RequestedByUser_ClientRequestId");
             entity.HasIndex(e => new { e.Status, e.LeaseExpiresAt });
+        });
+
+        modelBuilder.Entity<MusicImportFolderUpload>(entity =>
+        {
+            entity.HasOne(e => e.Batch).WithOne(e => e.FolderUpload)
+                .HasForeignKey<MusicImportFolderUpload>(e => e.Id).OnDelete(DeleteBehavior.Cascade);
+            entity.Property(e => e.FolderName).HasMaxLength(128);
+            entity.Property(e => e.Version).IsConcurrencyToken();
+            entity.HasIndex(e => new { e.ClosedAt, e.CompletedAt, e.ExpiresAt });
+        });
+        modelBuilder.Entity<MusicImportUploadFile>(entity =>
+        {
+            entity.HasOne(e => e.Upload).WithMany(e => e.Files)
+                .HasForeignKey(e => e.UploadId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.Item).WithOne()
+                .HasForeignKey<MusicImportUploadFile>(e => e.Id).OnDelete(DeleteBehavior.Cascade);
+            entity.Property(e => e.RelativePath).HasMaxLength(1024);
+            entity.Property(e => e.Version).IsConcurrencyToken();
+            entity.HasIndex(e => new { e.UploadId, e.RelativePath }).IsUnique();
+        });
+        modelBuilder.Entity<MusicImportUploadPart>(entity =>
+        {
+            entity.HasOne(e => e.File).WithMany(e => e.Parts)
+                .HasForeignKey(e => e.FileId).OnDelete(DeleteBehavior.Cascade);
+            entity.Property(e => e.Sha256).HasMaxLength(64);
+            entity.Property(e => e.ObjectPath).HasMaxLength(1024);
+            entity.HasIndex(e => new { e.FileId, e.PartNumber }).IsUnique();
         });
 
         modelBuilder.Entity<MusicImportItem>(entity =>
@@ -161,6 +193,7 @@ public class FollowDbContext : DbContext
             entity.Property(e => e.MatchKind).HasConversion<string>().HasMaxLength(32);
             entity.Property(e => e.RecommendationExplanation).HasMaxLength(2048);
             entity.Property(e => e.FingerprintVersion).HasMaxLength(64);
+            entity.Property(e => e.ExpectedReplacementAudioVersion).HasMaxLength(64);
             entity.Property(e => e.ApplyErrorCode).HasMaxLength(64);
             entity.Property(e => e.ApplyErrorMessage).HasMaxLength(2048);
             entity.Property(e => e.Version).IsConcurrencyToken();
@@ -182,24 +215,63 @@ public class FollowDbContext : DbContext
                 .HasForeignKey(e => e.AlbumId)
                 .OnDelete(DeleteBehavior.SetNull);
 
+            entity.Property(e => e.AudioStorageKind)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .HasDefaultValue(AudioStorageKind.ManagedObject);
+            entity.Property(e => e.ExternalRelativePath).HasMaxLength(1024);
             entity.Property(e => e.ContentSha256).HasMaxLength(32);
             entity.Property(e => e.OriginalFileName).HasMaxLength(512);
             entity.Property(e => e.Codec).HasMaxLength(32);
             entity.Property(e => e.Container).HasMaxLength(32);
             entity.Property(e => e.FingerprintVersion).HasMaxLength(64);
-            entity.HasIndex(e => e.ContentSha256)
+            entity.HasIndex(e => e.ContentSha256, "UX_Tracks_ContentSha256")
                 .IsUnique()
                 .HasDatabaseName("UX_Tracks_ContentSha256")
-                .HasFilter("\"ContentSha256\" IS NOT NULL");
+                .HasFilter("\"ContentSha256\" IS NOT NULL AND \"AudioStorageKind\" = 'ManagedObject'");
+            entity.HasIndex(e => e.ContentSha256, "IX_Tracks_ContentSha256")
+                .HasDatabaseName("IX_Tracks_ContentSha256");
+            entity.HasIndex(e => e.ExternalRelativePath)
+                .IsUnique()
+                .HasDatabaseName("UX_Tracks_ExternalRelativePath")
+                .HasFilter("\"AudioStorageKind\" = 'ExternalLibrary' AND \"ExternalRelativePath\" IS NOT NULL");
+            entity.HasIndex(e => e.MissingSince)
+                .HasDatabaseName("IX_Tracks_MissingSince");
+            entity.HasIndex(e => new { e.CreatedAt, e.Id })
+                .HasDatabaseName("IX_Tracks_CreatedAt_Id");
+            entity.HasIndex(e => new { e.AlbumId, e.DiscNumber, e.TrackNumber })
+                .HasDatabaseName("IX_Tracks_AlbumId_DiscNumber_TrackNumber");
+            entity.HasIndex(e => e.ExactDurationMilliseconds)
+                .HasDatabaseName("IX_Tracks_ExactDurationMilliseconds");
             entity.HasIndex(e => new { e.FingerprintVersion, e.FingerprintAlgorithm });
         });
+
+        modelBuilder.Entity<LibrarySyncRun>(entity =>
+        {
+            entity.HasOne(e => e.RequestedByUser)
+                .WithMany()
+                .HasForeignKey(e => e.RequestedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.Property(e => e.Trigger).HasConversion<string>().HasMaxLength(32);
+            entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(32).IsConcurrencyToken();
+            entity.Property(e => e.ErrorSummary).HasMaxLength(2048);
+            entity.Property(e => e.FailureDetailsJson).HasColumnType("jsonb");
+            entity.HasIndex(e => e.CreatedAt);
+            entity.HasIndex(e => e.Status);
+            entity.HasIndex(e => e.Status, "UX_LibrarySyncRuns_Queued")
+                .IsUnique().HasFilter("\"Status\" = 'Queued'");
+        });
+
+        modelBuilder.Entity<Track>().Property(track => track.MetadataLocked).IsConcurrencyToken();
+        modelBuilder.Entity<Track>().Property(track => track.FilePath).IsConcurrencyToken();
 
         modelBuilder.Entity<TrackAudioRevision>(entity =>
         {
             entity.HasOne(e => e.Track)
                 .WithMany(e => e.AudioRevisions)
                 .HasForeignKey(e => e.TrackId)
-                .OnDelete(DeleteBehavior.Restrict);
+                .OnDelete(DeleteBehavior.SetNull);
 
             entity.HasOne(e => e.ReviewGroup)
                 .WithMany(e => e.AudioRevisions)
@@ -233,6 +305,13 @@ public class FollowDbContext : DbContext
             entity.HasIndex(e => e.StorageDeletionJobId);
         });
 
+        // Artist
+        modelBuilder.Entity<Artist>(entity =>
+        {
+            entity.HasIndex(e => e.Name)
+                .HasDatabaseName("IX_Artists_Name");
+        });
+
         // Album
         modelBuilder.Entity<Album>(entity =>
         {
@@ -240,6 +319,9 @@ public class FollowDbContext : DbContext
                 .WithMany(a => a.Albums)
                 .HasForeignKey(e => e.ArtistId)
                 .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasIndex(e => new { e.ArtistId, e.Title })
+                .HasDatabaseName("IX_Albums_ArtistId_Title");
         });
 
         // Playlist
@@ -279,6 +361,12 @@ public class FollowDbContext : DbContext
                 .WithMany(t => t.PlayHistories)
                 .HasForeignKey(e => e.TrackId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(e => new { e.UserId, e.TrackId })
+                .IsUnique()
+                .HasDatabaseName("UX_PlayHistories_UserId_TrackId");
+            entity.HasIndex(e => new { e.UserId, e.PlayedAt })
+                .HasDatabaseName("IX_PlayHistories_UserId_PlayedAt");
         });
 
         // Favorite
@@ -383,6 +471,12 @@ public class FollowDbContext : DbContext
 
                 switch (entry.Entity)
                 {
+                    case MusicImportFolderUpload upload:
+                        upload.Version++;
+                        break;
+                    case MusicImportUploadFile uploadFile:
+                        uploadFile.Version++;
+                        break;
                     case MusicImportBatch batch:
                         batch.Version++;
                         break;

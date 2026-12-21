@@ -10,6 +10,7 @@ public class MusicImportReviewGroup : BaseEntity
     public MusicImportReviewStatus Status { get; set; } = MusicImportReviewStatus.Open;
     public MusicImportMatchKind MatchKind { get; set; } = MusicImportMatchKind.None;
     public Guid? ExistingTrackId { get; set; }
+    public string? ExpectedReplacementAudioVersion { get; set; }
     public Guid? RecommendedItemId { get; set; }
     public string? RecommendationExplanation { get; set; }
     public string? FingerprintVersion { get; set; }

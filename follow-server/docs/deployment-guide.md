@@ -1,6 +1,8 @@
 # Follow 家庭音乐服务部署指南
 
-本文描述当前仓库的本机 Compose 边界以及上线要求：仓库不再内置 TLS 网关；网页管理后台与 API 仍必须通过运维提供的 HTTPS origin 对外服务。PostgreSQL、Redis 与 MinIO 不作为家庭网络中的独立服务暴露。
+本文描述当前仓库的本机 Compose 边界以及上线要求：仓库不再内置 TLS 网关；网页管理后台与 API 仍必须通过运维提供的 HTTPS origin 对外服务。PostgreSQL 与 MinIO 不作为家庭网络中的独立服务暴露。
+
+> **Ubuntu 24 (`x86_64`) + 宝塔面板 / 本地跨架构预构建镜像部署与更新教程**，请直接参阅根目录文档：[docs/deployment.md](../../docs/deployment.md)（配合 `docker-compose.release.yml` 与 `scripts/build-release-images.sh`）。
 
 ## 1. 网络边界
 
@@ -14,7 +16,7 @@
        |          Admin SPA
    API:5000（Docker 内网）
        |
- PostgreSQL / Redis / MinIO（Docker 内网）
+ PostgreSQL / MinIO（Docker 内网）
 
 Android Emulator Debug -- HTTP 10.0.2.2:5050 --> API
 ```
@@ -25,7 +27,6 @@ Android Emulator Debug -- HTTP 10.0.2.2:5050 --> API
 |---|---:|---|
 | API | `127.0.0.1:5050` | 本机诊断与 Android Emulator Debug |
 | PostgreSQL | 无宿主机端口 | 通过 `docker compose exec postgres ...` 维护 |
-| Redis | 无宿主机端口 | 通过 `docker compose exec redis ...` 维护 |
 | Admin | `127.0.0.1:3000` | 本机管理后台；Nginx 将 `/api/*` 代理到内部 API |
 | MinIO API / Console | 无 | 仅 API 容器访问 |
 
@@ -61,13 +62,13 @@ JWT_SECRET=至少32字符的高熵随机值
 
 ADMIN_USERNAME=admin
 ADMIN_EMAIL=admin@example.com
-ADMIN_PASSWORD=同时包含大小写字母数字和特殊字符的强密码
+ADMIN_PASSWORD=6至128个字符且不含空白或控制字符的密码
 
 MINIO_ROOT_USER=follow
 MINIO_ROOT_PASSWORD=使用随机生成的对象存储强密码
 ```
 
-Admin 与 API 共享 `internal` web 网络，Admin Nginx 只代理 `/api/*`；API、PostgreSQL、Redis 与 MinIO 共享独立的 `internal` data 网络。宿主机端口显式绑定 `127.0.0.1`，不能改成 `0.0.0.0` 作为上线捷径。若生产代理提供 `X-Forwarded-*`，只将该代理的确定地址或专用网络加入 `ForwardedHeaders` 信任列表。
+Admin 与 API 共享 `internal` web 网络，Admin Nginx 只代理 `/api/*`；API、PostgreSQL 与 MinIO 共享独立的 `internal` data 网络。宿主机端口显式绑定 `127.0.0.1`，不能改成 `0.0.0.0` 作为上线捷径。若生产代理提供 `X-Forwarded-*`，只将该代理的确定地址或专用网络加入 `ForwardedHeaders` 信任列表。
 
 不要提交 `.env`。环境管理员密码是启动配置的权威值；修改后重启 API 会使环境管理员的数据库密码同步更新。
 
@@ -78,10 +79,12 @@ Admin 与 API 共享 `internal` web 网络，Admin Nginx 只代理 `/api/*`；AP
 ```bash
 docker compose config --quiet
 bash scripts/verify-docker-config.sh
-docker compose build api admin
+docker compose build api admin minio
 ```
 
 任何一步失败都应停止，不要继续迁移。
+
+MinIO 社区镜像仓库当前无法公开拉取，项目通过 `docker/minio/Dockerfile` 构建官方 `RELEASE.2025-10-15T17-29-55Z` 源码。源码归档校验 SHA-256，构建与运行基础镜像固定摘要，并保留上游 LICENSE/NOTICE。首次构建需要访问 GitHub、Go 模块代理和 Alpine 软件源，耗时会增加；后续复用 Docker 构建缓存。根目录、开发依赖与后端独立 Compose 使用同一构建配置，现有 MinIO 数据卷继续挂载在 `/data`。
 
 ## 5. 备份现有数据库
 
@@ -111,7 +114,7 @@ docker run --rm -v "$PWD/.local-backups:/backups:ro" postgres:18 pg_restore --li
 按依赖顺序执行：
 
 ```bash
-docker compose up -d postgres redis minio
+docker compose up -d postgres minio
 docker compose ps
 docker compose up -d api
 docker compose logs --tail=200 api
@@ -134,7 +137,7 @@ docker compose ps
 - 把请求转发到 `127.0.0.1:3000`，由 Admin Nginx 继续分流静态页面和 `/api/*`；
 - 保留 Range、Authorization、Cookie 与请求体流，不缓存认证 API 或音频响应；
 - 只在明确配置可信代理后传递并信任 `X-Forwarded-For` / `X-Forwarded-Proto`；
-- 禁止从公网直接连接 `3000`、`5050`、PostgreSQL、Redis 或 MinIO。
+- 禁止从公网直接连接 `3000`、`5050`、PostgreSQL 或 MinIO。
 
 Release App 只接受 HTTPS，不安装或注入仓库私有 CA。证书部署、续期和回滚由选定的生产网关负责。
 
@@ -144,7 +147,8 @@ Release App 只接受 HTTPS，不安装或注入仓库私有 CA。证书部署�
 
 ```bash
 docker compose ps
-curl --fail http://127.0.0.1:5050/health
+curl --fail http://127.0.0.1:5050/health/ready
+curl --fail http://127.0.0.1:3000/health
 curl --fail --head http://127.0.0.1:3000/
 ```
 

@@ -19,6 +19,7 @@ public class MetadataWriteContractTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task TagLibExtractor_ReturnsNormalizedQualityFactsAndExactDuration()
     {
         await using var fixture = await GeneratedAudioFixture.CreateAsync();
@@ -44,6 +45,7 @@ public class MetadataWriteContractTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task TagLibExtractor_HandlesGeneratedM4aCodecListContainingNullEntry()
     {
         await using var fixture = await GeneratedAudioFixture.CreateAsync();

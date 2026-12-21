@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/history_provider.dart';
 import 'package:follow/data/providers/api_provider.dart';
@@ -17,48 +18,71 @@ class RecentlyPlayedView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final historyAsync = ref.watch(historyProvider);
     return historyAsync.when(
       data: (tracks) {
         if (tracks.isEmpty) {
-          return AppStateView(
-            kind: AppStateKind.nothingPlaying,
-            title: '暂无播放记录',
-            description: '从音乐库挑一首喜欢的歌开始播放',
-            actionLabel: '进入音乐库',
-            onAction: onBrowseLibrary,
+          return RefreshIndicator(
+            onRefresh: () => ref.refresh(historyProvider.future),
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: AppStateView(
+                    kind: AppStateKind.nothingPlaying,
+                    title: l10n.get('noPlayHistory'),
+                    description: l10n.get('noPlayHistoryDesc'),
+                    actionLabel: l10n.get('browseLibrary'),
+                    onAction: onBrowseLibrary,
+                  ),
+                ),
+              ),
+            ),
           );
         }
-        return ListView.builder(
-          padding: EdgeInsets.zero,
-          itemCount: tracks.length + 1,
-          itemBuilder: (context, index) {
-            if (index == 0) {
-              return PlayAllTile(
-                count: tracks.length,
-                onTap: () {
-                  ref.read(audioPlayerServiceProvider).playAll(tracks);
+        return RefreshIndicator(
+          onRefresh: () => ref.refresh(historyProvider.future),
+          child: ListView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.zero,
+            itemCount: tracks.length + 1,
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return PlayAllTile(
+                  count: tracks.length,
+                  onTap: () {
+                    ref.read(audioPlayerServiceProvider).playAll(tracks);
+                  },
+                );
+              }
+              final track = tracks[index - 1];
+              return SmartTrackTile(
+                track: track,
+                playlist: tracks,
+                removeLabel: l10n.get('removeFromHistory'),
+                onRemoveFromList: () async {
+                  try {
+                    final apiService = ref.read(apiServiceProvider);
+                    await apiService.removeFromHistory(track.id);
+                    ref.invalidate(historyProvider);
+                    if (!context.mounted) return;
+                    SnackBarHelper.showSuccess(
+                      context,
+                      l10n.get('removedFromHistory'),
+                    );
+                  } catch (_) {
+                    if (!context.mounted) return;
+                    SnackBarHelper.showError(
+                      context,
+                      l10n.get('operationFailed'),
+                    );
+                  }
                 },
               );
-            }
-            final track = tracks[index - 1];
-            return SmartTrackTile(
-              track: track,
-              playlist: tracks,
-              onRemoveFromList: () async {
-                try {
-                  final apiService = ref.read(apiServiceProvider);
-                  await apiService.removeFromHistory(track.id);
-                  ref.invalidate(historyProvider);
-                  if (!context.mounted) return;
-                  SnackBarHelper.showSuccess(context, '已移出最近播放');
-                } catch (e) {
-                  if (!context.mounted) return;
-                  SnackBarHelper.showError(context, '操作失败: $e');
-                }
-              },
-            );
-          },
+            },
+          ),
         );
       },
       loading: () => const Padding(
@@ -67,9 +91,9 @@ class RecentlyPlayedView extends ConsumerWidget {
       ),
       error: (e, _) => AppStateView(
         kind: AppStateKind.failure,
-        title: '播放记录加载失败',
-        description: '暂时无法读取最近播放记录，请稍后重试。',
-        actionLabel: '重试',
+        title: l10n.get('historyLoadFailed'),
+        description: l10n.get('historyLoadFailedDesc'),
+        actionLabel: l10n.get('retry'),
         onAction: () => ref.invalidate(historyProvider),
       ),
     );

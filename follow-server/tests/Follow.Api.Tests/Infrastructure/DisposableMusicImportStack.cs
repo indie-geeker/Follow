@@ -152,7 +152,8 @@ internal sealed class DisposableMusicImportStack : IAsyncDisposable
                     .WithBucket(_bucketName)
                     .WithObject(objectPath));
             }
-            await minio.RemoveBucketAsync(new RemoveBucketArgs().WithBucket(_bucketName));
+            if (await minio.BucketExistsAsync(new BucketExistsArgs().WithBucket(_bucketName)))
+                await minio.RemoveBucketAsync(new RemoveBucketArgs().WithBucket(_bucketName));
         }
 
         await DropDatabaseAsync(_adminConnectionString, _databaseName);

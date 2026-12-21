@@ -43,7 +43,7 @@ public class MusicImportSourceReaderTests
             MusicImportScannerTests.EnabledSettings(root.Path),
             new SourceReaderStorage());
 
-        await Assert.ThrowsAsync<ArgumentException>(() => reader.OpenReadAsync(
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => reader.OpenReadAsync(
             new MusicImportSourceSnapshot(
                 MusicImportSourceKind.MountedDirectory, "../outside.mp3", 1, DateTime.UtcNow, null)));
         await Assert.ThrowsAsync<InvalidOperationException>(() => reader.OpenReadAsync(

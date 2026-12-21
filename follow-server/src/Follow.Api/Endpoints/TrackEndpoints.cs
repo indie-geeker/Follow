@@ -1,10 +1,15 @@
 using System.Security.Claims;
 using Follow.Api.RateLimiting;
 using Follow.Api.Media;
+using Follow.Api.Uploads;
+using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Core.Models;
+using Follow.Infrastructure.Options;
 using Follow.Infrastructure.Services;
 using Follow.Shared.Constants;
+using Follow.Shared.DTOs;
 
 namespace Follow.Api.Endpoints;
 
@@ -25,11 +30,17 @@ public static class TrackEndpoints
             .WithDescription("Get a track by ID")
             .RequireAuthorization();
 
+        group.MapPost("/batch-lookup", BatchLookupTracks)
+            .WithName("BatchLookupTracks")
+            .WithDescription("Batch lookup tracks by IDs (up to 100)")
+            .RequireAuthorization();
+
         group.MapMethods("/{id:guid}/stream", [HttpMethods.Get, HttpMethods.Head], StreamTrack)
             .WithName("StreamTrack")
             .WithDescription("Stream audio for playback")
             .RequireAuthorization()
-            .RequireRateLimiting(RateLimitPolicies.Stream);
+            .RequireRateLimiting(RateLimitPolicies.Stream)
+            .WithMetadata(ExemptFromGlobalApiRateLimitMetadata.ReadOnlyMedia);
 
         // Admin endpoints
         group.MapPost("/upload", UploadTrack)
@@ -37,6 +48,18 @@ public static class TrackEndpoints
             .WithDescription("Upload a new track (Admin only)")
             .RequireAuthorization(Policies.AdminOnly)
             .RequireRateLimiting(RateLimitPolicies.Upload)
+            .WithMaxRequestBodySize(UploadLimitConfiguration.MaxRequestBodyBytes)
+            .AddEndpointFilter(async (invocationContext, next) =>
+            {
+                var library = invocationContext.HttpContext.RequestServices.GetService<LibraryRuntimeSettings>();
+                if (library?.IsDirectMode == true)
+                {
+                    return Results.Conflict(ApiResponse.Error(
+                        409,
+                        "当前为直读音乐目录模式，不支持通过网页上传音频文件；请直接将音频放入只读音乐目录并执行同步。"));
+                }
+                return await next(invocationContext);
+            })
             .DisableAntiforgery();
 
         group.MapPost("/{id:guid}/cover", UploadCover)
@@ -63,6 +86,11 @@ public static class TrackEndpoints
             .WithDescription("Update track metadata (Admin only)")
             .RequireAuthorization(Policies.AdminOnly);
 
+        group.MapPost("/{id:guid}/unlock-metadata", UnlockTrackMetadata)
+            .WithName("UnlockTrackMetadata")
+            .WithDescription("Unlock manual metadata override lock on a direct-library track (Admin only)")
+            .RequireAuthorization(Policies.AdminOnly);
+
         group.MapDelete("/{id:guid}", DeleteTrack)
             .WithName("DeleteTrack")
             .WithDescription("Delete a track (Admin only)")
@@ -80,21 +108,36 @@ public static class TrackEndpoints
             .RequireAuthorization(Policies.AdminOnly);
 
         // Cover image endpoint
-        group.MapGet("/cover/{*path}", GetCoverImage)
+        group.MapMethods("/cover/{*path}", [HttpMethods.Get, HttpMethods.Head], GetCoverImage)
             .WithName("GetCoverImage")
             .WithDescription("Get cover image by path")
-            .AllowAnonymous();
+            .AllowAnonymous()
+            .RequireRateLimiting(RateLimitPolicies.Cover)
+            .WithMetadata(ExemptFromGlobalApiRateLimitMetadata.ReadOnlyMedia);
     }
 
     private static async Task<IResult> GetTracks(
+        ClaimsPrincipal principal,
         ITrackService trackService,
         int page = 1,
         int pageSize = 20,
         string? search = null,
         Guid? artistId = null,
-        Guid? albumId = null)
+        Guid? albumId = null,
+        bool includeMissing = false,
+        bool onlyMissing = false)
     {
-        var (tracks, totalCount) = await trackService.GetTracksAsync(page, pageSize, search, artistId, albumId);
+        var isAdmin = principal.IsInRole(Roles.Admin);
+        var filterOnlyMissing = onlyMissing && isAdmin;
+        var allowMissing = (includeMissing || onlyMissing) && isAdmin;
+        var (tracks, totalCount) = await trackService.GetTracksAsync(
+            page,
+            pageSize,
+            search,
+            artistId,
+            albumId,
+            allowMissing,
+            filterOnlyMissing);
         return Results.Ok(new
         {
             tracks,
@@ -105,24 +148,125 @@ public static class TrackEndpoints
         });
     }
 
-    private static async Task<IResult> GetTrackById(Guid id, ITrackService trackService)
+    private static async Task<IResult> BatchLookupTracks(
+        BatchTrackLookupRequest request,
+        ITrackService trackService,
+        CancellationToken cancellationToken)
+    {
+        if (request.Ids == null)
+            return Results.BadRequest(ApiResponse.Error(400, "ids 不能为空"));
+        var tracks = await trackService.GetTracksByIdsAsync(request.Ids, cancellationToken);
+        return Results.Ok(tracks);
+    }
+
+    private static async Task<IResult> UnlockTrackMetadata(
+        Guid id,
+        ITrackService trackService,
+        CancellationToken cancellationToken)
+    {
+        var unlocked = await trackService.UnlockTrackMetadataAsync(id, cancellationToken);
+        return unlocked ? Results.NoContent() : Results.NotFound();
+    }
+
+    private static async Task<IResult> GetTrackById(
+        Guid id, ITrackService trackService, ITrackMediaResolver mediaResolver, CancellationToken cancellationToken)
     {
         var track = await trackService.GetTrackByIdAsync(id);
+        if (track is { ExternalLyrics: true, MissingSince: null } &&
+            await mediaResolver.ResolveAudioAsync(id, cancellationToken) is { } media)
+            track = track with { AudioVersion = media.AudioVersion };
         return track == null ? Results.NotFound() : Results.Ok(track);
     }
 
     private static async Task<IResult> StreamTrack(
         Guid id,
-        ITrackService trackService,
-        IStorageService storageService)
+        ITrackMediaResolver mediaResolver,
+        IStorageService storageService,
+        [Microsoft.AspNetCore.Mvc.FromServices] AudioTranscodeCache transcoding,
+        HttpContext context,
+        CancellationToken cancellationToken,
+        string quality = "original",
+        string? expectedContentType = null,
+        string? expectedAudioVersion = null)
     {
-        var storedObject = await trackService.GetTrackObjectAsync(id);
-        if (storedObject == null)
+        if (quality != "original" && !AudioTranscodeCache.Profiles.ContainsKey(quality))
+            return Results.BadRequest(new { error = "Unknown audio quality profile." });
+
+        var media = await mediaResolver.ResolveAudioAsync(id, cancellationToken);
+        if (media == null)
             return Results.NotFound();
+
+        if (expectedAudioVersion != null && expectedAudioVersion != media.AudioVersion)
+            return Results.Conflict(new { error = "音频版本已更新，请刷新曲目信息后重试下载。" });
+
+        var convert = transcoding.ShouldTranscode(media, quality);
+        var actualType = convert ? "audio/mp4" : media.ContentType;
+        if (expectedContentType != null && expectedContentType != actualType)
+            return Results.Conflict(new { error = "Audio representation changed. Retry the download." });
+
+        context.Response.Headers["X-Follow-Audio-Profile"] = convert ? quality : "original";
+        context.Response.Headers["X-Follow-Transcoded"] = convert ? "true" : "false";
+        if (convert)
+        {
+            if (HttpMethods.IsHead(context.Request.Method))
+            {
+                try
+                {
+                    var cached = await transcoding.TryOpenCachedAsync(media, quality, cancellationToken);
+                    context.Response.Headers.CacheControl = "private, no-cache";
+                    context.Response.Headers.XContentTypeOptions = "nosniff";
+                    if (cached != null)
+                    {
+                        return Results.File(cached.Stream, "audio/mp4", enableRangeProcessing: true,
+                            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{cached.ETag}\""));
+                    }
+                    context.Response.Headers.AcceptRanges = "bytes";
+                    context.Response.ContentType = "audio/mp4";
+                    return Results.StatusCode(StatusCodes.Status200OK);
+                }
+                catch (FileNotFoundException)
+                {
+                    return Results.NotFound();
+                }
+            }
+            try
+            {
+                var file = await transcoding.OpenAsync(media, quality, cancellationToken);
+                context.Response.Headers.CacheControl = "private, no-cache";
+                context.Response.Headers.XContentTypeOptions = "nosniff";
+                return Results.File(file.Stream, "audio/mp4", enableRangeProcessing: true,
+                    entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{file.ETag}\""));
+            }
+            catch (FileNotFoundException)
+            {
+                return Results.NotFound();
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                ex is IOException or OperationCanceledException or System.ComponentModel.Win32Exception)
+            {
+                context.Response.Headers.Remove("X-Follow-Audio-Profile");
+                context.Response.Headers.Remove("X-Follow-Transcoded");
+                context.Response.Headers.RetryAfter = "5";
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+        }
+
+        if (media.StorageKind == AudioStorageKind.ExternalLibrary &&
+            !string.IsNullOrWhiteSpace(media.FullFilePath))
+        {
+            return new LocalFileStreamResult(
+                media.FullFilePath,
+                media.ContentType,
+                media.ETag);
+        }
+
+        if (string.IsNullOrWhiteSpace(media.ManagedObjectPath))
+            return Results.NotFound();
+
         return new StorageObjectResult(
             storageService,
-            storedObject.Path,
-            storedObject.ContentType);
+            media.ManagedObjectPath,
+            media.ContentType);
     }
 
     public static async Task<IResult> UploadTrack(
@@ -132,9 +276,16 @@ public static class TrackEndpoints
         IMusicImportService importService,
         MusicImportRuntimeSettings settings,
         AudioFingerprintCapabilityState fingerprintCapability,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [Microsoft.AspNetCore.Mvc.FromServices] LibraryRuntimeSettings? librarySettings = null)
     {
-        if (!fingerprintCapability.CanIngest(settings.Enabled))
+        if (librarySettings?.IsDirectMode == true)
+        {
+            return Results.Conflict(ApiResponse.Error(
+                409,
+                "当前为直读音乐目录模式，不支持通过网页上传音频文件；请直接将音频放入只读音乐目录并执行同步。"));
+        }
+        if (!fingerprintCapability.CanIngest(settings.IngestionEnabled))
         {
             return Results.Json(
                 new
@@ -153,10 +304,7 @@ public static class TrackEndpoints
         if (file.Length == 0)
             return Results.BadRequest(new { error = "No file uploaded" });
 
-        var allowedExtensions = new[] { ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a" };
-        var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
-        
-        if (!allowedExtensions.Contains(extension))
+        if (!Follow.Core.Services.AudioFilePolicy.TryGetCanonicalContentType(file.FileName, out _))
             return Results.BadRequest(new { error = "Unsupported audio format" });
 
         await using var stream = file.OpenReadStream();
@@ -187,35 +335,27 @@ public static class TrackEndpoints
 
     private static async Task<IResult> DeleteTrack(Guid id, ITrackService trackService)
     {
-        var success = await trackService.DeleteTrackAsync(id);
-        return success ? Results.NoContent() : Results.NotFound();
-    }
-
-    private static async Task<IResult> UploadCover(
-        Guid id,
-        IFormFile file,
-        ITrackService trackService)
-    {
-        if (file.Length == 0)
-            return Results.BadRequest(new { error = "No file uploaded" });
-
-        var allowedExtensions = new[] { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
-        var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
-        
-        if (!allowedExtensions.Contains(extension))
-            return Results.BadRequest(new { error = "Unsupported image format. Use JPG, PNG, WebP or GIF." });
-
         try
         {
-            await using var stream = file.OpenReadStream();
-            var coverUrl = await trackService.UploadTrackCoverAsync(id, stream, file.FileName, file.ContentType);
-            return Results.Ok(new { coverUrl });
+            var success = await trackService.DeleteTrackAsync(id);
+            return success ? Results.NoContent() : Results.NotFound();
         }
-        catch (ArgumentException ex)
+        catch (DomainConflictException exception)
         {
-            return Results.NotFound(new { error = ex.Message });
+            return Results.Conflict(ApiResponse.Error(409, exception.Message));
         }
     }
+
+    private static Task<IResult> UploadCover(
+        Guid id,
+        IFormFile file,
+        ITrackService trackService,
+        CancellationToken cancellationToken) =>
+        CoverUploadHelper.HandleUploadAsync(
+            file,
+            (stream, fileName, contentType) =>
+                trackService.UploadTrackCoverAsync(id, stream, fileName, contentType),
+            cancellationToken);
 
     private static async Task<IResult> UploadLyrics(
         Guid id,
@@ -224,6 +364,9 @@ public static class TrackEndpoints
     {
         if (file.Length == 0)
             return Results.BadRequest(new { error = "No file uploaded" });
+
+        if (file.Length > CoverUploadHelper.MaxLyricsBytes)
+            return Results.BadRequest(new { error = "Lyrics file exceeds maximum size of 1 MB." });
 
         var allowedExtensions = new[] { ".lrc", ".txt" };
         var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
@@ -237,7 +380,7 @@ public static class TrackEndpoints
             var lyricsUrl = await trackService.UploadTrackLyricsAsync(id, stream, file.FileName, file.ContentType);
             return Results.Ok(new { lyricsUrl });
         }
-        catch (ArgumentException ex)
+        catch (DomainNotFoundException ex)
         {
             return Results.NotFound(new { error = ex.Message });
         }
@@ -245,16 +388,32 @@ public static class TrackEndpoints
 
     private static async Task<IResult> GetLyrics(
         Guid id,
-        ITrackService trackService,
-        IStorageService storageService)
+        [Microsoft.AspNetCore.Mvc.FromServices] TrackLyricsService lyricsService,
+        IStorageService storageService,
+        HttpContext context,
+        CancellationToken cancellationToken)
     {
-        var storedObject = await trackService.GetLyricsObjectAsync(id);
-        if (storedObject == null)
-            return Results.NotFound();
-        return new StorageObjectResult(
-            storageService,
-            storedObject.Path,
-            storedObject.ContentType);
+        var (track, sidecar) = await lyricsService.ResolveAsync(id, cancellationToken);
+        if (sidecar != null)
+        {
+            context.Response.Headers.CacheControl = "private, no-cache";
+            context.Response.Headers["X-Follow-Lyrics-Format"] = sidecar.IsSynced ? "synced" : "plain";
+            var bytes = System.Text.Encoding.UTF8.GetBytes(sidecar.Content);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+            return Results.File(bytes, "text/plain; charset=utf-8",
+                entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{hash}\""));
+        }
+        if (track?.LyricsUrl == null)
+        {
+            if (track?.LyricsInstrumental == true)
+                context.Response.Headers["X-Follow-Lyrics-Format"] = "instrumental";
+            return track?.AudioStorageKind == AudioStorageKind.ExternalLibrary || track?.LyricsInstrumental == true
+                ? Results.NoContent() : Results.NotFound();
+        }
+        if (track.LyricsFormat != null)
+            context.Response.Headers["X-Follow-Lyrics-Format"] = track.LyricsFormat;
+        return new StorageObjectResult(storageService, track.LyricsUrl, "text/plain; charset=utf-8",
+            cacheControl: "private, no-cache");
     }
 
     private static async Task<IResult> GetTrackTags(Guid id, ITrackService trackService)
@@ -288,7 +447,11 @@ public static class TrackEndpoints
             _ => "application/octet-stream"
         };
         
-        return new StorageObjectResult(storageService, path, contentType);
+        return new StorageObjectResult(
+            storageService,
+            path,
+            contentType,
+            cacheControl: "public, max-age=86400");
     }
 }
 

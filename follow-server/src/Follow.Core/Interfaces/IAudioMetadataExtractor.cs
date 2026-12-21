@@ -25,4 +25,8 @@ public sealed record AudioMetadata(
     int? Channels = null,
     int? BitRateKbps = null,
     long? ExactDurationMilliseconds = null,
-    string? TimedLyrics = null);
+    string? TimedLyrics = null,
+    string? AlbumArtist = null,
+    int? TrackNumber = null,
+    int? DiscNumber = null,
+    int? Year = null);

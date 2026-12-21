@@ -87,7 +87,7 @@ public class MusicImportStateMachineTests
         Assert.False(MusicImportStateMachine.CanTransition(
             terminalStatus,
             MusicImportBatchStatus.Running));
-        Assert.Throws<InvalidOperationException>(() =>
+        Assert.ThrowsAny<InvalidOperationException>(() =>
             MusicImportStateMachine.EnsureTransition(
                 terminalStatus,
                 MusicImportBatchStatus.Running));

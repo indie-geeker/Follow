@@ -8,6 +8,8 @@ import 'package:follow/shared/widgets/desktop_player_bar.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/services/api/api_client.dart';
 import 'package:follow/data/providers/lyrics_provider.dart';
+import 'package:follow/data/providers/playlist_provider.dart';
+import 'package:follow/features/home/views/playlist_view.dart';
 import 'package:follow/features/player/lyrics_overlay.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/router/player_navigation.dart';
@@ -314,12 +316,24 @@ String _labelForDestination(
 // ============ Detail Pages ============
 
 @RoutePage()
-class PlaylistDetailPage extends StatelessWidget {
+class PlaylistDetailPage extends ConsumerWidget {
   const PlaylistDetailPage({@PathParam('id') required this.id, super.key});
   final String id;
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('播放列表')),
-    body: Center(child: Text('Playlist $id')),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final playlistName = ref.watch(
+      playlistDetailProvider(id).select((value) => value.value?.name),
+    );
+    return Scaffold(
+      appBar: AppBar(title: Text(playlistName ?? l10n.playlists)),
+      body: PlaylistView(
+        playlistId: id,
+        onDeleted: () {
+          if (context.mounted) context.router.maybePop();
+        },
+      ),
+    );
+  }
 }

@@ -59,6 +59,30 @@ export interface MusicImportCapabilities {
   fingerprintAlgorithm: number
   fingerprintErrorCode: string | null
   fingerprintErrorMessage: string | null
+  browserUploadsEnabled: boolean
+  canUpload: boolean
+  maximumUploadFileBytes: number
+}
+
+export interface MusicImportDirectory {
+  name: string
+  relativePath: string
+}
+
+export interface MusicImportDirectoryPage {
+  relativeDirectory: string
+  parentRelativeDirectory: string | null
+  directories: MusicImportDirectory[]
+  totalCount: number
+  page: number
+  pageSize: number
+  totalPages: number
+}
+
+export interface MusicImportDirectoryParams {
+  relativeDirectory: string
+  page: number
+  pageSize: number
 }
 
 export interface MusicImportPhaseProgress {
@@ -101,6 +125,7 @@ export type MusicImportDecisionKind =
   | 'keepExistingTrack'
   | 'treatAsSeparateRecording'
   | 'rejectDuplicate'
+  | 'skip'
   | 'defer'
 
 export type MusicImportMatchKind =
@@ -122,6 +147,7 @@ export interface MusicImportReviewSummary {
 }
 
 export interface MusicImportExistingTrack {
+  audioVersion?: string | null
   id: string
   title: string
   originalFileName: string | null
@@ -208,6 +234,7 @@ export interface MusicImportReviewPageParams {
 }
 
 export interface MusicImportReviewDecisionRequest {
+  expectedExistingAudioVersion?: string
   expectedVersion: number
   decisionKind: MusicImportDecisionKind
   selectedItemIds: string[]
@@ -248,6 +275,7 @@ export interface MusicImportBatchSummary {
   scanCompletedAt: string | null
   startedAt: string | null
   completedAt: string | null
+  folderUploadId?: string | null
 }
 
 export type MusicImportBatchDetail = MusicImportBatchSummary
@@ -417,4 +445,15 @@ export function completedMusicImportItems(progress: Pick<
     progress.skipped +
     progress.failed +
     progress.cancelled
+}
+
+export type MusicImportBulkStrategy = 'createAllConflictFree' | 'skipExactDuplicates'
+export interface MusicImportBulkResult {
+  created: number
+  skipped: number
+  unchanged: number
+  failed: number
+  lockedForApply: boolean
+  conflicts: { groupId: string; reason: string }[]
+  failures: { groupId: string; reason: string }[]
 }

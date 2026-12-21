@@ -4,6 +4,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
@@ -200,7 +201,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      '选择歌单',
+                      AppLocalizations.of(context).get('selectPlaylist'),
                       style: theme.textTheme.titleLarge?.copyWith(
                         color: tokens.textPrimary,
                         fontWeight: FontWeight.w800,
@@ -233,6 +234,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
   }
 
   Widget _buildBody(BuildContext context, PlayerPalette palette) {
+    final l10n = AppLocalizations.of(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return widget.playlists.when(
       loading: () => const Padding(
@@ -241,9 +243,9 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
       ),
       error: (_, __) => AppStateView(
         kind: AppStateKind.failure,
-        title: '歌单加载失败',
-        description: '暂时无法读取歌单，请稍后重试。',
-        actionLabel: widget.onRetry == null ? null : '重试',
+        title: l10n.get('playlistLoadFailed'),
+        description: l10n.get('playlistsDrawerLoadFailedDesc'),
+        actionLabel: widget.onRetry == null ? null : l10n.get('retry'),
         onAction: widget.onRetry,
       ),
       data: (playlists) {
@@ -339,7 +341,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
               child: Listener(
                 onPointerDown: (_) => _markInteractivePointer(),
                 child: _GalleryArrowButton(
-                  tooltip: '上一个歌单',
+                  tooltip: l10n.get('previousPlaylist'),
                   icon: Icons.chevron_left_rounded,
                   enabled: _focusedIndex > 0,
                   onPressed: () => _moveFocus(-1),
@@ -351,7 +353,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
               child: Listener(
                 onPointerDown: (_) => _markInteractivePointer(),
                 child: _GalleryArrowButton(
-                  tooltip: '下一个歌单',
+                  tooltip: l10n.get('nextPlaylist'),
                   icon: Icons.chevron_right_rounded,
                   enabled: _focusedIndex < playlists.length - 1,
                   onPressed: () => _moveFocus(1),
@@ -373,6 +375,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
   }
 
   Widget _buildEmptyContent(BuildContext context, PlayerPalette palette) {
+    final l10n = AppLocalizations.of(context);
     final tokens = context.followTokens;
     final panelColor = Color.alphaBlend(
       palette.secondary.withValues(alpha: 0.06),
@@ -407,7 +410,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '暂无歌单',
+                        l10n.get('noPlaylists'),
                         key: playlistGalleryEmptyTitleKey,
                         textAlign: TextAlign.center,
                         style: TextStyle(
@@ -419,7 +422,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        '创建歌单后，可以在这里快速切换播放来源。',
+                        l10n.get('noPlaylistsDesc'),
                         key: playlistGalleryEmptyDescriptionKey,
                         textAlign: TextAlign.center,
                         style: TextStyle(
@@ -463,12 +466,17 @@ class _PlaylistRecordCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
+    final trackCountText = l10n.format('trackCountShort', {
+      'count': '${playlist.trackCount}',
+    });
+    final separator = l10n.locale.languageCode == 'zh' ? '，' : ', ';
     final semanticLabel = [
-      '歌单：${playlist.name}',
-      '${playlist.trackCount} 首',
-      if (isCurrent) '当前播放歌单',
-    ].join('，');
+      l10n.format('playlistSemantic', {'name': playlist.name}),
+      trackCountText,
+      if (isCurrent) l10n.get('currentPlayingPlaylist'),
+    ].join(separator);
 
     final content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -498,7 +506,9 @@ class _PlaylistRecordCard extends StatelessWidget {
                 Listener(
                   onPointerDown: (_) => onControlPointerDown(),
                   child: Tooltip(
-                    message: '播放歌单 ${playlist.name}',
+                    message: l10n.format('playPlaylistTooltip', {
+                      'name': playlist.name,
+                    }),
                     child: Material(
                       color: theme.colorScheme.surface.withValues(alpha: 0.88),
                       shape: const CircleBorder(),
@@ -529,7 +539,7 @@ class _PlaylistRecordCard extends StatelessWidget {
               fontWeight: FontWeight.w700,
             ),
           ),
-          Text('${playlist.trackCount} 首', style: theme.textTheme.bodySmall),
+          Text(trackCountText, style: theme.textTheme.bodySmall),
         ],
       ),
     );

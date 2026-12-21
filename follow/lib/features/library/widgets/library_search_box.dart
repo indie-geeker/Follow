@@ -1,7 +1,10 @@
+import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/features/search/providers/search_provider.dart';
+import 'package:follow/router/app_router.dart';
 import 'package:follow/shared/widgets/track_tile.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/router/player_navigation.dart';
@@ -18,10 +21,24 @@ class _LibrarySearchBoxState extends ConsumerState<LibrarySearchBox> {
   final TextEditingController _controller = TextEditingController();
   final LayerLink _layerLink = LayerLink();
   final FocusNode _focusNode = FocusNode();
+  final Object _tapRegionGroupId = Object();
   OverlayEntry? _overlayEntry;
 
   @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(_onFocusChanged);
+  }
+
+  void _onFocusChanged() {
+    if (!_focusNode.hasFocus) {
+      _removeOverlay();
+    }
+  }
+
+  @override
   void dispose() {
+    _focusNode.removeListener(_onFocusChanged);
     _controller.dispose();
     _focusNode.dispose();
     _removeOverlay();
@@ -36,29 +53,44 @@ class _LibrarySearchBoxState extends ConsumerState<LibrarySearchBox> {
   }
 
   void _removeOverlay() {
-    _overlayEntry?.remove();
+    final entry = _overlayEntry;
     _overlayEntry = null;
+    entry?.remove();
+    entry?.dispose();
+  }
+
+  void _openFullSearch(String rawQuery) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return;
+    ref.read(searchQueryProvider.notifier).setQuery(trimmed);
+    _focusNode.unfocus();
+    _removeOverlay();
+    context.router.root.push(const SearchRoute());
   }
 
   OverlayEntry _createOverlayEntry() {
     return OverlayEntry(
-      builder: (context) {
+      builder: (overlayContext) {
         return Positioned(
           width: 300, // Fixed width for the popup
           child: CompositedTransformFollower(
             link: _layerLink,
             showWhenUnlinked: false,
             offset: const Offset(0, 52), // Position below the search box
-            child: Material(
-              elevation: 8,
-              borderRadius: BorderRadius.circular(12),
-              color: Colors.transparent,
-              child: _SearchResultsPopup(
-                query: _controller.text,
-                onClose: () {
-                  _focusNode.unfocus();
-                  _removeOverlay();
-                },
+            child: TapRegion(
+              groupId: _tapRegionGroupId,
+              child: Material(
+                elevation: 8,
+                borderRadius: BorderRadius.circular(12),
+                color: Colors.transparent,
+                child: _SearchResultsPopup(
+                  query: _controller.text,
+                  onClose: () {
+                    _focusNode.unfocus();
+                    _removeOverlay();
+                  },
+                  onViewAll: () => _openFullSearch(_controller.text),
+                ),
               ),
             ),
           ),
@@ -69,80 +101,92 @@ class _LibrarySearchBoxState extends ConsumerState<LibrarySearchBox> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    return CompositedTransformTarget(
-      link: _layerLink,
-      child: SizedBox(
-        width: 300,
-        height: context.followTokens.minimumTapTarget,
-        child: GlassPanel(
-          tier: GlassTier.standard,
-          borderRadius: BorderRadius.circular(context.followTokens.radiusInput),
-          child: TextField(
-            textAlignVertical: TextAlignVertical.center,
-            controller: _controller,
-            focusNode: _focusNode,
-            style: TextStyle(
-              color: isDark ? Colors.white : theme.colorScheme.onSurface,
-              fontSize: 14,
+    return TapRegion(
+      groupId: _tapRegionGroupId,
+      onTapOutside: (_) {
+        if (_focusNode.hasFocus || _overlayEntry != null) {
+          _focusNode.unfocus();
+          _removeOverlay();
+        }
+      },
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: SizedBox(
+          width: 300,
+          height: context.followTokens.minimumTapTarget,
+          child: GlassPanel(
+            tier: GlassTier.standard,
+            borderRadius: BorderRadius.circular(
+              context.followTokens.radiusInput,
             ),
-            decoration: InputDecoration(
-              hintText: '搜索音乐库...',
-              hintStyle: TextStyle(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.5)
-                    : theme.colorScheme.onSurfaceVariant,
-                fontSize: 13,
+            child: TextField(
+              textAlignVertical: TextAlignVertical.center,
+              controller: _controller,
+              focusNode: _focusNode,
+              style: TextStyle(
+                color: isDark ? Colors.white : theme.colorScheme.onSurface,
+                fontSize: 14,
               ),
-              prefixIcon: Icon(
-                Icons.search,
-                size: 20,
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.5)
-                    : theme.colorScheme.onSurfaceVariant,
+              decoration: InputDecoration(
+                hintText: l10n.get('searchLibraryHint'),
+                hintStyle: TextStyle(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.5)
+                      : theme.colorScheme.onSurfaceVariant,
+                  fontSize: 13,
+                ),
+                prefixIcon: Icon(
+                  Icons.search,
+                  size: 20,
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.5)
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+                suffixIcon: _controller.text.isNotEmpty
+                    ? IconButton(
+                        icon: Icon(
+                          Icons.clear,
+                          size: 16,
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.5)
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () {
+                          _controller.clear();
+                          _removeOverlay();
+                          setState(() {});
+                        },
+                      )
+                    : null,
+                contentPadding: const EdgeInsets.symmetric(
+                  vertical: 0,
+                  horizontal: 8,
+                ),
+                border: InputBorder.none,
+                isDense: true,
               ),
-              suffixIcon: _controller.text.isNotEmpty
-                  ? IconButton(
-                      icon: Icon(
-                        Icons.clear,
-                        size: 16,
-                        color: isDark
-                            ? Colors.white.withValues(alpha: 0.5)
-                            : theme.colorScheme.onSurfaceVariant,
-                      ),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                      onPressed: () {
-                        _controller.clear();
-                        _removeOverlay();
-                        setState(() {});
-                      },
-                    )
-                  : null,
-              contentPadding: const EdgeInsets.symmetric(
-                vertical: 0,
-                horizontal: 8,
-              ),
-              border: InputBorder.none,
-              isDense: true,
+              onChanged: (value) {
+                setState(() {}); // Rebuild to show/hide suffix icon
+                if (value.isNotEmpty) {
+                  _showOverlay();
+                  _overlayEntry?.markNeedsBuild();
+                } else {
+                  _removeOverlay();
+                }
+              },
+              onSubmitted: _openFullSearch,
+              onTap: () {
+                if (_controller.text.isNotEmpty) {
+                  _showOverlay();
+                }
+              },
             ),
-            onChanged: (value) {
-              setState(() {}); // Rebuild to show/hide suffix icon
-              if (value.isNotEmpty) {
-                _showOverlay();
-                // Iterate logic: ref.read(popupSearchTracksProvider(value)); handled by widget below
-                _overlayEntry?.markNeedsBuild();
-              } else {
-                _removeOverlay();
-              }
-            },
-            onTap: () {
-              if (_controller.text.isNotEmpty) {
-                _showOverlay();
-              }
-            },
           ),
         ),
       ),
@@ -153,11 +197,17 @@ class _LibrarySearchBoxState extends ConsumerState<LibrarySearchBox> {
 class _SearchResultsPopup extends ConsumerWidget {
   final String query;
   final VoidCallback onClose;
+  final VoidCallback onViewAll;
 
-  const _SearchResultsPopup({required this.query, required this.onClose});
+  const _SearchResultsPopup({
+    required this.query,
+    required this.onClose,
+    required this.onViewAll,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final resultsAsync = ref.watch(popupSearchTracksProvider(query));
@@ -193,7 +243,7 @@ class _SearchResultsPopup extends ConsumerWidget {
                 return Padding(
                   padding: const EdgeInsets.all(16),
                   child: Text(
-                    '未找到结果',
+                    l10n.get('noResults'),
                     style: TextStyle(
                       color: isDark
                           ? context.followTokens.textSecondary
@@ -203,34 +253,55 @@ class _SearchResultsPopup extends ConsumerWidget {
                 );
               }
               return Flexible(
-                child: ListView.separated(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  shrinkWrap: true,
-                  itemCount: tracks.length,
-                  separatorBuilder: (_, __) => Divider(
-                    height: 1,
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.05)
-                        : theme.colorScheme.outlineVariant.withValues(
-                            alpha: 0.5,
-                          ),
-                  ),
-                  itemBuilder: (context, index) {
-                    final track = tracks[index];
-                    return TrackTile(
-                      track: track,
-                      isPlaying: currentTrack?.id == track.id,
-                      onTap: () async {
-                        onClose();
-                        await playTrackAndOpenPlayer(
-                          context,
-                          play: () => ref
-                              .read(audioPlayerServiceProvider)
-                              .playAll(tracks, startIndex: index),
-                        );
-                      },
-                    );
-                  },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: ListView.separated(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        shrinkWrap: true,
+                        itemCount: tracks.length,
+                        separatorBuilder: (_, __) => Divider(
+                          height: 1,
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.05)
+                              : theme.colorScheme.outlineVariant.withValues(
+                                  alpha: 0.5,
+                                ),
+                        ),
+                        itemBuilder: (context, index) {
+                          final track = tracks[index];
+                          return TrackTile(
+                            track: track,
+                            isPlaying: currentTrack?.id == track.id,
+                            onTap: () async {
+                              final playFuture = playTrackAndOpenPlayer(
+                                context,
+                                play: () => ref
+                                    .read(audioPlayerServiceProvider)
+                                    .playAll(tracks, startIndex: index),
+                              );
+                              onClose();
+                              await playFuture;
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                    Divider(
+                      height: 1,
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : theme.colorScheme.outlineVariant,
+                    ),
+                    SizedBox(
+                      width: double.infinity,
+                      child: TextButton(
+                        onPressed: onViewAll,
+                        child: Text(l10n.get('viewAllResults')),
+                      ),
+                    ),
+                  ],
                 ),
               );
             },
@@ -241,7 +312,7 @@ class _SearchResultsPopup extends ConsumerWidget {
             error: (e, s) => Padding(
               padding: const EdgeInsets.all(16),
               child: Text(
-                '搜索失败',
+                l10n.get('searchFailed'),
                 style: TextStyle(color: theme.colorScheme.error),
               ),
             ),

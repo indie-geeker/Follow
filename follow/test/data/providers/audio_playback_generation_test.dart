@@ -317,7 +317,7 @@ void main() {
     },
   );
 
-  test('single-mode restart can be superseded after seek', () async {
+  test('single-mode natural completion restart can be superseded after seek', () async {
     final seekGate = Completer<void>();
     final seekStarted = Completer<void>();
     final harness = _PlaybackHarness(
@@ -333,20 +333,65 @@ void main() {
       _trackB,
     ]);
     harness.container.read(currentIndexProvider.notifier).setIndex(0);
-    harness.container.read(currentTrackProvider.notifier).setTrack(_trackA);
+    await harness.service.playTrack(_trackA);
 
-    final restart = harness.service.playNext();
+    harness.playerStates.add(PlayerState(false, ProcessingState.completed));
     await seekStarted.future;
     final latest = harness.service.playTrack(_trackB);
     seekGate.complete();
-    await Future.wait([restart, latest]);
+    await latest;
     await _flushAsync();
 
     expect(harness.seekPositions, [Duration.zero]);
     expect(harness.loadedSourceId, _trackB.id);
-    expect(harness.playbackSources, [_trackB.id]);
-    expect(harness.historyWrites, [_trackB.id]);
+    expect(harness.playbackSources, [_trackA.id, _trackB.id]);
+    expect(harness.historyWrites, [_trackA.id, _trackB.id]);
     expect(harness.container.read(currentTrackProvider), _trackB);
+  });
+
+  test('single-mode manual next and previous skip to adjacent tracks while natural completion loops', () async {
+    final harness = _PlaybackHarness(playMode: PlayMode.single);
+    addTearDown(harness.dispose);
+    harness.container.read(playQueueProvider.notifier).setQueue(const [
+      _trackA,
+      _trackB,
+      _trackC,
+    ]);
+    harness.container.read(currentIndexProvider.notifier).setIndex(0);
+    await harness.service.playTrack(_trackA);
+
+    // Natural completion in PlayMode.single loops the current track.
+    harness.playerStates.add(PlayerState(false, ProcessingState.completed));
+    await _flushAsync();
+    expect(harness.seekPositions, [Duration.zero]);
+    expect(harness.container.read(currentIndexProvider), 0);
+    expect(harness.container.read(currentTrackProvider), _trackA);
+
+    // Manual playNext skips to track B.
+    await harness.service.playNext();
+    expect(harness.container.read(currentIndexProvider), 1);
+    expect(harness.container.read(currentTrackProvider), _trackB);
+
+    // Manual playPrevious skips back to track A.
+    await harness.service.playPrevious();
+    expect(harness.container.read(currentIndexProvider), 0);
+    expect(harness.container.read(currentTrackProvider), _trackA);
+  });
+
+  test('playback failure preserves currentTrack so player can offer retry', () async {
+    final harness = _PlaybackHarness(
+      loadSource: (_, _) async {
+        throw StateError('network dropped');
+      },
+    );
+    addTearDown(harness.dispose);
+
+    await harness.service.playTrack(_trackA);
+    await _flushAsync();
+
+    expect(harness.container.read(currentTrackProvider), _trackA);
+    expect(harness.container.read(playbackFailureProvider), isNotNull);
+    expect(harness.reportedErrors, hasLength(1));
   });
 
   test(

@@ -4,11 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/providers/track_provider.dart';
-import 'package:follow/data/providers/audio_provider.dart';
-import 'package:follow/shared/widgets/track_tile.dart';
 import 'package:follow/features/search/providers/search_provider.dart';
-import 'package:follow/router/player_navigation.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
@@ -27,6 +25,15 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   final _focusNode = FocusNode();
 
   @override
+  void initState() {
+    super.initState();
+    final initialQuery = ref.read(searchQueryProvider);
+    if (initialQuery.isNotEmpty) {
+      _searchController.text = initialQuery;
+    }
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
     _focusNode.dispose();
@@ -38,16 +45,17 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final currentTrack = ref.watch(currentTrackProvider);
     final query = ref.watch(searchQueryProvider);
 
-    // Sync controller with provider if needed
-    if (_searchController.text != query) {
-      _searchController.text = query;
-      _searchController.selection = TextSelection.fromPosition(
-        TextPosition(offset: _searchController.text.length),
+    // Sync external query resets without interfering with active IME composition.
+    ref.listen<String>(searchQueryProvider, (previous, next) {
+      if (_searchController.value.composing.isValid) return;
+      if (_searchController.text == next) return;
+      _searchController.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
       );
-    }
+    });
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -85,73 +93,81 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       borderRadius: BorderRadius.circular(
                         context.followTokens.radiusCard,
                       ),
-                      child: TextField(
-                        controller: _searchController,
-                        focusNode: _focusNode,
-                        autofocus: true,
-                        style: TextStyle(
-                          color: isDark
-                              ? Colors.white
-                              : theme.colorScheme.onSurface,
-                          fontSize: 16,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: '搜索歌曲、艺术家或专辑...',
-                          hintStyle: TextStyle(
-                            color: isDark
-                                ? context.followTokens.textSecondary
-                                : theme.colorScheme.onSurfaceVariant,
-                          ),
-                          prefixIcon: Container(
-                            padding: const EdgeInsets.all(12),
-                            child: Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: [
-                                    context.followTokens.brandPrimary,
-                                    context.followTokens.brandSecondary,
-                                  ],
-                                ),
-                                borderRadius: BorderRadius.circular(8),
+                      child: ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _searchController,
+                        builder: (context, textValue, _) {
+                          return TextField(
+                            controller: _searchController,
+                            focusNode: _focusNode,
+                            autofocus: true,
+                            style: TextStyle(
+                              color: isDark
+                                  ? Colors.white
+                                  : theme.colorScheme.onSurface,
+                              fontSize: 16,
+                            ),
+                            decoration: InputDecoration(
+                              hintText: l10n.get('searchSongsHint'),
+                              hintStyle: TextStyle(
+                                color: isDark
+                                    ? context.followTokens.textSecondary
+                                    : theme.colorScheme.onSurfaceVariant,
                               ),
-                              child: const Icon(
-                                Icons.search_rounded,
-                                color: Colors.white,
-                                size: 18,
+                              prefixIcon: Container(
+                                padding: const EdgeInsets.all(12),
+                                child: Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        context.followTokens.brandPrimary,
+                                        context.followTokens.brandSecondary,
+                                      ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: const Icon(
+                                    Icons.search_rounded,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
+                                ),
+                              ),
+                              suffixIcon: textValue.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: Icon(
+                                        Icons.clear_rounded,
+                                        color: isDark
+                                            ? context.followTokens.textSecondary
+                                            : theme
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                      ),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        ref
+                                            .read(searchQueryProvider.notifier)
+                                            .clear();
+                                      },
+                                    )
+                                  : null,
+                              border: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 16,
                               ),
                             ),
-                          ),
-                          suffixIcon: _searchController.text.isNotEmpty
-                              ? IconButton(
-                                  icon: Icon(
-                                    Icons.clear_rounded,
-                                    color: isDark
-                                        ? context.followTokens.textSecondary
-                                        : theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                  onPressed: () {
-                                    _searchController.clear();
-                                    ref
-                                            .read(searchQueryProvider.notifier)
-                                            .state =
-                                        '';
-                                  },
-                                )
-                              : null,
-                          border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 16,
-                          ),
-                        ),
-                        onChanged: (value) {
-                          // Optional: Debounce here if needed, but strict state sync is simpler for now
-                          ref.read(searchQueryProvider.notifier).state = value;
-                        },
-                        onSubmitted: (value) {
-                          ref.read(searchQueryProvider.notifier).state = value
-                              .trim();
+                            onChanged: (value) {
+                              ref
+                                  .read(searchQueryProvider.notifier)
+                                  .setQuery(value);
+                            },
+                            onSubmitted: (value) {
+                              ref
+                                  .read(searchQueryProvider.notifier)
+                                  .setQuery(value.trim());
+                            },
+                          );
                         },
                       ),
                     ),
@@ -162,12 +178,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               // Results
               Expanded(
                 child: query.isEmpty
-                    ? const AppStateView(
+                    ? AppStateView(
                         kind: AppStateKind.noResults,
-                        title: '搜索音乐',
-                        description: '输入关键词搜索歌曲、艺术家或专辑',
+                        title: l10n.get('searchSongs'),
+                        description: l10n.get('searchSongsDesc'),
                       )
-                    : _buildSearchResults(ref, currentTrack, query),
+                    : _buildSearchResults(context, ref, l10n, query),
               ),
             ],
           ),
@@ -176,39 +192,69 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     );
   }
 
-  Widget _buildSearchResults(WidgetRef ref, currentTrack, String query) {
+  Widget _buildSearchResults(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+    String query,
+  ) {
     final resultsAsync = ref.watch(searchTracksProvider(query));
     return resultsAsync.when(
       data: (tracks) {
         if (tracks.isEmpty) {
           return AppStateView(
             kind: AppStateKind.noResults,
-            title: '未找到结果',
-            description: '没有找到 "$query" 相关的音乐',
-            actionLabel: '清除筛选',
+            title: l10n.get('noResults'),
+            description: l10n.format('noResultsForQuery', {'query': query}),
+            actionLabel: l10n.get('clearFilter'),
             onAction: () {
               _searchController.clear();
-              ref.read(searchQueryProvider.notifier).state = '';
+              ref.read(searchQueryProvider.notifier).clear();
             },
           );
         }
 
-        return ListView.builder(
-          padding: const EdgeInsets.only(bottom: 100),
-          itemCount: tracks.length,
-          itemBuilder: (context, index) {
-            final track = tracks[index];
-            return TrackTile(
-              track: track,
-              isPlaying: currentTrack?.id == track.id,
-              onTap: () => playTrackAndOpenPlayer(
-                context,
-                play: () => ref
-                    .read(audioPlayerServiceProvider)
-                    .playAll(tracks, startIndex: index),
-              ),
-            );
+        final notifier = ref.read(searchTracksProvider(query).notifier);
+        final hasMore = notifier.hasMore;
+        final hasLoadMoreError = notifier.hasLoadMoreError;
+        return NotificationListener<ScrollNotification>(
+          onNotification: (notification) {
+            if (notification.metrics.axis == Axis.vertical &&
+                notification.metrics.extentAfter < 400 &&
+                hasMore &&
+                !hasLoadMoreError) {
+              notifier.loadMore();
+            }
+            return false;
           },
+          child: ListView.builder(
+            padding: const EdgeInsets.only(bottom: 100),
+            itemCount: tracks.length + (hasMore ? 1 : 0),
+            itemBuilder: (context, index) {
+              if (index == tracks.length) {
+                if (hasLoadMoreError) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: TextButton.icon(
+                        onPressed: () => notifier.loadMore(retry: true),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: Text(l10n.get('retry')),
+                      ),
+                    ),
+                  );
+                }
+                return const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Center(
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                );
+              }
+              final track = tracks[index];
+              return SmartTrackTile(track: track, playlist: tracks);
+            },
+          ),
         );
       },
       loading: () => const Padding(
@@ -217,9 +263,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       ),
       error: (e, _) => AppStateView(
         kind: AppStateKind.failure,
-        title: '搜索失败',
-        description: '暂时无法完成搜索，请稍后重试。',
-        actionLabel: '重试',
+        title: l10n.get('searchFailed'),
+        description: l10n.get('searchFailedDesc'),
+        actionLabel: l10n.get('retry'),
         onAction: () => ref.invalidate(searchTracksProvider(query)),
       ),
     );

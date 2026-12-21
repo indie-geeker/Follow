@@ -1,6 +1,7 @@
 using System.Net.Mail;
 using System.Text;
 using System.Text.RegularExpressions;
+using Follow.Core.Exceptions;
 
 namespace Follow.Core.Services;
 
@@ -32,7 +33,7 @@ public static partial class UserCredentialPolicy
 
         if (!UsernamePattern().IsMatch(normalized))
         {
-            throw new ArgumentException(
+            throw new DomainValidationException(
                 $"用户名必须为 {MinimumUsernameLength}-{MaximumUsernameLength} 个字符，只能包含字母、数字、点、下划线或连字符，且必须以字母或数字开头和结尾");
         }
 
@@ -62,7 +63,7 @@ public static partial class UserCredentialPolicy
         }
         catch (FormatException)
         {
-            throw new ArgumentException("请输入有效的邮箱地址");
+            throw new DomainValidationException("请输入有效的邮箱地址");
         }
 
         return normalized;
@@ -74,21 +75,13 @@ public static partial class UserCredentialPolicy
             password.Length < MinimumPasswordLength ||
             password.Length > MaximumPasswordLength)
         {
-            throw new ArgumentException(
+            throw new DomainValidationException(
                 $"密码长度必须为 {MinimumPasswordLength}-{MaximumPasswordLength} 个字符");
         }
 
         if (password.Any(char.IsWhiteSpace) || password.Any(char.IsControl))
         {
-            throw new ArgumentException("密码不能包含空白或控制字符");
-        }
-
-        if (!password.Any(char.IsUpper) ||
-            !password.Any(char.IsLower) ||
-            !password.Any(char.IsDigit) ||
-            !password.Any(character => !char.IsLetterOrDigit(character)))
-        {
-            throw new ArgumentException("密码必须同时包含大写字母、小写字母、数字和特殊字符");
+            throw new DomainValidationException("密码不能包含空白或控制字符");
         }
     }
 

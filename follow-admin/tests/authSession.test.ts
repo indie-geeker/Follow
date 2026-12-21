@@ -129,6 +129,25 @@ test('login 401 does not attempt to refresh an absent browser session', async ()
   assert.equal(refreshCalls, 0)
 })
 
+test('logout 401 does not attempt to refresh an expired browser session', async () => {
+  let refreshCalls = 0
+  let expiredCalls = 0
+  const apiAdapter: AxiosAdapter = (config) => unauthorized(config)
+  const authAdapter: AxiosAdapter = async (config) => {
+    refreshCalls += 1
+    return ok(config)
+  }
+
+  const { api, setSessionExpiredHandler } = createHttpClient({ apiAdapter, authAdapter })
+  setSessionExpiredHandler(() => {
+    expiredCalls += 1
+  })
+
+  await assert.rejects(api.post('/api/auth/logout'))
+  assert.equal(refreshCalls, 0)
+  assert.equal(expiredCalls, 0)
+})
+
 test('login UI and store use the username-or-email identifier contract', () => {
   const store = readSource('stores/auth.ts')
   const login = readSource('views/auth/LoginView.vue')
@@ -250,6 +269,10 @@ test('startup restores the cookie session before mounting protected routes', () 
     main.indexOf('await authStore.restoreSession()') < main.indexOf("app.mount('#app')"),
     'session restore must finish before the application mounts'
   )
+  assert.ok(
+    main.indexOf('await router.isReady()') < main.indexOf('setSessionExpiredHandler('),
+    'session expired handler must register only after router is ready so deep-link URLs are preserved'
+  )
   assert.match(router, /authStore\.isRestored/)
   assert.match(router, /await authStore\.restoreSession\(\)/)
 })
@@ -265,4 +288,20 @@ test('logout awaits server revocation before clearing UI state', () => {
   assert.ok(logout.indexOf('await api.post') < logout.indexOf('clearSession()'))
   assert.match(layout, /async function handleCommand/)
   assert.match(layout, /await authStore\.logout\(\)/)
+})
+
+test('startup 401 before handler registration does not block later session expiration redirects', async () => {
+  let expiredCalls = 0
+  const apiAdapter: AxiosAdapter = (config) => unauthorized(config)
+  const authAdapter: AxiosAdapter = (config) => unauthorized(config)
+
+  const { api, setSessionExpiredHandler } = createHttpClient({ apiAdapter, authAdapter })
+  await assert.rejects(api.get('/api/auth/me'))
+
+  setSessionExpiredHandler(() => {
+    expiredCalls += 1
+  })
+
+  await assert.rejects(api.get('/api/tracks'))
+  assert.equal(expiredCalls, 1)
 })

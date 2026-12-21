@@ -34,3 +34,7 @@ public record UserDto(
     string? AvatarUrl,
     DateTime CreatedAt
 );
+
+public record AuthConfigDto(bool RegistrationEnabled);
+public record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+public record ResetPasswordRequest(string Password);

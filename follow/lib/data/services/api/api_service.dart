@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:follow/core/network/audio_quality.dart';
 import 'package:follow/data/models/user.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/core/network/media_url.dart';
@@ -16,9 +17,10 @@ abstract interface class AuthApi {
 }
 
 class ApiService implements AuthApi {
-  final Dio _dio;
+  final Dio? _overrideDio;
+  Dio get _dio => _overrideDio ?? ApiClient.instance;
 
-  ApiService({Dio? dio}) : _dio = dio ?? ApiClient.instance;
+  ApiService({Dio? dio}) : _overrideDio = dio;
 
   // ============ Auth ============
 
@@ -77,6 +79,22 @@ class ApiService implements AuthApi {
     await _dio.post('/api/auth/logout-all');
   }
 
+  Future<bool> isRegistrationEnabled() async {
+    final response = await _dio.get('/api/auth/config');
+    final data = _getData(response.data);
+    return data is Map && data['registrationEnabled'] == true;
+  }
+
+  Future<void> changePassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    await _dio.post(
+      '/api/auth/change-password',
+      data: {'currentPassword': currentPassword, 'newPassword': newPassword},
+    );
+  }
+
   // ============ Tracks ============
 
   Future<TrackListResponse> getTracks({
@@ -114,11 +132,92 @@ class ApiService implements AuthApi {
     return Track.fromJson(response.data);
   }
 
-  String getStreamUrl(String trackId) {
+  Future<List<Track>> batchLookupTracks(List<String> ids) async {
+    final uniqueIds = ids
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (uniqueIds.isEmpty) return const [];
+
+    const chunkSize = 100;
+    final tracks = <Track>[];
+    for (var offset = 0; offset < uniqueIds.length; offset += chunkSize) {
+      final end = offset + chunkSize > uniqueIds.length
+          ? uniqueIds.length
+          : offset + chunkSize;
+      final chunk = uniqueIds.sublist(offset, end);
+      final response = await _dio.post(
+        '/api/tracks/batch-lookup',
+        data: {'ids': chunk},
+      );
+      final data = _getData(response.data);
+      if (data is List) {
+        tracks.addAll(
+          data
+              .whereType<Map<String, dynamic>>()
+              .map(Track.fromJson),
+        );
+      }
+    }
+    return tracks;
+  }
+
+  String getStreamUrl(
+    String trackId, {
+    AudioQuality quality = AudioQuality.original,
+    String? expectedContentType,
+  }) {
     return resolveTrackStreamUri(
       trackId,
       apiBaseUrl: _dio.options.baseUrl,
+      quality: quality,
+      expectedContentType: expectedContentType,
     ).toString();
+  }
+
+  Future<List<AudioQuality>> getAudioQualities() async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/api/system/capabilities',
+    );
+    final transcoding = response.data?['transcoding'];
+    if (transcoding is! Map || transcoding['available'] != true) {
+      return [AudioQuality.original];
+    }
+    final profiles = transcoding['profiles'];
+    return [
+      AudioQuality.original,
+      if (profiles is List)
+        ...AudioQuality.values.where(
+          (quality) =>
+              quality != AudioQuality.original &&
+              profiles.contains(quality.name),
+        ),
+    ];
+  }
+
+  static const Duration transcodeProbeTimeout = Duration(seconds: 90);
+
+  Future<({AudioQuality quality, String? contentType})> getAudioRepresentation(
+    String trackId,
+    AudioQuality requested, {
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _dio.head<void>(
+      getStreamUrl(trackId, quality: requested),
+      cancelToken: cancelToken,
+      options: Options(receiveTimeout: transcodeProbeTimeout),
+    );
+    return (
+      quality: AudioQuality.parse(
+        response.headers.value('x-follow-audio-profile'),
+      ),
+      contentType: response.headers
+          .value('content-type')
+          ?.split(';')
+          .first
+          .trim(),
+    );
   }
 
   // ============ Artists ============
@@ -163,6 +262,29 @@ class ApiService implements AuthApi {
       data: {'name': name, if (description != null) 'description': description},
     );
     return Playlist.fromJson(response.data);
+  }
+
+  Future<void> updatePlaylist(
+    String id, {
+    required String name,
+    required String description,
+    required bool isPublic,
+  }) async {
+    await _dio.put(
+      '/api/playlists/$id',
+      data: {
+        'name': name,
+        'description': description.isEmpty ? null : description,
+        'isPublic': isPublic,
+      },
+    );
+  }
+
+  Future<void> reorderPlaylist(String id, List<String> trackIds) async {
+    await _dio.put(
+      '/api/playlists/$id/tracks/reorder',
+      data: {'trackIds': trackIds},
+    );
   }
 
   Future<void> deletePlaylist(String id) async {

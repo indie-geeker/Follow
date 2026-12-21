@@ -362,25 +362,22 @@ void main() {
       expect(ignored.needsCommit, isTrue);
     });
 
-    test('single mode leaves the complete intent unchanged', () {
+    test('single mode manual advance moves to the adjacent track', () {
       final intent = PlayerTrackIntent.initial(_trackA.id, queueIndex: 2);
 
-      final unchanged = intent.advance(
+      final advanced = intent.advance(
         queue: const [_trackA, _trackB, _trackA, _trackC],
         mode: PlayMode.single,
         shuffledIndices: const [],
         delta: 1,
       );
 
-      expect(identical(unchanged, intent), isTrue);
-      expect(unchanged.committedTrackId, _trackA.id);
-      expect(unchanged.displayedTrackId, _trackA.id);
-      expect(unchanged.desiredTrackId, _trackA.id);
-      expect(unchanged.committedQueueIndex, 2);
-      expect(unchanged.displayedQueueIndex, 2);
-      expect(unchanged.desiredQueueIndex, 2);
-      expect(unchanged.generation, 0);
-      expect(unchanged.needsCommit, isFalse);
+      expect(advanced.committedTrackId, _trackA.id);
+      expect(advanced.desiredTrackId, _trackC.id);
+      expect(advanced.committedQueueIndex, 2);
+      expect(advanced.desiredQueueIndex, 3);
+      expect(advanced.generation, 1);
+      expect(advanced.needsCommit, isTrue);
     });
 
     test('advance rejects a delta other than one step', () {

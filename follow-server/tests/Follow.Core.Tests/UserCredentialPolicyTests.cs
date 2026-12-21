@@ -61,25 +61,59 @@ public class UserCredentialPolicyTests
     [InlineData("abcdefghijklmnopqrstuvwxyz1234567")]
     public void NormalizeAndValidate_RejectsInvalidUsername(string username)
     {
-        Assert.Throws<ArgumentException>(() => UserCredentialPolicy.NormalizeAndValidate(
+        Assert.ThrowsAny<ArgumentException>(() => UserCredentialPolicy.NormalizeAndValidate(
             username,
             "member@example.com",
             "StrongPassword!2026"));
     }
 
     [Theory]
-    [InlineData("Aa1!b")]
     [InlineData("lowercaseonly!2026")]
     [InlineData("UPPERCASEONLY!2026")]
     [InlineData("NoDigitsHere!Pass")]
     [InlineData("NoSpecialHere2026")]
-    [InlineData("Has WhiteSpace!2026")]
-    public void NormalizeAndValidate_RejectsWeakPassword(string password)
+    [InlineData("abcdef")]
+    [InlineData("ABCDEF")]
+    [InlineData("123456")]
+    [InlineData("!!!!!!")]
+    public void NormalizeAndValidate_AcceptsPasswordWithoutCharacterMix(string password)
     {
-        Assert.Throws<ArgumentException>(() => UserCredentialPolicy.NormalizeAndValidate(
+        var result = UserCredentialPolicy.NormalizeAndValidate(
+            "member",
+            "member@example.com",
+            password);
+
+        Assert.Equal(password, result.Password);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Aa1!b")]
+    [InlineData("Has WhiteSpace!2026")]
+    [InlineData("Has\tTab2026")]
+    [InlineData("Has\0Control2026")]
+    public void NormalizeAndValidate_RejectsInvalidPassword(string password)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => UserCredentialPolicy.NormalizeAndValidate(
             "member",
             "member@example.com",
             password));
+    }
+
+    [Fact]
+    public void NormalizeAndValidate_EnforcesMaximumPasswordLength()
+    {
+        var password = new string('a', UserCredentialPolicy.MaximumPasswordLength);
+        var result = UserCredentialPolicy.NormalizeAndValidate(
+            "member",
+            "member@example.com",
+            password);
+
+        Assert.Equal(password, result.Password);
+        Assert.ThrowsAny<ArgumentException>(() => UserCredentialPolicy.NormalizeAndValidate(
+            "member",
+            "member@example.com",
+            password + "a"));
     }
 
     [Theory]
@@ -88,7 +122,7 @@ public class UserCredentialPolicyTests
     [InlineData("@example.com")]
     public void NormalizeAndValidate_RejectsInvalidEmail(string email)
     {
-        Assert.Throws<ArgumentException>(() => UserCredentialPolicy.NormalizeAndValidate(
+        Assert.ThrowsAny<ArgumentException>(() => UserCredentialPolicy.NormalizeAndValidate(
             "member",
             email,
             "StrongPassword!2026"));

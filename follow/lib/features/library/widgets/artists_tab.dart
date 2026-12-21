@@ -1,7 +1,9 @@
 import 'package:auto_route/auto_route.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/models/track.dart';
@@ -15,15 +17,16 @@ class ArtistsTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final artistsAsync = ref.watch(artistsProvider);
 
     return artistsAsync.when(
       data: (artists) {
         if (artists.isEmpty) {
-          return const AppStateView(
+          return AppStateView(
             kind: AppStateKind.emptyLibrary,
-            title: '暂无艺术家',
-            description: '添加音乐后，艺术家会自动整理在这里。',
+            title: l10n.get('noArtists'),
+            description: l10n.get('noArtistsDesc'),
           );
         }
 
@@ -50,9 +53,9 @@ class ArtistsTab extends ConsumerWidget {
       ),
       error: (error, stack) => AppStateView(
         kind: AppStateKind.failure,
-        title: '艺术家加载失败',
-        description: '暂时无法读取艺术家，请稍后重试。',
-        actionLabel: '重试',
+        title: l10n.get('artistsLoadFailed'),
+        description: l10n.get('artistsLoadFailedDesc'),
+        actionLabel: l10n.get('retry'),
         onAction: () => ref.read(artistsProvider.notifier).refresh(),
       ),
     );
@@ -90,10 +93,13 @@ class _ArtistCard extends StatelessWidget {
                     top: Radius.circular(16),
                   ),
                   child: coverUri != null
-                      ? Image.network(
-                          coverUri.toString(),
+                      ? CachedNetworkImage(
+                          imageUrl: coverUri.toString(),
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) =>
+                          memCacheWidth: 400,
+                          placeholder: (_, __) =>
+                              _buildPlaceholder(context, initial),
+                          errorWidget: (_, __, ___) =>
                               _buildPlaceholder(context, initial),
                         )
                       : _buildPlaceholder(context, initial),

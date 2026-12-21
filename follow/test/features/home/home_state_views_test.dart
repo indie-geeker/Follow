@@ -74,15 +74,42 @@ void main() {
     expect(attempts, greaterThan(beforeRetry));
   });
 
-  testWidgets('non-empty favorites keep list and play-all behavior surfaces', (
+  testWidgets('non-empty favorites keep list and play-all behavior surfaces with pull-to-refresh', (
     tester,
   ) async {
     await _pump(tester, const FavoritesView(), [
       favoritesProvider.overrideWith((ref) async => const [_track]),
     ]);
 
+    expect(find.byType(RefreshIndicator), findsOneWidget);
     expect(find.byType(PlayAllTile), findsOneWidget);
     expect(find.byType(SmartTrackTile), findsOneWidget);
+  });
+
+  testWidgets('playlist and recently played views wire RefreshIndicator', (
+    tester,
+  ) async {
+    await _pump(tester, const PlaylistView(playlistId: 'playlist-1'), [
+      favoritesProvider.overrideWith((ref) async => const <Track>[]),
+      playlistDetailProvider('playlist-1').overrideWith(
+        (ref) async => const PlaylistDetail(
+          id: 'playlist-1',
+          name: 'List',
+          tracks: [_track],
+        ),
+      ),
+    ]);
+    expect(find.byType(RefreshIndicator), findsOneWidget);
+
+    await _pump(
+      tester,
+      RecentlyPlayedView(onBrowseLibrary: () {}),
+      [
+        favoritesProvider.overrideWith((ref) async => const <Track>[]),
+        historyProvider.overrideWith((ref) async => const [_track]),
+      ],
+    );
+    expect(find.byType(RefreshIndicator), findsOneWidget);
   });
 }
 

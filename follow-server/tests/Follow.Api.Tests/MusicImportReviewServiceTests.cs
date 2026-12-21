@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Infrastructure.Data;
 using Follow.Infrastructure.Services;
@@ -49,11 +50,11 @@ public class MusicImportReviewServiceTests
         var second = await SeedGroupAsync(context, false);
         var service = new MusicImportReviewService(context);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => service.SaveDecisionAsync(
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.SaveDecisionAsync(
             first.Group.Id,
             Guid.NewGuid(),
             new MusicImportReviewDecisionRequest(0, "createTrack", [])));
-        await Assert.ThrowsAsync<ArgumentException>(() => service.SaveDecisionAsync(
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.SaveDecisionAsync(
             first.Group.Id,
             Guid.NewGuid(),
             new MusicImportReviewDecisionRequest(
@@ -69,7 +70,7 @@ public class MusicImportReviewServiceTests
         var seeded = await SeedGroupAsync(context, false);
         var service = new MusicImportReviewService(context);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => service.SaveDecisionAsync(
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.SaveDecisionAsync(
             seeded.Group.Id,
             Guid.NewGuid(),
             new MusicImportReviewDecisionRequest(
@@ -95,7 +96,7 @@ public class MusicImportReviewServiceTests
         seeded.Group.MatchKind = MusicImportMatchKind.ExactSha256;
         await context.SaveChangesAsync();
 
-        var exception = await Assert.ThrowsAsync<ArgumentException>(() =>
+        var exception = await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             new MusicImportReviewService(context).SaveDecisionAsync(
                 seeded.Group.Id,
                 Guid.NewGuid(),
@@ -117,7 +118,7 @@ public class MusicImportReviewServiceTests
         var service = new MusicImportReviewService(context);
         await ConfirmCreateAsync(service, first);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.LockBatchAsync(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => service.LockBatchAsync(
             first.Batch.Id,
             Guid.NewGuid(),
             new MusicImportLockRequest([
@@ -126,7 +127,7 @@ public class MusicImportReviewServiceTests
             ])));
 
         await ConfirmCreateAsync(service, second);
-        await Assert.ThrowsAsync<ArgumentException>(() => service.LockBatchAsync(
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.LockBatchAsync(
             first.Batch.Id,
             Guid.NewGuid(),
             new MusicImportLockRequest([
@@ -199,6 +200,94 @@ public class MusicImportReviewServiceTests
             Assert.StartsWith("/api/admin/music-imports/items/", candidate.PreviewUrl);
             Assert.DoesNotContain(Path.GetTempPath(), candidate.PreviewUrl);
         });
+    }
+
+    [Fact]
+    public async Task BulkActionsOnlyCreateNewSinglesAndSkipAllExactCandidates()
+    {
+        await using var context = CreateContext();
+        var exact = await SeedGroupAsync(context, true);
+        var single = await AddGroupAsync(context, exact.Batch, false);
+        var ambiguous = await AddGroupAsync(context, exact.Batch, false);
+        var hash = Enumerable.Repeat((byte)0x3f, 32).ToArray();
+        exact.Group.ExistingTrack!.ContentSha256 = hash;
+        exact.Group.MatchKind = MusicImportMatchKind.ExactSha256;
+        exact.Items[0].ContentSha256 = hash;
+        exact.Items[1].ContentSha256 = new byte[32];
+        context.Remove(single.Items[1]);
+        await context.SaveChangesAsync();
+        var service = new MusicImportReviewService(context);
+        var actor = exact.Batch.RequestedByUserId;
+
+        await Assert.ThrowsAsync<DomainConflictException>(() => service.BulkDecideAsync(
+            exact.Batch.Id, actor, new("createAllConflictFree", ApplyIfConflictFree: true)));
+        var create = await service.BulkDecideAsync(exact.Batch.Id, actor, new("createAllConflictFree"));
+        Assert.Equal(1, create.Created);
+        Assert.Equal(2, create.Conflicts.Count);
+        Assert.Equal(MusicImportDecisionKind.CreateTrack, single.Items[0].Decision);
+        Assert.Null(ambiguous.Items[0].Decision);
+
+        Assert.Equal(0, (await service.BulkDecideAsync(exact.Batch.Id, actor, new("skipExactDuplicates"))).Skipped);
+        exact.Items[1].ContentSha256 = hash;
+        await context.SaveChangesAsync();
+        var skip = await service.BulkDecideAsync(exact.Batch.Id, actor, new("skipExactDuplicates"));
+        Assert.Equal(1, skip.Skipped);
+        Assert.All(exact.Items, item => Assert.Equal(MusicImportDecisionKind.Skip, item.Decision));
+    }
+
+    [Fact]
+    public async Task QuickImportConfirmsAndLocksAnAnalyzedConflictFreeBatch()
+    {
+        await using var context = CreateContext();
+        var single = await SeedGroupAsync(context, false);
+        context.Remove(single.Items[1]);
+        await context.SaveChangesAsync();
+
+        var result = await new MusicImportReviewService(context).BulkDecideAsync(
+            single.Batch.Id, single.Batch.RequestedByUserId, new("createAllConflictFree", ApplyIfConflictFree: true));
+
+        Assert.True(result.LockedForApply);
+        Assert.Equal(MusicImportBatchStatus.ReadyToApply, single.Batch.Status);
+        Assert.Equal(MusicImportReviewStatus.Locked, single.Group.Status);
+        Assert.Equal(single.Batch.RequestedByUserId, single.Group.ConfirmedByUserId);
+        Assert.Empty(await context.Tracks.ToListAsync());
+    }
+
+    [Fact]
+    public async Task DirectModeAndNonAwaitingBatchAndExactDuplicateCreate_AreRejected()
+    {
+        await using var context = CreateContext();
+        var seeded = await SeedGroupAsync(context, true);
+        var directSettings = new Follow.Infrastructure.Options.LibraryRuntimeSettings
+        {
+            Mode = Follow.Infrastructure.Options.LibraryModeKind.Direct,
+            DirectRoot = "/music"
+        };
+        var directService = new MusicImportReviewService(context, directSettings);
+
+        await Assert.ThrowsAsync<DomainConflictException>(() => directService.SaveDecisionAsync(
+            seeded.Group.Id,
+            seeded.Batch.RequestedByUserId,
+            new MusicImportReviewDecisionRequest(seeded.Group.Version, "keepExistingTrack", seeded.Items.Select(i => i.Id).ToArray())));
+        await Assert.ThrowsAsync<DomainConflictException>(() => directService.BulkDecideAsync(
+            seeded.Batch.Id,
+            seeded.Batch.RequestedByUserId,
+            new("createAllConflictFree")));
+
+        var managedService = new MusicImportReviewService(context);
+        seeded.Group.MatchKind = MusicImportMatchKind.ExactSha256;
+        await context.SaveChangesAsync();
+        await Assert.ThrowsAsync<DomainValidationException>(() => managedService.SaveDecisionAsync(
+            seeded.Group.Id,
+            seeded.Batch.RequestedByUserId,
+            new MusicImportReviewDecisionRequest(seeded.Group.Version, "createTrack", [seeded.Items[0].Id])));
+
+        seeded.Batch.Status = MusicImportBatchStatus.Cancelled;
+        await context.SaveChangesAsync();
+        await Assert.ThrowsAsync<DomainConflictException>(() => managedService.SaveDecisionAsync(
+            seeded.Group.Id,
+            seeded.Batch.RequestedByUserId,
+            new MusicImportReviewDecisionRequest(seeded.Group.Version, "keepExistingTrack", seeded.Items.Select(i => i.Id).ToArray())));
     }
 
     private static async Task ConfirmCreateAsync(

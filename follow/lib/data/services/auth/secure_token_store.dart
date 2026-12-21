@@ -43,10 +43,25 @@ class SecureTokenStore implements TokenStore {
   static const _tokensKey = 'follow.auth.tokens.v1';
   static const _deviceIdKey = 'follow.auth.device-id.v1';
 
+  bool _hasCachedTokens = false;
+  AuthTokenPair? _cachedTokens;
+  String? _cachedDeviceId;
+  int _revision = 0;
+
   @override
   Future<AuthTokenPair?> readTokens() async {
+    if (_hasCachedTokens) return _cachedTokens;
+
+    final readRevision = _revision;
     final encoded = await _storage.read(key: _tokensKey);
-    if (encoded == null) return null;
+    if (readRevision != _revision) {
+      return _hasCachedTokens ? _cachedTokens : readTokens();
+    }
+    if (encoded == null) {
+      _cachedTokens = null;
+      _hasCachedTokens = true;
+      return null;
+    }
 
     try {
       final json = jsonDecode(encoded) as Map<String, dynamic>;
@@ -58,20 +73,36 @@ class SecureTokenStore implements TokenStore {
           refreshToken.isEmpty) {
         throw const FormatException('Secure auth tokens are incomplete.');
       }
-      return AuthTokenPair(
+      final tokens = AuthTokenPair(
         accessToken: accessToken,
         refreshToken: refreshToken,
         sessionId: json['sessionId'] as String?,
       );
+      if (readRevision == _revision) {
+        _cachedTokens = tokens;
+        _hasCachedTokens = true;
+      }
+      return readRevision == _revision
+          ? tokens
+          : (_hasCachedTokens ? _cachedTokens : await readTokens());
     } on Object {
-      await _storage.delete(key: _tokensKey);
+      if (readRevision == _revision) {
+        await _storage.delete(key: _tokensKey);
+        if (readRevision == _revision) {
+          _cachedTokens = null;
+          _hasCachedTokens = true;
+        }
+      }
       return null;
     }
   }
 
   @override
-  Future<void> writeTokens(AuthTokenPair tokens) {
-    return _storage.write(
+  Future<void> writeTokens(AuthTokenPair tokens) async {
+    final writeRevision = ++_revision;
+    _hasCachedTokens = false;
+    _cachedTokens = null;
+    await _storage.write(
       key: _tokensKey,
       value: jsonEncode({
         'accessToken': tokens.accessToken,
@@ -79,20 +110,35 @@ class SecureTokenStore implements TokenStore {
         if (tokens.sessionId != null) 'sessionId': tokens.sessionId,
       }),
     );
+    if (writeRevision == _revision) {
+      _cachedTokens = tokens;
+      _hasCachedTokens = true;
+    }
   }
 
   @override
-  Future<void> clearTokens() => _storage.delete(key: _tokensKey);
+  Future<void> clearTokens() async {
+    ++_revision;
+    _hasCachedTokens = false;
+    _cachedTokens = null;
+    await _storage.delete(key: _tokensKey);
+  }
 
   @override
   Future<String> getOrCreateDeviceId() async {
+    if (_cachedDeviceId != null) return _cachedDeviceId!;
+
     final existing = await _storage.read(key: _deviceIdKey);
-    if (existing != null && existing.isNotEmpty) return existing;
+    if (existing != null && existing.isNotEmpty) {
+      _cachedDeviceId = existing;
+      return existing;
+    }
 
     final random = Random.secure();
     final bytes = List<int>.generate(32, (_) => random.nextInt(256));
     final deviceId = base64UrlEncode(bytes).replaceAll('=', '');
     await _storage.write(key: _deviceIdKey, value: deviceId);
+    _cachedDeviceId = deviceId;
     return deviceId;
   }
 }

@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:follow/data/providers/audio_provider.dart';
@@ -12,6 +13,37 @@ void main() {
     expect(message, '无法播放此歌曲，请检查网络后重试');
     expect(message, isNot(contains('super-secret')));
     expect(message, isNot(contains('10.0.2.2')));
+  });
+
+  test('playbackFailureMessage maps missing, 429, and 503 errors safely', () {
+    expect(
+      playbackFailureMessage(const MissingTrackSourceException()),
+      '此歌曲源文件已缺失，无法播放',
+    );
+    expect(
+      playbackFailureMessage(
+        DioException(
+          requestOptions: RequestOptions(path: '/api/tracks/t1/stream'),
+          response: Response(
+            requestOptions: RequestOptions(path: '/api/tracks/t1/stream'),
+            statusCode: 429,
+          ),
+        ),
+      ),
+      '请求过于频繁，请稍后再试',
+    );
+    expect(
+      playbackFailureMessage(
+        DioException(
+          requestOptions: RequestOptions(path: '/api/tracks/t1/stream'),
+          response: Response(
+            requestOptions: RequestOptions(path: '/api/tracks/t1/stream'),
+            statusCode: 503,
+          ),
+        ),
+      ),
+      '服务器正在转码或繁忙，请稍后重试',
+    );
   });
 
   test('playback failure provider can report and clear one-shot feedback', () {

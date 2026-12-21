@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Infrastructure.Data;
 using Follow.Shared.DTOs;
@@ -31,45 +32,59 @@ public class AlbumService : IAlbumService
 
     public async Task<List<AlbumDto>> GetAlbumsAsync()
     {
-        var albums = await _context.Albums
+        return await _context.Albums
             .AsNoTracking()
-            .Include(a => a.Artist)
             .OrderBy(a => a.Title)
             .ThenBy(a => a.Id)
+            .Select(a => new AlbumDto(
+                a.Id,
+                a.Title,
+                a.Year,
+                a.CoverUrl ?? a.Tracks
+                    .Where(t => t.MissingSince == null && t.CoverUrl != null)
+                    .OrderBy(t => t.DiscNumber ?? int.MaxValue)
+                    .ThenBy(t => t.TrackNumber ?? int.MaxValue)
+                    .ThenBy(t => t.CreatedAt)
+                    .Select(t => t.CoverUrl)
+                    .FirstOrDefault(),
+                a.Artist != null ? new ArtistDto(a.Artist.Id, a.Artist.Name, a.Artist.CoverUrl, a.Artist.Bio) : null,
+                a.Tracks.Count(t => t.MissingSince == null)))
             .ToListAsync();
-
-        return albums.Select(a => new AlbumDto(
-            a.Id, 
-            a.Title, 
-            a.Year, 
-            a.CoverUrl,
-            a.Artist != null ? new ArtistDto(a.Artist.Id, a.Artist.Name, a.Artist.CoverUrl, a.Artist.Bio) : null
-        )).ToList();
     }
 
     public async Task<AlbumDto?> GetAlbumByIdAsync(Guid id)
     {
-        var album = await _context.Albums
+        return await _context.Albums
             .AsNoTracking()
-            .Include(a => a.Artist)
-            .FirstOrDefaultAsync(a => a.Id == id);
-        
-        if (album == null) return null;
-
-        return new AlbumDto(
-            album.Id, 
-            album.Title, 
-            album.Year, 
-            album.CoverUrl,
-            album.Artist != null ? new ArtistDto(album.Artist.Id, album.Artist.Name, album.Artist.CoverUrl, album.Artist.Bio) : null
-        );
+            .Where(a => a.Id == id)
+            .Select(a => new AlbumDto(
+                a.Id,
+                a.Title,
+                a.Year,
+                a.CoverUrl ?? a.Tracks
+                    .Where(t => t.MissingSince == null && t.CoverUrl != null)
+                    .OrderBy(t => t.DiscNumber ?? int.MaxValue)
+                    .ThenBy(t => t.TrackNumber ?? int.MaxValue)
+                    .ThenBy(t => t.CreatedAt)
+                    .Select(t => t.CoverUrl)
+                    .FirstOrDefault(),
+                a.Artist != null ? new ArtistDto(a.Artist.Id, a.Artist.Name, a.Artist.CoverUrl, a.Artist.Bio) : null,
+                a.Tracks.Count(t => t.MissingSince == null)))
+            .FirstOrDefaultAsync();
     }
 
     public async Task<AlbumDto> CreateAlbumAsync(CreateAlbumRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Title))
+            throw new DomainValidationException("专辑名称不能为空");
+
+        if (request.ArtistId.HasValue &&
+            !await _context.Artists.AsNoTracking().AnyAsync(a => a.Id == request.ArtistId.Value))
+            throw new DomainValidationException("指定的艺术家不存在");
+
         var album = new Album
         {
-            Title = request.Title,
+            Title = request.Title.Trim(),
             Year = request.Year,
             ArtistId = request.ArtistId
         };
@@ -93,10 +108,17 @@ public class AlbumService : IAlbumService
 
     public async Task<AlbumDto?> UpdateAlbumAsync(Guid id, UpdateAlbumRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.Title))
+            throw new DomainValidationException("专辑名称不能为空");
+
         var album = await _context.Albums.FindAsync(id);
         if (album == null) return null;
 
-        album.Title = request.Title;
+        if (request.ArtistId.HasValue &&
+            !await _context.Artists.AsNoTracking().AnyAsync(a => a.Id == request.ArtistId.Value))
+            throw new DomainValidationException("指定的艺术家不存在");
+
+        album.Title = request.Title.Trim();
         album.Year = request.Year;
         album.ArtistId = request.ArtistId;
 
@@ -117,7 +139,7 @@ public class AlbumService : IAlbumService
         var album = await _context.Albums.FindAsync(id);
         if (album == null) return false;
 
-        _deletionQueue.TryEnqueue(album.CoverUrl);
+        await _deletionQueue.TryEnqueueCoverIfUnreferencedAsync(album.CoverUrl, excludingAlbumId: album.Id);
         _context.Albums.Remove(album);
         await _context.SaveChangesAsync();
 
@@ -139,12 +161,12 @@ public class AlbumService : IAlbumService
     {
         var album = await _context.Albums.FindAsync(id);
         if (album == null)
-            throw new ArgumentException($"Album {id} not found");
+            throw new DomainNotFoundException($"Album {id} not found");
 
         var oldCoverPath = album.CoverUrl;
         var coverPath = await _storageService.UploadFileAsync(fileStream, fileName, contentType, $"albums/{id}/cover");
         album.CoverUrl = coverPath;
-        _deletionQueue.TryEnqueue(oldCoverPath);
+        await _deletionQueue.TryEnqueueCoverIfUnreferencedAsync(oldCoverPath, excludingAlbumId: album.Id);
         try
         {
             await _context.SaveChangesAsync();

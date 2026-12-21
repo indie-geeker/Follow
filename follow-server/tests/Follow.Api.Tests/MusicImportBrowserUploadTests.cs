@@ -4,6 +4,7 @@ using Follow.Core.Models;
 using Follow.Infrastructure.Data;
 using Follow.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Follow.Api.Tests;
 
@@ -16,7 +17,7 @@ public class MusicImportBrowserUploadTests
         var storage = new BrowserUploadStorage();
         var service = new MusicImportService(
             context,
-            MusicImportScannerTests.EnabledSettings("/unused"),
+            BrowserUploadSettings(),
             storage);
         var userId = Guid.NewGuid();
 
@@ -54,7 +55,7 @@ public class MusicImportBrowserUploadTests
         var storage = new BrowserUploadStorage();
         var service = new MusicImportService(
             context,
-            MusicImportScannerTests.EnabledSettings("/unused"),
+            BrowserUploadSettings(),
             storage);
 
         await Assert.ThrowsAnyAsync<ArgumentException>(() => service.CreateBrowserUploadAsync(
@@ -78,7 +79,7 @@ public class MusicImportBrowserUploadTests
         {
             var service = new MusicImportService(
                 context,
-                MusicImportScannerTests.EnabledSettings("/unused"),
+                BrowserUploadSettings(),
                 storage);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.CreateBrowserUploadAsync(
                 Guid.NewGuid(),
@@ -95,7 +96,7 @@ public class MusicImportBrowserUploadTests
         {
             var service = new MusicImportService(
                 context,
-                MusicImportScannerTests.EnabledSettings("/unused"),
+                BrowserUploadSettings(),
                 storage);
             await Assert.ThrowsAsync<DbUpdateException>(() => service.CreateBrowserUploadAsync(
                 Guid.NewGuid(),
@@ -104,11 +105,109 @@ public class MusicImportBrowserUploadTests
         }
         Assert.Equal(storage.WrittenPaths, storage.DeletedPaths);
     }
+
+    [Fact]
+    public async Task Upload_RejectsWhenBrowserUploadsDisabledEvenIfDirectoryImportEnabled()
+    {
+        await using var context = MusicImportScannerTests.CreateContext();
+        var storage = new BrowserUploadStorage();
+        var service = new MusicImportService(
+            context,
+            new MusicImportRuntimeSettings
+            {
+                Enabled = true,
+                BrowserUploadsEnabled = false,
+                SourceRoot = "/unused",
+                MaximumFileBytes = 1024
+            },
+            storage);
+
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => service.CreateBrowserUploadAsync(
+            Guid.NewGuid(),
+            new BrowserMusicImportUpload(
+                new MemoryStream([1, 2, 3]),
+                "disabled.mp3",
+                "audio/mpeg",
+                3,
+                "disabled-browser-upload")));
+
+        Assert.Empty(storage.WrittenPaths);
+        Assert.Empty(await context.MusicImportBatches.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Upload_ConcurrentUniqueViolationCompensatesLoserObjectAndReturnsExistingBatch()
+    {
+        var options = new DbContextOptionsBuilder<FollowDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var context = new RaceOnBrowserUploadSaveContext(options);
+        var storage = new BrowserUploadStorage();
+        var service = new MusicImportService(
+            context,
+            BrowserUploadSettings(),
+            storage);
+        var userId = Guid.NewGuid();
+        context.RaceNextSave = true;
+
+        var accepted = await service.CreateBrowserUploadAsync(
+            userId,
+            new BrowserMusicImportUpload(
+                new MemoryStream([1, 2, 3]),
+                "race.mp3",
+                "audio/mpeg",
+                3,
+                "concurrent-browser-request"));
+
+        Assert.Equal(context.WinningBatchId, accepted.BatchId);
+        Assert.Equal(context.WinningItemId, accepted.ItemId);
+        Assert.Equal(storage.WrittenPaths, storage.DeletedPaths);
+        await using var verify = new FollowDbContext(options);
+        Assert.Single(await verify.MusicImportBatches.ToListAsync());
+        Assert.Single(await verify.MusicImportItems.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Upload_EnqueuesDurableDeletionJobWhenImmediateCompensationFails()
+    {
+        var storage = new BrowserUploadStorage { DeleteSucceeds = false };
+        var options = new DbContextOptionsBuilder<FollowDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var context = new RejectBrowserUploadSaveContext(options);
+        var service = new MusicImportService(
+            context,
+            BrowserUploadSettings(),
+            storage);
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => service.CreateBrowserUploadAsync(
+            Guid.NewGuid(),
+            new BrowserMusicImportUpload(
+                new MemoryStream([1, 2, 3]),
+                "queued.mp3",
+                "audio/mpeg",
+                3,
+                "queued-compensation")));
+
+        var writtenPath = Assert.Single(storage.WrittenPaths);
+        var job = await context.StorageDeletionJobs.SingleAsync();
+        Assert.Equal(writtenPath, job.ObjectPath);
+    }
+
+    private static MusicImportRuntimeSettings BrowserUploadSettings() => new()
+    {
+        Enabled = true,
+        BrowserUploadsEnabled = true,
+        SourceRoot = "/unused",
+        ScanBatchSize = 2,
+        MaximumFileBytes = 1024
+    };
 }
 
 internal sealed class BrowserUploadStorage : IStorageService
 {
     public Exception? ThrowAfterWrite { get; init; }
+    public bool DeleteSucceeds { get; init; } = true;
     public List<string> WrittenPaths { get; } = [];
     public List<string> DeletedPaths { get; } = [];
     public Dictionary<string, long> Lengths { get; } = [];
@@ -130,7 +229,7 @@ internal sealed class BrowserUploadStorage : IStorageService
     public Task<bool> DeleteFileAsync(string filePath)
     {
         DeletedPaths.Add(filePath);
-        return Task.FromResult(true);
+        return Task.FromResult(DeleteSucceeds);
     }
 
     public Task<string> UploadFileAsync(Stream fileStream, string fileName, string contentType, string? folder = null) => throw new NotSupportedException();
@@ -145,4 +244,72 @@ internal sealed class RejectBrowserUploadSaveContext : FollowDbContext
         ChangeTracker.Entries<MusicImportItem>().Any(entry => entry.State == EntityState.Added)
             ? throw new DbUpdateException("simulated browser upload commit failure")
             : base.SaveChangesAsync(cancellationToken);
+}
+
+internal sealed class RaceOnBrowserUploadSaveContext : FollowDbContext
+{
+    private readonly DbContextOptions<FollowDbContext> _options;
+
+    public RaceOnBrowserUploadSaveContext(DbContextOptions<FollowDbContext> options) : base(options)
+    {
+        _options = options;
+    }
+
+    public bool RaceNextSave { get; set; }
+    public Guid WinningBatchId { get; private set; }
+    public Guid WinningItemId { get; private set; }
+
+    public override async Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        var attemptedBatch = ChangeTracker.Entries<MusicImportBatch>()
+            .SingleOrDefault(entry => entry.State == EntityState.Added)?.Entity;
+        var attemptedItem = ChangeTracker.Entries<MusicImportItem>()
+            .SingleOrDefault(entry => entry.State == EntityState.Added)?.Entity;
+        if (!RaceNextSave || attemptedBatch == null || attemptedItem == null)
+            return await base.SaveChangesAsync(cancellationToken);
+
+        RaceNextSave = false;
+        var winnerBatch = new MusicImportBatch
+        {
+            SourceKind = MusicImportSourceKind.BrowserStaging,
+            RequestedByUserId = attemptedBatch.RequestedByUserId,
+            ClientRequestId = attemptedBatch.ClientRequestId,
+            RelativeDirectory = string.Empty,
+            AutoStart = true,
+            Status = MusicImportBatchStatus.Analyzing,
+            DiscoveredFileCount = 1,
+            TotalBytes = attemptedItem.SizeBytes
+        };
+        var winnerItem = new MusicImportItem
+        {
+            Batch = winnerBatch,
+            BatchId = winnerBatch.Id,
+            SourceKind = MusicImportSourceKind.BrowserStaging,
+            SourceReference = ImportObjectPath.BuildStaging(Guid.NewGuid(), attemptedItem.Extension),
+            StagingObjectPath = ImportObjectPath.BuildStaging(Guid.NewGuid(), attemptedItem.Extension),
+            SourceETag = "etag-winner",
+            RelativePath = $"browser/{Guid.NewGuid():N}/{attemptedItem.OriginalFileName}",
+            OriginalFileName = attemptedItem.OriginalFileName,
+            Extension = attemptedItem.Extension,
+            SizeBytes = attemptedItem.SizeBytes,
+            Status = MusicImportItemStatus.Pending,
+            Stage = MusicImportItemStage.None
+        };
+        WinningBatchId = winnerBatch.Id;
+        WinningItemId = winnerItem.Id;
+        await using (var peer = new FollowDbContext(_options))
+        {
+            peer.AddRange(winnerBatch, winnerItem);
+            await peer.SaveChangesAsync(cancellationToken);
+        }
+
+        throw new DbUpdateException(
+            "Forced concurrent unique conflict.",
+            new PostgresException(
+                "duplicate key",
+                "ERROR",
+                "ERROR",
+                PostgresErrorCodes.UniqueViolation,
+                constraintName: MusicImportService.BatchRequestUniqueConstraintName));
+    }
 }

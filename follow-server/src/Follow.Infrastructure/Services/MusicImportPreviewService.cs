@@ -3,6 +3,7 @@ using Follow.Core.Interfaces;
 using Follow.Core.Models;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
+using Follow.Infrastructure.Options;
 using Microsoft.EntityFrameworkCore;
 
 namespace Follow.Infrastructure.Services;
@@ -12,25 +13,40 @@ public sealed class MusicImportPreviewService : IMusicImportPreviewService
     private readonly FollowDbContext _context;
     private readonly IMusicImportSourceReader _sourceReader;
     private readonly IStorageService _storage;
+    private readonly LibraryRuntimeSettings? _librarySettings;
+    private readonly MusicImportRuntimeSettings? _importSettings;
 
     public MusicImportPreviewService(
         FollowDbContext context,
         IMusicImportSourceReader sourceReader,
-        IStorageService storage)
+        IStorageService storage,
+        LibraryRuntimeSettings? librarySettings = null,
+        MusicImportRuntimeSettings? importSettings = null)
     {
         _context = context;
         _sourceReader = sourceReader;
         _storage = storage;
+        _librarySettings = librarySettings;
+        _importSettings = importSettings;
     }
 
     public async Task<IMusicImportPreviewSource?> OpenAsync(
         Guid itemId,
         CancellationToken cancellationToken = default)
     {
+        if (_librarySettings?.IsDirectMode == true)
+            return null;
+
         var item = await _context.MusicImportItems
             .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.Id == itemId, cancellationToken);
         if (item == null) return null;
+
+        if (item.SourceKind == MusicImportSourceKind.MountedDirectory &&
+            _importSettings is { Enabled: false })
+        {
+            return null;
+        }
 
         if (!AudioFilePolicy.TryGetCanonicalContentType(
                 item.OriginalFileName,

@@ -28,18 +28,16 @@ FOLLOW_ROOT_JSON="$(
 FOLLOW_DEV_COMPOSE_CONTRACT='
   def exact_images($root):
     ([
-      .services.postgres.image,
-      .services.redis.image,
-      .services.minio.image
+      .services.postgres.image
     ] | all(type == "string" and test("@sha256:[0-9a-f]{64}$"))) and
     ([
       $root.services.postgres.image,
-      $root.services.redis.image,
       $root.services.minio.image
     ] | all(type == "string")) and
     .services.postgres.image == $root.services.postgres.image and
-    .services.redis.image == $root.services.redis.image and
-    .services.minio.image == $root.services.minio.image;
+    .services.minio.image == $root.services.minio.image and
+    .services.minio.build == $root.services.minio.build and
+    .services.minio.pull_policy == "build";
 
   def published_ports:
     [
@@ -57,8 +55,7 @@ FOLLOW_DEV_COMPOSE_CONTRACT='
     published_ports == [
       {service: "minio", host_ip: "127.0.0.1", target: 9000, published: "9000"},
       {service: "minio", host_ip: "127.0.0.1", target: 9001, published: "9001"},
-      {service: "postgres", host_ip: "127.0.0.1", target: 5432, published: "5432"},
-      {service: "redis", host_ip: "127.0.0.1", target: 6379, published: "6379"}
+      {service: "postgres", host_ip: "127.0.0.1", target: 5432, published: "5432"}
     ];
 
   def resolved_mounts($service):
@@ -73,16 +70,12 @@ FOLLOW_DEV_COMPOSE_CONTRACT='
     ];
 
   def exact_volumes:
-    (.volumes | keys | sort) == ["minio_data", "postgres_data", "redis_data"] and
+    (.volumes | keys | sort) == ["minio_data", "postgres_data"] and
     (.volumes | all((.external // false) == false)) and
     .volumes.postgres_data.name == "follow-dev_postgres_data" and
-    .volumes.redis_data.name == "follow-dev_redis_data" and
     .volumes.minio_data.name == "follow-dev_minio_data" and
     resolved_mounts("postgres") == [
       {type: "volume", source: "follow-dev_postgres_data", target: "/var/lib/postgresql"}
-    ] and
-    resolved_mounts("redis") == [
-      {type: "volume", source: "follow-dev_redis_data", target: "/data"}
     ] and
     resolved_mounts("minio") == [
       {type: "volume", source: "follow-dev_minio_data", target: "/data"}
@@ -96,12 +89,6 @@ FOLLOW_DEV_COMPOSE_CONTRACT='
       retries: 10,
       start_period: "10s"
     } and
-    .services.redis.healthcheck == {
-      test: ["CMD", "redis-cli", "ping"],
-      timeout: "3s",
-      interval: "5s",
-      retries: 10
-    } and
     .services.minio.healthcheck == {
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"],
       timeout: "5s",
@@ -112,8 +99,9 @@ FOLLOW_DEV_COMPOSE_CONTRACT='
 
   def development_compose_contract($root):
     .name == "follow-dev" and
-    (.services | keys | sort) == ["minio", "postgres", "redis"] and
-    (.services | all(.build == null and .restart == "unless-stopped")) and
+    (.services | keys | sort) == ["minio", "postgres"] and
+    (.services | all(.restart == "unless-stopped")) and
+    .services.postgres.build == null and
     exact_images($root) and
     exact_ports and
     exact_volumes and
@@ -150,7 +138,7 @@ jq -e '
 
 jq -e --argjson root "$FOLLOW_ROOT_JSON" '
   .ConnectionStrings.DefaultConnection == "Host=localhost;Port=5432;Database=follow;Username=follow;Password=follow" and
-  .RedisSettings.ConnectionString == "localhost:6379" and
+  (has("RedisSettings") | not) and
   .MinioSettings.Endpoint == "localhost:9000" and
   .MinioSettings.AccessKey == "follow" and
   .MinioSettings.SecretKey == "follow123" and
@@ -182,7 +170,7 @@ FOLLOW_EXTERNAL_VOLUME_JSON="$(jq '
 assert_contract_rejects 'an external production data volume' "$FOLLOW_EXTERNAL_VOLUME_JSON"
 
 FOLLOW_WRONG_VOLUME_SOURCE_JSON="$(jq '
-  .services.postgres.volumes[0].source = "redis_data"
+  .services.postgres.volumes[0].source = "minio_data"
 ' <<<"$FOLLOW_DEV_JSON")"
 assert_contract_rejects 'a service using another dependency volume' "$FOLLOW_WRONG_VOLUME_SOURCE_JSON"
 
@@ -192,7 +180,7 @@ FOLLOW_DISABLED_HEALTHCHECK_JSON="$(jq '
 assert_contract_rejects 'a disabled health check' "$FOLLOW_DISABLED_HEALTHCHECK_JSON"
 
 FOLLOW_NONE_HEALTHCHECK_JSON="$(jq '
-  .services.redis.healthcheck = {test: ["NONE"]}
+  .services.postgres.healthcheck = {test: ["NONE"]}
 ' <<<"$FOLLOW_DEV_JSON")"
 assert_contract_rejects 'a NONE health check' "$FOLLOW_NONE_HEALTHCHECK_JSON"
 
@@ -202,12 +190,12 @@ FOLLOW_NOOP_HEALTHCHECK_JSON="$(jq '
 assert_contract_rejects 'a no-op health check' "$FOLLOW_NOOP_HEALTHCHECK_JSON"
 
 FOLLOW_UNPINNED_IMAGE_JSON="$(jq '
-  .services.redis.image = "redis:8-alpine"
+  .services.postgres.image = "postgres:18"
 ' <<<"$FOLLOW_DEV_JSON")"
 assert_contract_rejects 'an unpinned dependency image' "$FOLLOW_UNPINNED_IMAGE_JSON"
 
 FOLLOW_DRIFTED_IMAGE_JSON="$(jq '
-  .services.redis.image = "redis:8-alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  .services.postgres.image = "postgres:18@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 ' <<<"$FOLLOW_DEV_JSON")"
 assert_contract_rejects 'a dependency image that differs from the root Compose' "$FOLLOW_DRIFTED_IMAGE_JSON"
 

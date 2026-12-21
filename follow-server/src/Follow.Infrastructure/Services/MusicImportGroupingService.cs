@@ -29,39 +29,89 @@ public sealed class MusicImportGroupingService
         Guid batchId,
         CancellationToken cancellationToken = default)
     {
-        var batch = await _context.MusicImportBatches
-            .SingleOrDefaultAsync(candidate => candidate.Id == batchId, cancellationToken)
+        var batchStatus = await _context.MusicImportBatches
+            .AsNoTracking()
+            .Where(candidate => candidate.Id == batchId)
+            .Select(candidate => (MusicImportBatchStatus?)candidate.Status)
+            .SingleOrDefaultAsync(cancellationToken)
             ?? throw new KeyNotFoundException("Music import batch was not found.");
-        if (batch.Status == MusicImportBatchStatus.AwaitingReview)
+        if (batchStatus == MusicImportBatchStatus.AwaitingReview)
             return;
-        if (batch.Status != MusicImportBatchStatus.Grouping)
+        if (batchStatus != MusicImportBatchStatus.Grouping)
             throw new InvalidOperationException("Batch must be in the grouping phase.");
 
-        var unfinished = await _context.MusicImportItems.AnyAsync(
-            item => item.BatchId == batchId &&
-                (item.Status == MusicImportItemStatus.Pending ||
-                 item.Status == MusicImportItemStatus.Processing) &&
-                item.Stage != MusicImportItemStage.Analyzed &&
-                item.Stage != MusicImportItemStage.Grouped &&
-                item.Stage != MusicImportItemStage.AwaitingReview,
-            cancellationToken);
+        var unfinished = await _context.MusicImportItems
+            .AsNoTracking()
+            .AnyAsync(
+                item => item.BatchId == batchId &&
+                    (item.Status == MusicImportItemStatus.Pending ||
+                     item.Status == MusicImportItemStatus.Processing) &&
+                    item.Stage != MusicImportItemStage.Analyzed &&
+                    item.Stage != MusicImportItemStage.Grouped &&
+                    item.Stage != MusicImportItemStage.AwaitingReview,
+                cancellationToken);
         if (unfinished)
             throw new InvalidOperationException("Every eligible item must finish analysis before grouping.");
 
+        var processedAnchors = 0;
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (processedAnchors > 0 && processedAnchors % 20 == 0)
+            {
+                var currentStatus = await _context.MusicImportBatches
+                    .AsNoTracking()
+                    .Where(candidate => candidate.Id == batchId)
+                    .Select(candidate => candidate.Status)
+                    .SingleOrDefaultAsync(cancellationToken);
+                if (currentStatus != MusicImportBatchStatus.Grouping)
+                    return;
+            }
             var anchor = await _context.MusicImportItems
+                .AsNoTracking()
                 .Where(item => item.BatchId == batchId &&
                     item.Status != MusicImportItemStatus.Failed &&
                     item.Stage == MusicImportItemStage.Analyzed &&
                     item.ReviewGroupId == null)
                 .OrderBy(item => item.RelativePath)
                 .ThenBy(item => item.Id)
+                .Select(item => new AnchorCandidate(
+                    item.Id,
+                    item.ContentSha256,
+                    item.ExactDurationMilliseconds,
+                    item.FingerprintAlgorithm,
+                    item.FingerprintVersion,
+                    item.FingerprintPayload,
+                    item.FingerprintFrameCount,
+                    item.FingerprintDurationMilliseconds))
                 .FirstOrDefaultAsync(cancellationToken);
             if (anchor == null) break;
-            await CreateGroupAsync(batch, anchor, cancellationToken);
+            await CreateGroupAsync(batchId, anchor, cancellationToken);
+            processedAnchors++;
+            _context.ChangeTracker.Clear();
         }
 
+        var batch = await _context.MusicImportBatches
+            .SingleAsync(candidate => candidate.Id == batchId, cancellationToken);
+        if (batch.Status != MusicImportBatchStatus.Grouping)
+            return;
+        var hasGroups = await _context.MusicImportReviewGroups
+            .AsNoTracking()
+            .AnyAsync(group => group.BatchId == batchId, cancellationToken);
+        if (!hasGroups)
+        {
+            var hasFailures = await _context.MusicImportItems
+                .AsNoTracking()
+                .AnyAsync(item => item.BatchId == batchId && item.Status == MusicImportItemStatus.Failed, cancellationToken);
+            var terminalStatus = hasFailures
+                ? MusicImportBatchStatus.CompletedWithErrors
+                : MusicImportBatchStatus.Completed;
+            MusicImportStateMachine.EnsureTransition(batch.Status, terminalStatus);
+            batch.Status = terminalStatus;
+            batch.CompletedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync(cancellationToken);
+            return;
+        }
         MusicImportStateMachine.EnsureTransition(
             batch.Status,
             MusicImportBatchStatus.AwaitingReview);
@@ -70,27 +120,33 @@ public sealed class MusicImportGroupingService
     }
 
     private async Task CreateGroupAsync(
-        MusicImportBatch batch,
-        MusicImportItem anchor,
+        Guid batchId,
+        AnchorCandidate anchor,
         CancellationToken cancellationToken)
     {
-        var members = new List<MusicImportItem> { anchor };
-        Track? existingTrack = null;
+        var matchedMemberIds = new List<Guid> { anchor.Id };
+        Guid? existingTrackId = null;
         var matchKind = MusicImportMatchKind.None;
         AudioFingerprintStructuralMatch? structuralMatch = null;
 
+        var hasExactInBatch = false;
         if (anchor.ContentSha256 is { Length: 32 } hash)
         {
-            existingTrack = await _context.Tracks
+            existingTrackId = await _context.Tracks
                 .AsNoTracking()
+                .Where(track => track.AudioStorageKind == AudioStorageKind.ManagedObject &&
+                    track.ContentSha256 != null &&
+                    track.ContentSha256.SequenceEqual(hash))
                 .OrderBy(track => track.CreatedAt)
-                .FirstOrDefaultAsync(track => track.ContentSha256 != null &&
-                    track.ContentSha256.SequenceEqual(hash), cancellationToken);
+                .Select(track => (Guid?)track.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
             var exactMemberCount = 0;
             while (true)
             {
                 var exactPage = await _context.MusicImportItems
-                    .Where(item => item.BatchId == batch.Id &&
+                    .AsNoTracking()
+                    .Where(item => item.BatchId == batchId &&
                         item.Id != anchor.Id &&
                         item.ReviewGroupId == null &&
                         item.Stage == MusicImportItemStage.Analyzed &&
@@ -100,41 +156,76 @@ public sealed class MusicImportGroupingService
                     .ThenBy(item => item.Id)
                     .Skip(exactMemberCount)
                     .Take(CandidatePageSize)
+                    .Select(item => item.Id)
                     .ToListAsync(cancellationToken);
-                members.AddRange(exactPage);
+                matchedMemberIds.AddRange(exactPage);
                 exactMemberCount += exactPage.Count;
                 if (exactPage.Count < CandidatePageSize) break;
             }
-            if (existingTrack != null || exactMemberCount > 0)
+            hasExactInBatch = exactMemberCount > 0;
+            if (existingTrackId.HasValue || hasExactInBatch)
                 matchKind = MusicImportMatchKind.ExactSha256;
         }
 
-        if (matchKind == MusicImportMatchKind.None && TryReadFingerprint(anchor, out var anchorFingerprint))
+        if ((matchKind == MusicImportMatchKind.None || (!existingTrackId.HasValue && hasExactInBatch)) &&
+            TryReadFingerprint(
+                anchor.FingerprintAlgorithm,
+                anchor.FingerprintVersion,
+                anchor.FingerprintPayload,
+                anchor.FingerprintFrameCount,
+                anchor.FingerprintDurationMilliseconds,
+                out var anchorFingerprint))
         {
-            var trackOffset = 0;
-            while (existingTrack == null)
+            var structuralOptions = _options.ToStructuralOptions();
+            var hasDurationFilter = anchor.ExactDurationMilliseconds is > 0;
+            var anchorDurationMs = anchor.ExactDurationMilliseconds ?? 0L;
+            var toleranceMs = _options.MaximumDurationDifferenceSeconds * 1000L;
+            var minDurationMs = Math.Max(0L, anchorDurationMs - toleranceMs);
+            var maxDurationMs = anchorDurationMs + toleranceMs;
+
+            var trackQuery = _context.Tracks
+                .AsNoTracking()
+                .Where(track => track.AudioStorageKind == AudioStorageKind.ManagedObject &&
+                    track.FingerprintVersion == anchor.FingerprintVersion &&
+                    track.FingerprintAlgorithm == anchor.FingerprintAlgorithm &&
+                    track.FingerprintPayload != null &&
+                    track.FingerprintFrameCount != null &&
+                    track.FingerprintDurationMilliseconds != null);
+            if (hasDurationFilter)
             {
-                var compatibleTracks = await _context.Tracks
-                    .AsNoTracking()
-                    .Where(track => track.FingerprintVersion == anchor.FingerprintVersion &&
-                        track.FingerprintAlgorithm == anchor.FingerprintAlgorithm &&
-                        track.FingerprintPayload != null &&
-                        track.FingerprintFrameCount != null &&
-                        track.FingerprintDurationMilliseconds != null)
+                trackQuery = trackQuery.Where(track =>
+                    track.ExactDurationMilliseconds == null ||
+                    track.ExactDurationMilliseconds == 0 ||
+                    (track.ExactDurationMilliseconds >= minDurationMs &&
+                     track.ExactDurationMilliseconds <= maxDurationMs));
+            }
+
+            var trackOffset = 0;
+            while (existingTrackId == null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var compatibleTracks = await trackQuery
                     .OrderBy(track => track.CreatedAt)
                     .ThenBy(track => track.Id)
                     .Skip(trackOffset)
                     .Take(CandidatePageSize)
+                    .Select(track => new FingerprintCandidate(
+                        track.Id,
+                        track.FingerprintAlgorithm,
+                        track.FingerprintVersion,
+                        track.FingerprintPayload,
+                        track.FingerprintFrameCount,
+                        track.FingerprintDurationMilliseconds))
                     .ToListAsync(cancellationToken);
                 foreach (var track in compatibleTracks)
                 {
                     if (!TryReadFingerprint(track, out var trackFingerprint)) continue;
-                    var compared = AudioFingerprintStructuralSimilarity.Compare(
+                    var compared = AudioFingerprintStructuralSimilarity.CompareForGrouping(
                         anchorFingerprint,
                         trackFingerprint,
-                        _options.ToStructuralOptions());
+                        structuralOptions);
                     if (compared.Match.Disposition != AudioFingerprintMatchDisposition.Match) continue;
-                    existingTrack = track;
+                    existingTrackId = track.Id;
                     structuralMatch = compared;
                     matchKind = MusicImportMatchKind.AcousticFingerprint;
                     break;
@@ -143,33 +234,55 @@ public sealed class MusicImportGroupingService
                 if (compatibleTracks.Count < CandidatePageSize) break;
             }
 
+            var alreadyMatched = matchedMemberIds.ToHashSet();
+            var itemQuery = _context.MusicImportItems
+                .AsNoTracking()
+                .Where(item => item.BatchId == batchId &&
+                    item.Id != anchor.Id &&
+                    item.ReviewGroupId == null &&
+                    item.Stage == MusicImportItemStage.Analyzed &&
+                    item.FingerprintVersion == anchor.FingerprintVersion &&
+                    item.FingerprintAlgorithm == anchor.FingerprintAlgorithm &&
+                    item.FingerprintPayload != null &&
+                    item.FingerprintFrameCount != null &&
+                    item.FingerprintDurationMilliseconds != null);
+            if (hasDurationFilter)
+            {
+                itemQuery = itemQuery.Where(item =>
+                    item.ExactDurationMilliseconds == null ||
+                    item.ExactDurationMilliseconds == 0 ||
+                    (item.ExactDurationMilliseconds >= minDurationMs &&
+                     item.ExactDurationMilliseconds <= maxDurationMs));
+            }
+
             var itemOffset = 0;
             while (true)
             {
-                var compatibleItems = await _context.MusicImportItems
-                    .Where(item => item.BatchId == batch.Id &&
-                        item.Id != anchor.Id &&
-                        item.ReviewGroupId == null &&
-                        item.Stage == MusicImportItemStage.Analyzed &&
-                        item.FingerprintVersion == anchor.FingerprintVersion &&
-                        item.FingerprintAlgorithm == anchor.FingerprintAlgorithm &&
-                        item.FingerprintPayload != null &&
-                        item.FingerprintFrameCount != null &&
-                        item.FingerprintDurationMilliseconds != null)
+                cancellationToken.ThrowIfCancellationRequested();
+                var compatibleItems = await itemQuery
                     .OrderBy(item => item.RelativePath)
                     .ThenBy(item => item.Id)
                     .Skip(itemOffset)
                     .Take(CandidatePageSize)
+                    .Select(item => new FingerprintCandidate(
+                        item.Id,
+                        item.FingerprintAlgorithm,
+                        item.FingerprintVersion,
+                        item.FingerprintPayload,
+                        item.FingerprintFrameCount,
+                        item.FingerprintDurationMilliseconds))
                     .ToListAsync(cancellationToken);
                 foreach (var candidate in compatibleItems)
                 {
+                    if (alreadyMatched.Contains(candidate.Id)) continue;
                     if (!TryReadFingerprint(candidate, out var candidateFingerprint)) continue;
-                    var compared = AudioFingerprintStructuralSimilarity.Compare(
+                    var compared = AudioFingerprintStructuralSimilarity.CompareForGrouping(
                         anchorFingerprint,
                         candidateFingerprint,
-                        _options.ToStructuralOptions());
+                        structuralOptions);
                     if (compared.Match.Disposition != AudioFingerprintMatchDisposition.Match) continue;
-                    members.Add(candidate);
+                    matchedMemberIds.Add(candidate.Id);
+                    alreadyMatched.Add(candidate.Id);
                     structuralMatch ??= compared;
                     matchKind = MusicImportMatchKind.AcousticFingerprint;
                 }
@@ -178,13 +291,23 @@ public sealed class MusicImportGroupingService
             }
         }
 
+        var members = await _context.MusicImportItems
+            .Where(item => matchedMemberIds.Contains(item.Id))
+            .OrderBy(item => item.RelativePath)
+            .ThenBy(item => item.Id)
+            .ToListAsync(cancellationToken);
+
+        var recommendation = MusicImportQualityRecommendation.Recommend(
+            members.Select(ToRecommendationCandidate).ToArray());
+
         var group = new MusicImportReviewGroup
         {
-            Batch = batch,
-            BatchId = batch.Id,
+            BatchId = batchId,
             Status = MusicImportReviewStatus.Open,
             MatchKind = matchKind,
-            ExistingTrackId = existingTrack?.Id,
+            ExistingTrackId = existingTrackId,
+            RecommendedItemId = recommendation.CandidateId,
+            RecommendationExplanation = recommendation.Explanation,
             FingerprintVersion = anchor.FingerprintVersion,
             FingerprintAlgorithm = anchor.FingerprintAlgorithm,
             OverallSimilarity = structuralMatch?.Measurement.OverallSimilarity,
@@ -192,18 +315,14 @@ public sealed class MusicImportGroupingService
             CoverageFraction = structuralMatch?.Measurement.CoverageFraction,
             AlignmentOffsetFrames = structuralMatch?.Measurement.OffsetFrames
         };
-        _context.MusicImportReviewGroups.Add(group);
-        await _context.SaveChangesAsync(cancellationToken);
 
+        _context.MusicImportReviewGroups.Add(group);
         foreach (var member in members)
         {
             member.ReviewGroupId = group.Id;
             member.Stage = MusicImportItemStage.Grouped;
         }
-        var recommendation = MusicImportQualityRecommendation.Recommend(
-            members.Select(ToRecommendationCandidate).ToArray());
-        group.RecommendedItemId = recommendation.CandidateId;
-        group.RecommendationExplanation = recommendation.Explanation;
+
         await _context.SaveChangesAsync(cancellationToken);
     }
 
@@ -229,25 +348,14 @@ public sealed class MusicImportGroupingService
         (string.IsNullOrWhiteSpace(item.ExtractedAlbum) ? 0 : 1);
 
     private static bool TryReadFingerprint(
-        MusicImportItem item,
+        FingerprintCandidate candidate,
         out AudioFingerprint fingerprint) =>
         TryReadFingerprint(
-            item.FingerprintAlgorithm,
-            item.FingerprintVersion,
-            item.FingerprintPayload,
-            item.FingerprintFrameCount,
-            item.FingerprintDurationMilliseconds,
-            out fingerprint);
-
-    private static bool TryReadFingerprint(
-        Track track,
-        out AudioFingerprint fingerprint) =>
-        TryReadFingerprint(
-            track.FingerprintAlgorithm,
-            track.FingerprintVersion,
-            track.FingerprintPayload,
-            track.FingerprintFrameCount,
-            track.FingerprintDurationMilliseconds,
+            candidate.FingerprintAlgorithm,
+            candidate.FingerprintVersion,
+            candidate.FingerprintPayload,
+            candidate.FingerprintFrameCount,
+            candidate.FingerprintDurationMilliseconds,
             out fingerprint);
 
     private static bool TryReadFingerprint(
@@ -274,4 +382,22 @@ public sealed class MusicImportGroupingService
             AudioFingerprintPayloadCodec.Decode(payload, frameCount.Value));
         return true;
     }
+
+    private sealed record AnchorCandidate(
+        Guid Id,
+        byte[]? ContentSha256,
+        long? ExactDurationMilliseconds,
+        int? FingerprintAlgorithm,
+        string? FingerprintVersion,
+        byte[]? FingerprintPayload,
+        int? FingerprintFrameCount,
+        long? FingerprintDurationMilliseconds);
+
+    private sealed record FingerprintCandidate(
+        Guid Id,
+        int? FingerprintAlgorithm,
+        string? FingerprintVersion,
+        byte[]? FingerprintPayload,
+        int? FingerprintFrameCount,
+        long? FingerprintDurationMilliseconds);
 }

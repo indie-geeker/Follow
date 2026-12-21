@@ -6,6 +6,8 @@ namespace Follow.Infrastructure.Services;
 public sealed class MusicImportRuntimeSettings
 {
     public bool Enabled { get; init; }
+    public bool BrowserUploadsEnabled { get; init; }
+    public bool IngestionEnabled => Enabled || BrowserUploadsEnabled;
     public string SourceRoot { get; init; } = string.Empty;
     public string SourceAlias { get; init; } = "mounted music library";
     public long MaximumFileBytes { get; init; } = 2L * 1024 * 1024 * 1024;

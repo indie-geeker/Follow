@@ -1,5 +1,5 @@
 <template>
-  <div class="albums-view">
+  <div class="albums-view admin-list-page">
     <div class="page-header">
       <div class="header-left">
         <p class="page-subtitle">管理音乐专辑</p>
@@ -10,11 +10,27 @@
       </el-button>
     </div>
 
-    <el-card class="content-card">
+    <el-card class="content-card admin-list-card">
+      <div class="list-toolbar">
+        <el-input
+          v-model="searchQuery"
+          placeholder="搜索专辑标题或艺术家"
+          aria-label="搜索专辑标题或艺术家"
+          clearable
+          :prefix-icon="Search"
+          class="list-toolbar__search"
+        />
+        <el-checkbox v-model="onlyEmpty">仅看空专辑</el-checkbox>
+        <span class="list-toolbar__meta" role="status" aria-live="polite">
+          共 {{ filteredAlbums.length }} / {{ albums.length }} 张专辑
+        </span>
+      </div>
+
       <el-table
-        :data="albums"
+        height="100%"
+        :data="filteredAlbums"
         v-loading="loading"
-        empty-text="暂无专辑"
+        :empty-text="searchQuery.trim() || onlyEmpty ? '没有匹配的专辑' : '暂无专辑'"
         class="custom-table"
       >
         <el-table-column prop="title" label="标题" min-width="150">
@@ -43,6 +59,11 @@
             <span :class="{ 'empty-value': !row.year }">{{ formatOptionalYear(row.year) }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="曲目数" width="90" align="center">
+          <template #default="{ row }">
+            <span :class="{ 'empty-value': !(row.trackCount ?? 0) }">{{ row.trackCount ?? 0 }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="150">
           <template #default="{ row }">
             <div class="action-buttons">
@@ -54,60 +75,87 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑专辑' : '添加专辑'" width="500px">
-      <el-form :model="form" label-width="80px">
-        <el-form-item label="标题" required>
+    <el-dialog
+      v-model="dialogVisible"
+      :title="form.id ? '编辑专辑' : '添加专辑'"
+      width="500px"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!saving && !uploadingCover"
+      :show-close="!saving && !uploadingCover"
+      @closed="resetValidation"
+    >
+      <el-form
+        ref="formRef"
+        :model="form"
+        :rules="rules"
+        label-width="80px"
+        :disabled="saving"
+        @submit.prevent="saveAlbum"
+      >
+        <el-form-item label="标题" prop="title">
           <el-input v-model="form.title" placeholder="请输入专辑标题" />
         </el-form-item>
-        <el-form-item label="年份">
+        <el-form-item label="年份" prop="year">
           <el-input-number v-model="form.year" :min="1900" :max="2100" />
         </el-form-item>
 
         <el-form-item label="封面">
           <div class="cover-edit-area">
-             <div class="upload-section" v-if="form.id">
-               <el-image
+            <div class="upload-section" v-if="form.id">
+              <el-image
                 v-if="toCoverProxyUrl(form.coverUrl)"
                 :src="toCoverProxyUrl(form.coverUrl)"
                 class="edit-preview"
                 fit="cover"
-               />
-               <el-upload
-                 :http-request="uploadAlbumCover"
-                 :show-file-list="false"
-                 :on-success="handleCoverUpload"
-                 accept=".jpg,.jpeg,.png,.webp,.gif"
-               >
-                 <el-button type="primary" size="small">上传封面文件</el-button>
-               </el-upload>
-             </div>
-             <div v-else class="upload-tip">
-               保存后可上传本地图片
-             </div>
+              />
+              <el-upload
+                :before-upload="beforeCoverUpload"
+                :http-request="uploadAlbumCover"
+                :show-file-list="false"
+                :on-success="handleCoverUpload"
+                :on-error="handleCoverUploadError"
+                :disabled="uploadingCover || saving"
+                accept=".jpg,.jpeg,.png,.webp,.gif"
+              >
+                <el-button type="primary" size="small" :loading="uploadingCover">
+                  {{ uploadingCover ? '上传中…' : '上传封面文件' }}
+                </el-button>
+              </el-upload>
+            </div>
+            <div v-else class="upload-tip">
+              保存后可上传本地图片
+            </div>
           </div>
         </el-form-item>
-        <el-form-item label="艺术家">
-          <el-select v-model="form.artistId" clearable placeholder="选择艺术家" style="width: 100%">
+        <el-form-item label="艺术家" prop="artistId">
+          <el-select v-model="form.artistId" filterable clearable placeholder="选择艺术家" style="width: 100%">
             <el-option v-for="a in artists" :key="a.id" :label="a.name" :value="a.id" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveAlbum">保存</el-button>
+        <el-button :disabled="saving || uploadingCover" @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" :disabled="uploadingCover" @click="saveAlbum">保存</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, computed } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Collection } from '@element-plus/icons-vue'
+import { ref, reactive, onMounted, onBeforeUnmount, computed } from 'vue'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import type { UploadRequestHandler } from 'element-plus/es/components/upload/src/upload'
+import { Plus, Collection, Search } from '@element-plus/icons-vue'
 import api from '@/api'
 import { createApiUpload } from '@/api/upload'
+import type { Album, ArtistRef, CoverUploadResponse } from '@/types/music'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { normalizeCoverObjectKey, toCoverProxyUrl } from '@/utils/coverUrl'
 import { formatOptionalYear, normalizeOptionalYear } from '@/utils/display'
+import { isConfirmDismissed } from '@/utils/confirm'
+import { createLatestRequestGate } from '@/utils/latestRequest'
+
+const MAX_COVER_BYTES = 10 * 1024 * 1024
 
 interface AlbumForm {
   id: string
@@ -118,9 +166,16 @@ interface AlbumForm {
 }
 
 const loading = ref(false)
-const albums = ref<any[]>([])
-const artists = ref<any[]>([])
+const saving = ref(false)
+const uploadingCover = ref(false)
+const searchQuery = ref('')
+const onlyEmpty = ref(false)
+const albums = ref<Album[]>([])
+const artists = ref<ArtistRef[]>([])
 const dialogVisible = ref(false)
+const formRef = ref<FormInstance>()
+const loadGate = createLatestRequestGate()
+let coverUploadAlbumId = ''
 const form = reactive<AlbumForm>({
   id: '',
   title: '',
@@ -129,26 +184,73 @@ const form = reactive<AlbumForm>({
   coverUrl: ''
 })
 
-const coverUploadUrl = computed(() => `/api/albums/${form.id}/cover`)
-const uploadAlbumCover = createApiUpload(() => coverUploadUrl.value)
+const rules: FormRules<AlbumForm> = {
+  title: [
+    {
+      required: true,
+      validator: (_rule, value: string, callback) => {
+        if (!value || !value.trim()) {
+          callback(new Error('请输入专辑标题'))
+          return
+        }
+        callback()
+      },
+      trigger: ['blur', 'change']
+    }
+  ]
+}
 
-async function loadAlbums() {
-  loading.value = true
+const filteredAlbums = computed(() => {
+  const query = searchQuery.value.trim().toLowerCase()
+  return albums.value.filter((album) => {
+    if (onlyEmpty.value && (album.trackCount ?? 0) > 0) return false
+    if (!query) return true
+    const title = String(album.title || '').toLowerCase()
+    const artistName = String(album.artist?.name || '').toLowerCase()
+    return title.includes(query) || artistName.includes(query)
+  })
+})
+
+const coverUploadUrl = computed(() => `/api/albums/${form.id}/cover`)
+const rawUploadAlbumCover = createApiUpload(() => coverUploadUrl.value)
+
+function beforeCoverUpload(rawFile: File): boolean {
+  if (rawFile.size > MAX_COVER_BYTES) {
+    ElMessage.warning('封面图片不能超过 10 MB')
+    return false
+  }
+  return true
+}
+
+const uploadAlbumCover: UploadRequestHandler = async (options) => {
+  coverUploadAlbumId = form.id
+  uploadingCover.value = true
   try {
-    const [albumsRes, artistsRes] = await Promise.all([
-      api.get('/api/albums'),
-      api.get('/api/artists')
-    ])
-    albums.value = albumsRes.data
-    artists.value = artistsRes.data
-  } catch {
-    ElMessage.error('加载专辑失败')
+    return await rawUploadAlbumCover(options)
   } finally {
-    loading.value = false
+    uploadingCover.value = false
   }
 }
 
-function showDialog(album?: any) {
+async function loadAlbums() {
+  const token = loadGate.begin()
+  loading.value = true
+  try {
+    const [albumsRes, artistsRes] = await Promise.all([
+      api.get<Album[]>('/api/albums'),
+      api.get<ArtistRef[]>('/api/artists')
+    ])
+    if (!loadGate.isLatest(token)) return
+    albums.value = albumsRes.data
+    artists.value = artistsRes.data
+  } catch (err) {
+    if (loadGate.isLatest(token)) ElMessage.error(getApiErrorMessage(err, '加载专辑失败'))
+  } finally {
+    if (loadGate.isLatest(token)) loading.value = false
+  }
+}
+
+function showDialog(album?: Album) {
   form.id = album?.id || ''
   form.title = album?.title || ''
   form.year = album ? album?.year ?? undefined : new Date().getFullYear()
@@ -157,18 +259,34 @@ function showDialog(album?: any) {
   dialogVisible.value = true
 }
 
-function handleCoverUpload(response: any) {
+function resetValidation() {
+  formRef.value?.clearValidate()
+}
+
+function handleCoverUpload(response: CoverUploadResponse) {
   const coverObjectKey = normalizeCoverObjectKey(response.coverUrl)
   if (coverObjectKey) {
-    form.coverUrl = coverObjectKey
+    if (form.id === coverUploadAlbumId) {
+      form.coverUrl = coverObjectKey
+    }
     ElMessage.success('封面上传成功')
+    void loadAlbums()
   }
 }
 
+function handleCoverUploadError(error: unknown) {
+  ElMessage.error(getApiErrorMessage(error, '封面上传失败'))
+}
+
 async function saveAlbum() {
+  if (!formRef.value || saving.value) return
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
+
+  saving.value = true
   try {
     const data = {
-      title: form.title,
+      title: form.title.trim(),
       year: normalizeOptionalYear(form.year),
       artistId: form.artistId || null
     }
@@ -179,89 +297,35 @@ async function saveAlbum() {
     }
     ElMessage.success('保存成功')
     dialogVisible.value = false
-    loadAlbums()
-  } catch {
-    ElMessage.error('保存失败')
+    await loadAlbums()
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, '保存失败'))
+  } finally {
+    saving.value = false
   }
 }
 
 async function deleteAlbum(id: string) {
   try {
-    await ElMessageBox.confirm('确定删除此专辑？', '确认')
+    await ElMessageBox.confirm('确定删除此专辑？所属曲目将保留但取消专辑关联。', '确认', {
+      type: 'warning'
+    })
     await api.delete(`/api/albums/${id}`)
     ElMessage.success('删除成功')
-    loadAlbums()
-  } catch (e: any) {
-    if (e !== 'cancel') ElMessage.error('删除失败')
+    await loadAlbums()
+  } catch (e: unknown) {
+    if (!isConfirmDismissed(e)) ElMessage.error(getApiErrorMessage(e, '删除失败'))
   }
 }
 
 onMounted(loadAlbums)
+onBeforeUnmount(() => loadGate.invalidate())
 </script>
 
 <style scoped>
-.albums-view {
-  animation: fadeIn 0.5s ease;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 24px;
-}
-
-.page-subtitle {
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 14px;
-  margin: 0;
-}
-
 .add-btn {
   padding: 12px 20px;
   font-weight: 600;
-}
-
-.content-card {
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-}
-
-.content-card :deep(.el-card__body) {
-  padding: 0;
-}
-
-/* Table dark mode styling */
-.content-card :deep(.el-table) {
-  background: transparent;
-}
-
-.content-card :deep(.el-table tr) {
-  background: transparent;
-}
-
-.content-card :deep(.el-table th.el-table__cell) {
-  background: rgba(255, 255, 255, 0.05) !important;
-  color: rgba(255, 255, 255, 0.9) !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.content-card :deep(.el-table td.el-table__cell) {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.85);
-}
-
-.content-card :deep(.el-table__body tr:hover > td) {
-  background: rgba(255, 255, 255, 0.08) !important;
 }
 
 .album-cell {
@@ -275,30 +339,26 @@ onMounted(loadAlbums)
   height: 40px;
   border-radius: 8px;
   background: var(--gradient-albums);
-  color: #fff;
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 18px;
+  flex-shrink: 0;
   box-shadow: 0 2px 8px rgba(67, 233, 123, 0.3);
 }
 
 .album-title {
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-primary);
 }
 
 .artist-name {
-  color: rgba(255, 255, 255, 0.65);
+  color: var(--text-secondary);
 }
 
 .empty-value {
-  color: rgba(255, 255, 255, 0.45);
-}
-
-.action-buttons {
-  display: flex;
-  gap: 8px;
+  color: var(--text-muted);
 }
 
 .cover-edit-area {
@@ -314,13 +374,13 @@ onMounted(loadAlbums)
 .edit-preview {
   width: 60px;
   height: 60px;
-  border-radius: 4px;
-  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
 }
 
 .upload-tip {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-muted);
   margin-top: 4px;
 }
 </style>

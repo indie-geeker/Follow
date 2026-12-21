@@ -75,6 +75,36 @@ public class MusicImportReplacementTests
         Assert.Single(await context.TrackAudioRevisions.ToListAsync());
     }
 
+    [Fact]
+    public async Task Replacement_RejectsChangedTargetAndKeepsItsCurrentObject()
+    {
+        using var directory = new TemporaryDirectory();
+        var name = "replacement.flac";
+        var bytes = Enumerable.Repeat((byte)9, 512).ToArray();
+        var path = Path.Combine(directory.Path, name);
+        await File.WriteAllBytesAsync(path, bytes);
+        await using var context = CreateContext();
+        var seeded = await SeedAsync(context, name, bytes,
+            MusicImportScanner.NormalizeDatabaseTimestamp(File.GetLastWriteTimeUtc(path)));
+        var track = await context.Tracks.SingleAsync();
+        track.FilePath = "tracks/newer/audio.flac";
+        await context.SaveChangesAsync();
+        var storage = new ReplacementStorage(new Dictionary<string, byte[]> { [track.FilePath] = [4, 5, 6] });
+        var service = new MusicImportApplyService(context,
+            new MusicImportSourceReader(MusicImportScannerTests.EnabledSettings(directory.Path), storage),
+            new ReplacementFingerprintService(),
+            new RecordingMetadataExtractor(new AudioMetadata("replacement", null, null, 60, 900, "flac")),
+            storage, new EmbeddedTrackAssetWriter(storage), new StorageDeletionQueue(context));
+        context.ChangeTracker.Clear();
+
+        await Assert.ThrowsAsync<MusicImportApplyValidationException>(() => service.ApplyGroupAsync(seeded.GroupId, 0));
+
+        Assert.Equal(track.FilePath, (await context.Tracks.SingleAsync()).FilePath);
+        Assert.Equal(track.FilePath, Assert.Single(storage.Objects).Key);
+        Assert.Empty(await context.StorageDeletionJobs.ToListAsync());
+        Assert.Empty(await context.TrackAudioRevisions.ToListAsync());
+    }
+
     private static FollowDbContext CreateContext() => new(
         new DbContextOptionsBuilder<FollowDbContext>()
             .UseInMemoryDatabase($"replacement-{Guid.NewGuid():N}")
@@ -127,6 +157,7 @@ public class MusicImportReplacementTests
             Status = MusicImportReviewStatus.Locked,
             ExistingTrack = track,
             ExistingTrackId = track.Id,
+            ExpectedReplacementAudioVersion = TrackAudioVersion.Create(track),
             ConfirmedByUser = user,
             ConfirmedByUserId = user.Id,
             ConfirmedAt = DateTime.UtcNow

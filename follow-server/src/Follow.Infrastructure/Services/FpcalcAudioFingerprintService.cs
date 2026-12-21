@@ -15,6 +15,8 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
 {
     private readonly AudioFingerprintOptions _options;
     private readonly ILogger<FpcalcAudioFingerprintService> _logger;
+    private readonly SemaphoreSlim _capabilityLock = new(1, 1);
+    private AudioFingerprintCapability? _verifiedCapability;
 
     public FpcalcAudioFingerprintService(
         IOptions<AudioFingerprintOptions> options,
@@ -23,6 +25,7 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
         _options = options.Value;
         _logger = logger;
         ValidateOptions(_options);
+        CleanupStaleTemporaryFiles();
     }
 
     public async Task<AudioFingerprintCapability> CheckCapabilityAsync(
@@ -60,12 +63,14 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
                     "Fingerprint executable version is incompatible.");
             }
 
-            return new AudioFingerprintCapability(
+            var capability = new AudioFingerprintCapability(
                 true,
                 version,
                 _options.Algorithm,
                 null,
                 null);
+            Volatile.Write(ref _verifiedCapability, capability);
+            return capability;
         }
         catch (ProcessTimeoutException)
         {
@@ -94,7 +99,7 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
         if (sourceDuration <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(sourceDuration));
 
-        var capability = await CheckCapabilityAsync(cancellationToken);
+        var capability = await GetOrCheckCapabilityAsync(cancellationToken);
         if (!capability.IsAvailable)
         {
             throw new AudioFingerprintExtractionException(
@@ -102,7 +107,25 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
                 capability.ErrorMessage ?? "Fingerprint capability is unavailable.");
         }
 
-        var temporaryPath = await SpoolSourceAsync(source, cancellationToken);
+        string? temporaryPath = null;
+        string inputPath;
+        if (source is FileStream fs &&
+            !string.IsNullOrEmpty(fs.Name) &&
+            File.Exists(fs.Name))
+        {
+            if (fs.Length > _options.MaximumSourceBytes)
+            {
+                throw new AudioFingerprintExtractionException(
+                    "FINGERPRINT_SOURCE_TOO_LARGE",
+                    "Fingerprint source exceeded the configured limit.");
+            }
+            inputPath = fs.Name;
+        }
+        else
+        {
+            temporaryPath = await SpoolSourceAsync(source, cancellationToken);
+            inputPath = temporaryPath;
+        }
         try
         {
             var result = await RunAsync([
@@ -111,7 +134,7 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
                 "-json",
                 "-algorithm", _options.Algorithm.ToString(),
                 "-length", _options.MaximumLengthSeconds.ToString(),
-                temporaryPath
+                inputPath
             ], null, cancellationToken);
 
             if (result.StandardOutputExceeded)
@@ -170,7 +193,30 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
         }
         finally
         {
-            TryDeleteTemporaryFile(temporaryPath);
+            if (temporaryPath != null)
+                TryDeleteTemporaryFile(temporaryPath);
+        }
+    }
+
+    private async Task<AudioFingerprintCapability> GetOrCheckCapabilityAsync(
+        CancellationToken cancellationToken)
+    {
+        var cached = Volatile.Read(ref _verifiedCapability);
+        if (cached is { IsAvailable: true })
+            return cached;
+
+        await _capabilityLock.WaitAsync(cancellationToken);
+        try
+        {
+            cached = Volatile.Read(ref _verifiedCapability);
+            if (cached is { IsAvailable: true })
+                return cached;
+
+            return await CheckCapabilityAsync(cancellationToken);
+        }
+        finally
+        {
+            _capabilityLock.Release();
         }
     }
 
@@ -227,6 +273,27 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
         }
     }
 
+    private void CleanupStaleTemporaryFiles()
+    {
+        try
+        {
+            var temporaryDirectory = string.IsNullOrWhiteSpace(_options.TemporaryDirectory)
+                ? Path.Combine(Path.GetTempPath(), "follow-fingerprint")
+                : Path.GetFullPath(_options.TemporaryDirectory);
+            if (!Directory.Exists(temporaryDirectory)) return;
+            var cutoff = DateTime.UtcNow.AddHours(-1);
+            foreach (var file in new DirectoryInfo(temporaryDirectory).EnumerateFiles("*.audio"))
+            {
+                if (file.LastWriteTimeUtc < cutoff)
+                    TryDeleteTemporaryFile(file.FullName);
+            }
+        }
+        catch
+        {
+            // Startup sweep is best-effort.
+        }
+    }
+
     private void TryDeleteTemporaryFile(string temporaryPath)
     {
         try
@@ -251,7 +318,7 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
         {
             FileName = _options.ExecutablePath,
             UseShellExecute = false,
-            RedirectStandardInput = standardInput != null,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true
@@ -272,9 +339,16 @@ public sealed partial class FpcalcAudioFingerprintService : IAudioFingerprintSer
             process.StandardError.BaseStream,
             _options.MaximumStandardErrorBytes,
             timeout.Token);
-        var stdinTask = standardInput == null
-            ? Task.CompletedTask
-            : CopyInputAsync(standardInput, process.StandardInput.BaseStream, timeout.Token);
+        Task stdinTask;
+        if (standardInput == null)
+        {
+            process.StandardInput.Close();
+            stdinTask = Task.CompletedTask;
+        }
+        else
+        {
+            stdinTask = CopyInputAsync(standardInput, process.StandardInput.BaseStream, timeout.Token);
+        }
 
         try
         {

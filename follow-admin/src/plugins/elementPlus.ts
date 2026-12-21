@@ -25,11 +25,14 @@ import {
   ElOption,
   ElPagination,
   ElRadio,
+  ElRadioButton,
+  ElRadioGroup,
   ElRow,
   ElSelect,
   ElTable,
   ElTableColumn,
   ElTag,
+  ElTooltip,
   ElUpload
 } from 'element-plus'
 
@@ -65,6 +68,7 @@ import 'element-plus/es/components/select/style/css'
 import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/table-column/style/css'
 import 'element-plus/es/components/tag/style/css'
+import 'element-plus/es/components/tooltip/style/css'
 import 'element-plus/es/components/upload/style/css'
 
 const components = [
@@ -93,11 +97,14 @@ const components = [
   ElOption,
   ElPagination,
   ElRadio,
+  ElRadioButton,
+  ElRadioGroup,
   ElRow,
   ElSelect,
   ElTable,
   ElTableColumn,
   ElTag,
+  ElTooltip,
   ElUpload
 ]
 

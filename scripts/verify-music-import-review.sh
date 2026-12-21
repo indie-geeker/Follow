@@ -31,6 +31,8 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "$FOLLOW_LOG_DIR"
 
+docker compose --env-file /dev/null -f docker-compose.dev.yml build minio
+
 docker run --rm -d \
   --name "$FOLLOW_POSTGRES_CONTAINER" \
   -e "POSTGRES_USER=$FOLLOW_POSTGRES_USER" \
@@ -45,7 +47,7 @@ docker run --rm -d \
   -e "MINIO_ROOT_USER=$FOLLOW_MINIO_ACCESS_KEY" \
   -e "MINIO_ROOT_PASSWORD=$FOLLOW_MINIO_SECRET_KEY" \
   -p 127.0.0.1::9000 \
-  minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e \
+  follow-minio:RELEASE.2025-10-15T17-29-55Z \
   server /data \
   >/dev/null
 

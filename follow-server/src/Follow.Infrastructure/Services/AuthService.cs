@@ -1,9 +1,11 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
 using Follow.Shared.DTOs;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 
 namespace Follow.Infrastructure.Services;
@@ -15,6 +17,7 @@ public class AuthService : IAuthService
     private readonly IJwtService _jwtService;
     private readonly RefreshTokenProtector _refreshTokenProtector;
     private readonly int _refreshTokenExpirationDays;
+    private readonly IConfiguration _configuration;
 
     public AuthService(
         FollowDbContext context,
@@ -23,6 +26,7 @@ public class AuthService : IAuthService
         RefreshTokenProtector refreshTokenProtector,
         IConfiguration configuration)
     {
+        _configuration = configuration;
         _context = context;
         _passwordHasher = passwordHasher;
         _jwtService = jwtService;
@@ -31,7 +35,11 @@ public class AuthService : IAuthService
             configuration.GetSection("JwtSettings")["RefreshTokenExpirationDays"] ?? "7");
     }
 
-    public async Task<AuthResponse> RegisterAsync(RegisterRequest request, string? userAgent = null)
+    // Precomputed dummy PBKDF2 hash used when login identifier does not match any account
+    // to keep response timing consistent and reduce account enumeration side channels.
+    private static readonly string DummyPasswordHash = new PasswordHasher().HashPassword("follow-dummy-timing-guard");
+
+    public async Task<AuthResponse> RegisterAsync(RegisterRequest request, string? userAgent = null, string? ipAddress = null)
     {
         var credentials = UserCredentialPolicy.NormalizeAndValidate(
             request.Username,
@@ -39,9 +47,9 @@ public class AuthService : IAuthService
             request.Password);
 
         if (await _context.Users.AnyAsync(u => u.Email == credentials.Email))
-            throw new InvalidOperationException("User with this email already exists");
+            throw new DomainConflictException("User with this email already exists");
         if (await _context.Users.AnyAsync(u => u.Username == credentials.Username))
-            throw new InvalidOperationException("Username already taken");
+            throw new DomainConflictException("Username already taken");
 
         var user = new User
         {
@@ -52,43 +60,139 @@ public class AuthService : IAuthService
         };
 
         _context.Users.Add(user);
-        return await CreateSessionAsync(
-            user,
-            request.TokenTransport,
-            request.DeviceName,
-            userAgent);
+        try
+        {
+            return await CreateSessionAsync(
+                user,
+                request.TokenTransport,
+                request.DeviceName,
+                userAgent,
+                ipAddress);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            throw new DomainConflictException("用户名或邮箱已被使用", ex);
+        }
     }
 
-    public async Task<AuthResponse> LoginAsync(LoginRequest request, string? userAgent = null)
+    public async Task<AuthResponse> LoginAsync(LoginRequest request, string? userAgent = null, string? ipAddress = null)
     {
         var normalizedIdentifier = UserCredentialPolicy.NormalizeLoginIdentifier(request.Identifier);
         if (normalizedIdentifier.Length == 0)
-            throw new ArgumentException("请输入用户名或邮箱");
+            throw new DomainValidationException("请输入用户名或邮箱");
 
         var user = await _context.Users.FirstOrDefaultAsync(u =>
             u.Username == normalizedIdentifier || u.Email == normalizedIdentifier);
 
-        if (user == null || !_passwordHasher.VerifyPassword(request.Password, user.PasswordHash))
-            throw new UnauthorizedAccessException("用户名/邮箱或密码错误");
+        if (user == null)
+        {
+            _passwordHasher.VerifyPassword(request.Password ?? string.Empty, DummyPasswordHash);
+            throw new DomainUnauthorizedException("用户名/邮箱或密码错误");
+        }
 
-        return await CreateSessionAsync(
-            user,
-            request.TokenTransport,
-            request.DeviceName,
-            userAgent);
+        if (!_passwordHasher.VerifyPassword(request.Password, user.PasswordHash))
+            throw new DomainUnauthorizedException("用户名/邮箱或密码错误");
+
+        await using var transaction = await LockCredentialsAsync(user);
+        var response = await CreateSessionAsync(user, request.TokenTransport, request.DeviceName, userAgent, ipAddress);
+        if (transaction != null) await transaction.CommitAsync();
+        return response;
     }
 
-    public async Task<AuthResponse> RefreshTokenAsync(RefreshTokenRequest request)
+    public async Task ChangePasswordAsync(Guid userId, Guid sessionId, ChangePasswordRequest request)
+    {
+        var user = await _context.Users.FindAsync(userId)
+            ?? throw new DomainUnauthorizedException("用户不存在");
+        if (string.IsNullOrEmpty(request.CurrentPassword) ||
+            !_passwordHasher.VerifyPassword(request.CurrentPassword, user.PasswordHash))
+            throw new DomainValidationException("当前密码错误");
+
+        var admin = _configuration.GetSection(AdminAccountOptions.SectionName);
+        var adminUsername = UserCredentialPolicy.NormalizeLoginIdentifier(admin["Username"] ?? "");
+        var adminEmail = UserCredentialPolicy.NormalizeLoginIdentifier(admin["Email"] ?? "");
+        if (user.Role == UserRole.Admin && (user.Username == adminUsername || user.Email == adminEmail))
+            throw new DomainValidationException("环境管理员的密码由服务器配置管理，请更新配置后重启服务");
+
+        await UpdatePasswordAsync(user, request.NewPassword, sessionId, "password-changed");
+    }
+
+    public async Task<bool> ResetMemberPasswordAsync(Guid userId, string password)
+    {
+        var user = await _context.Users.FindAsync(userId);
+        if (user is null) return false;
+        if (user.Role != UserRole.Member)
+            throw new DomainValidationException("此操作仅支持普通成员。环境管理员的密码由服务器配置管理");
+
+        await UpdatePasswordAsync(user, password, null, "password-reset");
+        return true;
+    }
+
+    private async Task UpdatePasswordAsync(User user, string password, Guid? retainedSession, string reason)
+    {
+        UserCredentialPolicy.ValidatePassword(password);
+        var passwordHash = _passwordHasher.HashPassword(password);
+        await using var transaction = await LockCredentialsAsync(user);
+        user.PasswordHash = passwordHash;
+        var sessions = await _context.UserSessions
+            .Where(session => session.UserId == user.Id && session.RevokedAt == null &&
+                              session.Id != retainedSession)
+            .ToListAsync();
+        var now = DateTime.UtcNow;
+        foreach (var session in sessions)
+        {
+            session.RevokedAt = now;
+            session.RevokedReason = reason;
+            session.Version++;
+        }
+
+        try
+        {
+            await _context.SaveChangesAsync();
+            if (transaction != null) await transaction.CommitAsync();
+        }
+        catch (DbUpdateConcurrencyException exception)
+        {
+            throw new DomainConflictException("账号或会话状态已变更，请重试", exception);
+        }
+    }
+
+    private async Task<IDbContextTransaction?> LockCredentialsAsync(User user)
+    {
+        if (!_context.Database.IsRelational()) return null;
+
+        var transaction = await _context.Database.BeginTransactionAsync();
+        try
+        {
+            // Serialize session creation and password updates for the same
+            // account, and reject credentials read before a concurrent change.
+            var matched = await _context.Users
+                .Where(candidate => candidate.Id == user.Id &&
+                                    candidate.PasswordHash == user.PasswordHash &&
+                                    candidate.Role == user.Role)
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(candidate => candidate.PasswordHash, candidate => candidate.PasswordHash));
+            if (matched != 1)
+                throw new DomainConflictException("账号状态已变更，请重试");
+            return transaction;
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
+        }
+    }
+
+    public async Task<AuthResponse> RefreshTokenAsync(RefreshTokenRequest request, string? ipAddress = null)
     {
         if (!_refreshTokenProtector.TryRead(request.RefreshToken, out var sessionId, out var presentedHash))
-            throw new UnauthorizedAccessException("无效或过期的刷新令牌");
+            throw new DomainUnauthorizedException("无效或过期的刷新令牌");
 
         var session = await _context.UserSessions
             .Include(item => item.User)
             .FirstOrDefaultAsync(item => item.Id == sessionId);
 
         if (session == null || session.RevokedAt != null || session.ExpiresAt <= DateTime.UtcNow)
-            throw new UnauthorizedAccessException("无效或过期的刷新令牌");
+            throw new DomainUnauthorizedException("无效或过期的刷新令牌");
 
         if (!RefreshTokenProtector.Matches(session.RefreshTokenHash, presentedHash))
         {
@@ -104,13 +208,13 @@ public class AuthService : IAuthService
                 }
                 catch (DbUpdateConcurrencyException exception)
                 {
-                    throw new InvalidOperationException("会话状态已变更", exception);
+                    throw new DomainConflictException("会话状态已变更", exception);
                 }
 
-                throw new UnauthorizedAccessException("检测到刷新令牌重放，会话已撤销");
+                throw new DomainUnauthorizedException("检测到刷新令牌重放，会话已撤销");
             }
 
-            throw new UnauthorizedAccessException("无效或过期的刷新令牌");
+            throw new DomainUnauthorizedException("无效或过期的刷新令牌");
         }
 
         var issued = _refreshTokenProtector.Issue(session.Id);
@@ -120,6 +224,8 @@ public class AuthService : IAuthService
         session.LastUsedAt = now;
         session.RotatedAt = now;
         session.ExpiresAt = now.AddDays(_refreshTokenExpirationDays);
+        if (!string.IsNullOrWhiteSpace(ipAddress))
+            session.IpAddress = NormalizeTruncated(ipAddress, 64);
         session.Version++;
         try
         {
@@ -127,7 +233,7 @@ public class AuthService : IAuthService
         }
         catch (DbUpdateConcurrencyException exception)
         {
-            throw new InvalidOperationException("刷新令牌已轮换", exception);
+            throw new DomainConflictException("刷新令牌已轮换", exception);
         }
 
         return CreateAuthResponse(session.User, session, issued.Token);
@@ -193,7 +299,8 @@ public class AuthService : IAuthService
                 session.CreatedAt,
                 session.LastUsedAt,
                 session.ExpiresAt,
-                session.Id == currentSessionId))
+                session.Id == currentSessionId,
+                session.IpAddress))
             .ToListAsync();
     }
 
@@ -236,7 +343,7 @@ public class AuthService : IAuthService
             }
         }
 
-        throw new InvalidOperationException("会话状态持续冲突，请重试");
+        throw new DomainConflictException("会话状态持续冲突，请重试");
     }
 
     public Task<bool> IsSessionActiveAsync(Guid userId, Guid sessionId) =>
@@ -253,7 +360,8 @@ public class AuthService : IAuthService
         User user,
         string tokenTransport,
         string? deviceName,
-        string? userAgent)
+        string? userAgent,
+        string? ipAddress)
     {
         var clientType = NormalizeTransport(tokenTransport);
         var now = DateTime.UtcNow;
@@ -266,7 +374,8 @@ public class AuthService : IAuthService
             ExpiresAt = now.AddDays(_refreshTokenExpirationDays),
             DeviceName = NormalizeOptional(deviceName, 64),
             ClientType = clientType,
-            UserAgent = NormalizeOptional(userAgent, 256)
+            UserAgent = NormalizeTruncated(userAgent, 256),
+            IpAddress = NormalizeTruncated(ipAddress, 64)
         };
         var issued = _refreshTokenProtector.Issue(session.Id);
         session.RefreshTokenHash = issued.Hash;
@@ -299,7 +408,7 @@ public class AuthService : IAuthService
         var normalized = transport?.Trim().ToLowerInvariant() ?? "body";
         return normalized is "body" or "cookie"
             ? normalized
-            : throw new ArgumentException("tokenTransport 必须是 body 或 cookie");
+            : throw new DomainValidationException("tokenTransport 必须是 body 或 cookie");
     }
 
     private static string? NormalizeOptional(string? value, int maxLength)
@@ -307,8 +416,15 @@ public class AuthService : IAuthService
         if (string.IsNullOrWhiteSpace(value)) return null;
         var normalized = value.Trim();
         if (normalized.Length > maxLength)
-            throw new ArgumentException($"值不能超过 {maxLength} 个字符");
+            throw new DomainValidationException($"值不能超过 {maxLength} 个字符");
         return normalized;
+    }
+
+    private static string? NormalizeTruncated(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var normalized = value.Trim();
+        return normalized.Length <= maxLength ? normalized : normalized[..maxLength];
     }
 
     private void DetachTrackedSessions()

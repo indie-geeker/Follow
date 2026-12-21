@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/data/models/user.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
@@ -43,6 +44,7 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
 
   Future<void> _revoke(SessionInfo session) async {
     if (_busySessionId != null || _loggingOutAll) return;
+    final l10n = AppLocalizations.of(context);
     setState(() => _busySessionId = session.id);
     try {
       await widget.onRevoke(session);
@@ -50,9 +52,9 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
       if (!session.isCurrent) _reload();
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('无法撤销该设备，请稍后重试')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.get('revokeDeviceFailed'))),
+      );
     } finally {
       if (mounted) setState(() => _busySessionId = null);
     }
@@ -60,14 +62,36 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
 
   Future<void> _logoutAll() async {
     if (_busySessionId != null || _loggingOutAll) return;
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.get('logoutAllDevices')),
+        content: Text(l10n.get('logoutAllConfirm')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.get('cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
+            child: Text(l10n.get('logoutAllDevices')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     setState(() => _loggingOutAll = true);
     try {
       await widget.onLogoutAll();
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('无法退出所有设备，本机会话已保留')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.get('logoutAllFailed'))),
+      );
     } finally {
       if (mounted) setState(() => _loggingOutAll = false);
     }
@@ -75,6 +99,7 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return SafeArea(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 560),
@@ -96,14 +121,14 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
               ),
               const SizedBox(height: 18),
               Text(
-                '登录设备',
+                l10n.get('loginDevices'),
                 style: Theme.of(
                   context,
                 ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 4),
               Text(
-                '撤销不认识或不再使用的家庭设备会话。',
+                l10n.get('sessionsSubtitle'),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 12),
@@ -120,9 +145,9 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
                     if (snapshot.hasError) {
                       return AppStateView(
                         kind: AppStateKind.offline,
-                        title: '无法连接设备服务',
-                        description: '请检查网络连接后重试。',
-                        actionLabel: '重试',
+                        title: l10n.get('cannotConnectDeviceService'),
+                        description: l10n.get('checkNetworkRetry'),
+                        actionLabel: l10n.get('retry'),
                         onAction: _reload,
                         illustrationSize: 112,
                         padding: EdgeInsets.zero,
@@ -130,10 +155,10 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
                     }
                     final sessions = snapshot.data ?? const <SessionInfo>[];
                     if (sessions.isEmpty) {
-                      return const AppStateView(
+                      return AppStateView(
                         kind: AppStateKind.emptyLibrary,
-                        title: '暂无活跃设备',
-                        description: '新的登录设备会显示在这里。',
+                        title: l10n.get('noActiveDevices'),
+                        description: l10n.get('noActiveDevicesDesc'),
                         illustrationSize: 112,
                         padding: EdgeInsets.zero,
                       );
@@ -164,19 +189,27 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
                               ),
                               if (session.isCurrent) ...[
                                 const SizedBox(width: 8),
-                                const Chip(
-                                  label: Text('当前设备'),
+                                Chip(
+                                  label: Text(l10n.get('currentDevice')),
                                   visualDensity: VisualDensity.compact,
                                 ),
                               ],
                             ],
                           ),
-                          subtitle: Text(
-                            '最近使用 ${_formatTime(session.lastUsedAt)}',
-                          ),
+                          subtitle: Text(() {
+                            final ip = session.ipAddress?.trim();
+                            final lastUsed = l10n.format('lastUsedAt', {
+                              'time': _formatTime(session.lastUsedAt),
+                            });
+                            return ip != null && ip.isNotEmpty
+                                ? '$ip · $lastUsed'
+                                : lastUsed;
+                          }()),
                           trailing: IconButton(
                             key: ValueKey('revoke-${session.id}'),
-                            tooltip: session.isCurrent ? '退出本机' : '撤销设备',
+                            tooltip: session.isCurrent
+                                ? l10n.get('logoutThisDevice')
+                                : l10n.get('revokeDevice'),
                             onPressed: busy ? null : () => _revoke(session),
                             icon: busy
                                 ? const SizedBox.square(
@@ -203,7 +236,7 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.phonelink_erase_rounded),
-                label: const Text('退出所有设备'),
+                label: Text(l10n.get('logoutAllDevices')),
               ),
             ],
           ),

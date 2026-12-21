@@ -1,312 +1,473 @@
 <template>
-  <div class="tracks-view">
+  <div class="tracks-view admin-list-page" :class="{ 'has-player': currentTrack }">
     <div class="page-header">
       <div class="header-left">
-        <p class="page-subtitle">管理和上传您的音乐曲目</p>
+        <p class="page-subtitle">整理曲目、补充封面与歌词，让每一首音乐都有归属。</p>
       </div>
       <div class="upload-actions">
-        <el-button
-          :icon="FolderOpened"
-          @click="router.push({ name: 'MusicImportCreate' })"
-        >
-          初始化音乐库
+        <el-button v-if="capabilities.direct" type="primary" :icon="FolderOpened" @click="router.push({ name: 'LibrarySync' })">
+          同步音乐库
         </el-button>
-        <el-upload
+        <el-button v-else-if="capabilities.canScanImport || capabilities.canUpload" :icon="FolderOpened"
+          @click="router.push({ name: capabilities.canScanImport ? 'MusicImportCreate' : 'MusicImportFolderUpload' })">
+          批量导入音乐
+        </el-button>
+        <el-upload id="single-track-upload"
+          v-if="capabilities.canUpload"
+          :before-upload="beforeSingleTrackUpload"
           :http-request="uploadTrack"
           :on-success="handleUploadSuccess"
           :on-error="handleUploadError"
+          :disabled="uploadingTrack"
+          title="上传后先分析，再进入复核"
           :show-file-list="false"
-          accept=".mp3,.flac,.wav,.m4a,.aac,.ogg"
+          accept=".mp3,.flac,.wav,.m4a,.aac,.ogg,.opus,.aiff,.aif"
         >
-          <el-button type="primary" :icon="Upload" class="upload-btn">上传音乐</el-button>
+          <el-button type="primary" :icon="Upload" :loading="uploadingTrack" class="upload-btn">
+            {{ uploadingTrack ? '上传中…' : '上传单曲并复核' }}
+          </el-button>
         </el-upload>
       </div>
     </div>
 
-    <el-card class="content-card">
-      <el-table
-        :data="tracks"
-        v-loading="loading"
-        empty-text="暂无曲目"
-        style="width: 100%"
-        class="custom-table"
-      >
-        <el-table-column label="封面" width="80">
-          <template #default="{ row }">
-            <el-image
-              v-if="toCoverProxyUrl(row.coverUrl)"
-              :src="toCoverProxyUrl(row.coverUrl)"
-              :preview-src-list="[toCoverProxyUrl(row.coverUrl)]"
-              :preview-teleported="true"
-              fit="cover"
-              class="track-cover"
-            />
-            <div v-else class="cover-placeholder">
-              <el-icon><Picture /></el-icon>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column prop="title" label="标题" min-width="180">
-          <template #default="{ row }">
-            <span class="track-title">{{ row.title }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="艺术家" width="120">
-          <template #default="{ row }">
-            <span class="artist-name">{{ row.artist?.name || '-' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="专辑" width="120">
-          <template #default="{ row }">
-            {{ row.album?.title || '-' }}
-          </template>
-        </el-table-column>
-        <el-table-column label="时长" width="80">
-          <template #default="{ row }">
-            <span class="duration">{{ formatDuration(row.durationSeconds) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="format" label="格式" width="70">
-          <template #default="{ row }">
-            <el-tag size="small" class="format-tag">{{ row.format }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="歌词" width="100">
-          <template #default="{ row }">
-            <div class="lyrics-cell">
-              <el-tag v-if="row.lyricsUrl" type="success" size="small">有</el-tag>
-              <el-tag v-else type="info" size="small">无</el-tag>
-              <el-button 
-                v-if="row.lyricsUrl" 
-                link 
-                type="primary" 
-                size="small" 
-                @click="viewLyrics(row)"
+    <el-card class="content-card admin-list-card">
+      <form class="track-toolbar" @submit.prevent="trackBrowser.search()">
+        <el-input
+          v-model="filters.search"
+          placeholder="搜索曲目或艺术家"
+          aria-label="搜索曲目或艺术家"
+          clearable
+          :prefix-icon="Search"
+          @clear="trackBrowser.search()"
+        />
+        <el-select
+          v-model="filters.artistId"
+          filterable
+          clearable
+          placeholder="全部艺术家"
+          aria-label="按艺术家筛选"
+          :loading="filtersLoading"
+          @change="trackBrowser.search()"
+        >
+          <el-option
+            v-for="artist in artists"
+            :key="artist.id"
+            :label="artist.name"
+            :value="artist.id"
+          />
+        </el-select>
+        <el-select
+          v-model="filters.albumId"
+          filterable
+          clearable
+          placeholder="全部专辑"
+          aria-label="按专辑筛选"
+          :loading="filtersLoading"
+          @change="trackBrowser.search()"
+        >
+          <el-option
+            v-for="album in albums"
+            :key="album.id"
+            :label="album.title"
+            :value="album.id"
+          />
+        </el-select>
+        <el-button native-type="submit" type="primary" :loading="loading">搜索</el-button>
+        <el-button native-type="button" @click="resetFilters">重置</el-button>
+      </form>
+      <div v-if="capabilities.direct" class="direct-filter-bar">
+        <el-radio-group v-model="missingFilter" size="small" aria-label="按文件状态筛选" @change="applyMissingFilter">
+          <el-radio-button value="active">仅正常曲目</el-radio-button>
+          <el-radio-button value="onlyMissing">仅缺失曲目</el-radio-button>
+          <el-radio-button value="all">全部曲目</el-radio-button>
+        </el-radio-group>
+        <el-button
+          v-if="missingFilter !== 'active'"
+          type="danger"
+          plain
+          size="small"
+          :loading="purgingMissing"
+          @click="purgeMissingTracks"
+        >
+          批量清理缺失曲目
+        </el-button>
+      </div>
+      <div v-if="filtersError" class="list-notice" role="alert">
+        <span>{{ filtersError }}</span>
+        <el-button text @click="loadFilterOptions">重试</el-button>
+      </div>
+      <div class="result-summary" role="status" aria-live="polite">
+        <span>{{
+          loading
+            ? '正在查找音乐…'
+            : error
+              ? '暂时无法显示结果'
+              : `共 ${pagination.total.toLocaleString('zh-CN')} 首曲目`
+        }}</span>
+        <div>
+          <el-button v-if="capabilities.lrcLib" text :loading="backfillingLyrics" @click="backfillLyrics">补全缺失歌词</el-button>
+          <el-button text :loading="loading" @click="loadTracks()">刷新</el-button>
+        </div>
+      </div>
+      <div v-if="error" class="list-notice" role="alert">
+        <span>{{ error }}</span>
+        <el-button @click="loadTracks()">重新加载</el-button>
+      </div>
+      <div v-else v-loading="loading" class="track-results" :aria-busy="loading">
+        <el-table
+          height="100%"
+          :data="tracks"
+          :empty-text="emptyTracksText"
+          class="custom-table desktop-tracks"
+        >
+          <el-table-column label="曲目" min-width="270">
+            <template #default="{ row }">
+              <div class="track-identity">
+                <el-image
+                  v-if="toCoverProxyUrl(row.coverUrl)"
+                  :src="toCoverProxyUrl(row.coverUrl)"
+                  :preview-src-list="[toCoverProxyUrl(row.coverUrl)]"
+                  :preview-teleported="true"
+                  fit="cover"
+                  class="track-cover"
+                />
+                <div v-else class="cover-placeholder">
+                  <el-icon><Picture /></el-icon>
+                </div>
+                <span class="track-title">{{ row.title }}<el-tag v-if="row.missingSince" size="small" type="warning">文件缺失</el-tag></span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="艺术家" min-width="130">
+            <template #default="{ row }">{{ row.artist?.name || '未知艺术家' }}</template>
+          </el-table-column>
+          <el-table-column label="专辑" min-width="140" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.album?.title || '未归属专辑' }}</template>
+          </el-table-column>
+          <el-table-column label="时长" width="80">
+            <template #default="{ row }">
+              <span class="duration">{{ formatDuration(row.durationSeconds) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="格式" width="80">
+            <template #default="{ row }">
+              <el-tag size="small">{{ row.format || '未知' }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="歌词" width="96">
+            <template #default="{ row }">
+              <el-tag
+                :type="getLyricsBadge(row).type"
+                :title="getLyricsBadge(row).title"
+                size="small"
               >
-                查看
-              </el-button>
+                {{ getLyricsBadge(row).label }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="154" fixed="right">
+            <template #default="{ row }">
+              <TrackActions
+                :track="row"
+                @play="playTrack(row)"
+                @edit="editTrack(row)"
+                @lyrics="viewLyrics(row)"
+                @delete="deleteTrack(row.id)"
+              />
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="mobile-tracks">
+          <article v-for="track in tracks" :key="track.id" class="mobile-track">
+            <div class="track-identity">
+              <el-image
+                v-if="toCoverProxyUrl(track.coverUrl)"
+                :src="toCoverProxyUrl(track.coverUrl)"
+                fit="cover"
+                class="track-cover"
+              />
+              <div v-else class="cover-placeholder">
+                <el-icon><Picture /></el-icon>
+              </div>
+              <div class="mobile-track-copy">
+                <strong>{{ track.title }}<el-tag v-if="track.missingSince" size="small" type="warning">文件缺失</el-tag></strong>
+                <span>
+                  {{ track.artist?.name || '未知艺术家' }} ·
+                  {{ track.album?.title || '未归属专辑' }}
+                </span>
+              </div>
             </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="180" fixed="right">
-          <template #default="{ row }">
-            <div class="action-buttons">
-              <el-button
-                link
-                type="primary"
-                class="action-btn play"
-                :aria-label="`播放：${row.title}`"
-                :title="`播放：${row.title}`"
-                @click="playTrack(row)"
-              >
-                <el-icon><VideoPlay /></el-icon>
-              </el-button>
-              <el-button link type="primary" @click="editTrack(row)" class="action-btn">
-                编辑
-              </el-button>
-              <el-button link type="danger" @click="deleteTrack(row.id)" class="action-btn">
-                删除
-              </el-button>
+            <div class="mobile-track-footer">
+              <span class="track-meta">
+                {{ track.format || '未知格式' }} · {{ formatDuration(track.durationSeconds) }} ·
+                {{ getLyricsBadge(track).label }}
+              </span>
+              <TrackActions
+                :track="track"
+                @play="playTrack(track)"
+                @edit="editTrack(track)"
+                @lyrics="viewLyrics(track)"
+                @delete="deleteTrack(track.id)"
+              />
             </div>
-          </template>
-        </el-table-column>
-      </el-table>
-
+          </article>
+          <div v-if="!loading && tracks.length === 0" class="track-empty">
+            {{ emptyTracksText }}
+          </div>
+        </div>
+      </div>
       <AdminPagination
+        v-if="!error"
         v-model:current-page="pagination.page"
-        :page-size="pagination.pageSize"
+        v-model:page-size="pagination.pageSize"
         :total="pagination.total"
         @current-change="loadTracks"
+        @size-change="handlePageSizeChange"
       />
     </el-card>
 
-    <!-- Audio Player -->
-    <Transition name="slide-up">
-      <div v-if="currentTrack" class="audio-player">
-        <div class="player-info">
-          <el-image
-            v-if="toCoverProxyUrl(currentTrack.coverUrl)"
-            :src="toCoverProxyUrl(currentTrack.coverUrl)"
-            fit="cover"
-            class="player-cover"
-          />
-          <div v-else class="player-cover-placeholder">
-            <el-icon><Headset /></el-icon>
-          </div>
-          <div class="player-text">
-            <div class="player-title">{{ currentTrack.title }}</div>
-            <div class="player-artist">{{ currentTrack.artist?.name || '未知艺术家' }}</div>
-          </div>
-        </div>
-        <audio
-          ref="audioRef"
-          :src="streamUrl"
-          controls
-          @ended="onAudioEnded"
-          @error="handlePlaybackError"
-          class="player-audio"
-        />
-        <el-button
-          :icon="Close"
-          circle
-          size="small"
-          aria-label="关闭播放器"
-          @click="stopPlayback"
-          class="player-close"
-        />
-      </div>
-    </Transition>
+    <TrackAudioPlayer
+      ref="playerRef"
+      :track="currentTrack"
+      :stream-url="streamUrl"
+      :transcoding-available="capabilities.transcodingAvailable"
+      :quality="playbackQuality"
+      @quality-change="changePlaybackQuality"
+      @ended="onAudioEnded"
+      @error="handlePlaybackError"
+      @close="stopPlayback"
+    />
 
-    <!-- Edit Dialog -->
-    <el-dialog v-model="editDialogVisible" title="编辑曲目" width="500px" class="custom-dialog">
-      <el-form :model="editForm" label-width="80px">
-        <el-form-item label="标题">
-          <el-input v-model="editForm.title" />
-        </el-form-item>
-        <el-form-item label="封面">
-          <div class="cover-upload-area">
-            <el-image
-              v-if="toCoverProxyUrl(editForm.coverUrl)"
-              :src="toCoverProxyUrl(editForm.coverUrl)"
-              fit="cover"
-              class="edit-cover-preview"
-            />
-            <el-upload
-              :http-request="uploadTrackCover"
-              :show-file-list="false"
-              :on-success="handleCoverUpload"
-              accept=".jpg,.jpeg,.png,.webp,.gif"
-            >
-              <el-button size="small" type="primary">{{ editForm.coverUrl ? '更换封面' : '上传封面' }}</el-button>
-            </el-upload>
-          </div>
-        </el-form-item>
-        <el-form-item label="歌词">
-          <div class="lyrics-upload-area">
-            <el-tag v-if="editForm.lyricsUrl" type="success">已上传歌词</el-tag>
-            <el-tag v-else type="info">未上传歌词</el-tag>
-            <el-upload
-              :http-request="uploadTrackLyrics"
-              :show-file-list="false"
-              :on-success="handleLyricsUpload"
-              accept=".lrc,.txt"
-              style="margin-left: 10px;"
-            >
-              <el-button size="small" type="primary">{{ editForm.lyricsUrl ? '更换歌词' : '上传歌词' }}</el-button>
-            </el-upload>
-          </div>
-        </el-form-item>
-        <el-form-item label="标签">
-          <el-select
-            v-model="editForm.tagIds"
-            multiple
-            placeholder="选择标签"
-            style="width: 100%"
-            :loading="loadingTags"
-          >
-            <el-option
-              v-for="tag in allTags"
-              :key="tag.id"
-              :label="tag.name"
-              :value="tag.id"
-            >
-              <span>{{ tag.name }}</span>
-              <span v-if="tag.category" style="margin-left: 8px; color: #999; font-size: 12px;">{{ tag.category }}</span>
-            </el-option>
-          </el-select>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="editDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveTrack">保存</el-button>
-      </template>
-    </el-dialog>
+    <TrackEditDialog
+      v-model:visible="editDialogVisible"
+      :form="editForm"
+      :artists="artists"
+      :albums="albums"
+      :all-tags="allTags"
+      :filters-loading="filtersLoading"
+      :loading-tags="loadingTags"
+      :track-tags-loading="trackTagsLoading"
+      :track-tags-error="trackTagsError"
+      :title-error="titleError"
+      :saving="saving"
+      @save="saveTrack"
+      @asset-updated="handleAssetUpdated"
+      @metadata-unlocked="handleMetadataUnlocked"
+      @clear-title-error="titleError = ''"
+    />
 
-    <!-- Lyrics View Dialog -->
-    <el-dialog v-model="lyricsDialogVisible" title="查看歌词" width="600px" class="custom-dialog">
-      <div v-loading="lyricsLoading" class="lyrics-content">
-        <div v-if="currentLyrics" class="lyrics-text">
-          <pre>{{ currentLyrics }}</pre>
-        </div>
-        <div v-else-if="!lyricsLoading" class="no-lyrics">
-          暂无歌词内容
-        </div>
-      </div>
-    </el-dialog>
+    <TrackLyricsDialog
+      v-model:visible="lyricsDialogVisible"
+      :loading="lyricsLoading"
+      :lyrics="currentLyrics"
+      :error="lyricsError"
+      :can-retry="Boolean(lyricsTrack)"
+      :track="lyricsTrack"
+      @changed="handleLyricsChanged"
+      @retry="retryViewLyrics"
+      @closed="closeLyricsDialog"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onBeforeUnmount, onMounted, computed, nextTick } from 'vue'
+import { computed, ref, reactive, onBeforeUnmount, onMounted, nextTick, toRefs } from 'vue'
+import { isAxiosError } from 'axios'
 import { useRouter } from 'vue-router'
+import { useCapabilitiesStore } from '@/stores/capabilities'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Upload, VideoPlay, Close, Picture, Headset, FolderOpened } from '@element-plus/icons-vue'
+import type { UploadRequestHandler } from 'element-plus/es/components/upload/src/upload'
+import { Upload, Search, Picture, FolderOpened } from '@element-plus/icons-vue'
 import api, { refreshSession } from '@/api'
-import { createApiUpload, createMusicImportUpload } from '@/api/upload'
+import { createMusicImportUpload } from '@/api/upload'
 import AdminPagination from '@/components/AdminPagination.vue'
+import TrackActions from '@/components/TrackActions.vue'
+import TrackAudioPlayer from '@/components/tracks/TrackAudioPlayer.vue'
+import TrackEditDialog from '@/components/tracks/TrackEditDialog.vue'
+import TrackLyricsDialog from '@/components/tracks/TrackLyricsDialog.vue'
+import type {
+  AlbumRef,
+  ArtistRef,
+  Tag,
+  Track,
+  TrackEditForm,
+  TrackPageResponse
+} from '@/types/music'
 import type { MusicImportUploadAccepted } from '@/types/musicImport'
+import { createTrackBrowser } from '@/utils/trackBrowser'
+import { createLatestRequestGate } from '@/utils/latestRequest'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { normalizeCoverObjectKey, toCoverProxyUrl } from '@/utils/coverUrl'
+import { isConfirmDismissed } from '@/utils/confirm'
+import { formatDuration } from '@/utils/formatters'
 
 const router = useRouter()
-const loading = ref(false)
-const tracks = ref<any[]>([])
-const pagination = reactive({
-  page: 1,
-  pageSize: 20,
-  total: 0
-})
+const capabilities = useCapabilitiesStore()
+const trackBrowser = createTrackBrowser(
+  async (params) => (await api.get<TrackPageResponse>('/api/tracks', { params })).data
+)
+const pagination = trackBrowser.state
+const { loading, tracks, error } = toRefs(pagination)
+const filters = trackBrowser.filters
+const missingFilter = ref<'active' | 'onlyMissing' | 'all'>('active')
+const purgingMissing = ref(false)
+const artists = ref<ArtistRef[]>([])
+const albums = ref<AlbumRef[]>([])
+const filtersLoading = ref(false)
+const filtersError = ref('')
+const saving = ref(false)
+const uploadingTrack = ref(false)
+const titleError = ref('')
+const trackTagsLoading = ref(false)
+const trackTagsError = ref('')
+let editRequest = 0
+
+const emptyTracksText = computed(() =>
+  capabilities.direct
+    ? '没有找到匹配的曲目，可重置筛选或前往曲库同步'
+    : '没有找到匹配的曲目，可重置筛选或上传音乐'
+)
+
+function applyMissingFilter() {
+  filters.onlyMissing = missingFilter.value === 'onlyMissing'
+  filters.includeMissing = missingFilter.value === 'all'
+  void trackBrowser.search()
+}
+
+function resetFilters() {
+  missingFilter.value = 'active'
+  void trackBrowser.reset()
+}
+
+async function purgeMissingTracks() {
+  if (purgingMissing.value) return
+  try {
+    await ElMessageBox.confirm(
+      '确定永久删除所有已标记为缺失的直读曲目索引记录？此操作不会修改硬盘文件，但会移除相关收藏与播放列表关联。',
+      '批量清理缺失曲目',
+      { type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+
+  purgingMissing.value = true
+  try {
+    const { data } = await api.delete<{ deletedCount: number }>('/api/admin/library/missing-tracks')
+    ElMessage.success(data.deletedCount > 0 ? `已清理 ${data.deletedCount} 首缺失曲目索引` : '当前没有缺失曲目需要清理')
+    if (currentTrack.value?.missingSince) {
+      stopPlayback()
+    }
+    await loadTracks(1)
+  } catch (err) {
+    ElMessage.error(getApiErrorMessage(err, '清理缺失曲目失败'))
+  } finally {
+    purgingMissing.value = false
+  }
+}
+
+async function loadFilterOptions() {
+  filtersLoading.value = true
+  filtersError.value = ''
+  try {
+    const [artistResponse, albumResponse] = await Promise.all([
+      api.get<ArtistRef[]>('/api/artists'),
+      api.get<AlbumRef[]>('/api/albums')
+    ])
+    artists.value = artistResponse.data
+    albums.value = albumResponse.data
+  } catch {
+    filtersError.value = '筛选选项暂时不可用，仍可输入关键词搜索。'
+  } finally {
+    filtersLoading.value = false
+  }
+}
 
 // Audio player state
-const currentTrack = ref<any>(null)
-const audioRef = ref<HTMLAudioElement | null>(null)
+const currentTrack = ref<Track | null>(null)
+const playerRef = ref<InstanceType<typeof TrackAudioPlayer> | null>(null)
 const streamUrl = ref('')
+const playbackQuality = ref<'original' | 'medium'>('original')
 const playbackRefreshAttempted = ref(false)
 
 const editDialogVisible = ref(false)
-const editForm = reactive({
+const editForm = reactive<TrackEditForm>({
   id: '',
   title: '',
+  artistId: '',
+  albumId: '',
   coverUrl: '',
   lyricsUrl: '',
-  tagIds: [] as string[]
+  tagIds: [],
+  metadataLocked: false
 })
 
 // Lyrics view state
 const lyricsDialogVisible = ref(false)
 const currentLyrics = ref('')
 const lyricsLoading = ref(false)
+const lyricsError = ref('')
+const lyricsTrack = ref<Track | null>(null)
+const lyricsRequestGate = createLatestRequestGate()
+const backfillingLyrics = ref(false)
 
-// Tags state
-const allTags = ref<any[]>([])
-const loadingTags = ref(false)
-
-const coverUploadUrl = computed(() => `/api/tracks/${editForm.id}/cover`)
-
-const lyricsUploadUrl = computed(() => `/api/tracks/${editForm.id}/lyrics`)
-
-const uploadTrack = createMusicImportUpload()
-const uploadTrackCover = createApiUpload(() => coverUploadUrl.value)
-const uploadTrackLyrics = createApiUpload(() => lyricsUploadUrl.value)
-
-function formatDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60)
-  const secs = seconds % 60
-  return `${mins}:${secs.toString().padStart(2, '0')}`
+async function backfillLyrics() {
+  backfillingLyrics.value = true
+  try {
+    const { data } = await api.post<{ matched: number }>('/api/admin/tracks/lyrics/backfill', undefined, { timeout: 120_000 })
+    ElMessage.success(`本批补全 ${data.matched} 首曲目`)
+    await loadTracks()
+  } catch (err) {
+    ElMessage.error(getApiErrorMessage(err, '补全歌词失败'))
+  } finally {
+    backfillingLyrics.value = false
+  }
 }
 
-async function loadTracks() {
-  loading.value = true
-  try {
-    const response = await api.get('/api/tracks', {
-      params: { page: pagination.page, pageSize: pagination.pageSize }
-    })
-    tracks.value = response.data.tracks
-    pagination.total = response.data.totalCount
-  } catch (error) {
-    ElMessage.error('加载曲目失败')
-  } finally {
-    loading.value = false
+// Tags state
+const allTags = ref<Tag[]>([])
+const loadingTags = ref(false)
+
+const MAX_SINGLE_UPLOAD_BYTES = 500 * 1024 * 1024
+
+function beforeSingleTrackUpload(rawFile: File): boolean {
+  if (rawFile.size > MAX_SINGLE_UPLOAD_BYTES) {
+    ElMessage.warning('单曲直传上限为 500 MB，更大的无损音频请使用“上传电脑文件夹”分片上传。')
+    return false
   }
+  return true
+}
+
+const rawUploadTrack = createMusicImportUpload()
+const uploadTrack: UploadRequestHandler = async (options) => {
+  uploadingTrack.value = true
+  try {
+    return await rawUploadTrack(options)
+  } finally {
+    uploadingTrack.value = false
+  }
+}
+
+function getLyricsBadge(track: Track): { label: string; type: 'success' | 'info'; title?: string } {
+  if (track.lyricsInstrumental) {
+    return { label: '纯音乐', type: 'info', title: '已标记为纯音乐' }
+  }
+  if (track.lyricsUrl) {
+    return { label: '已有歌词', type: 'success' }
+  }
+  if (track.externalLyrics) {
+    return { label: '旁车检测', type: 'info', title: '直读模式播放时自动读取同目录 .lrc 歌词' }
+  }
+  return { label: '待补充', type: 'info' }
+}
+
+function loadTracks(page = pagination.page) {
+  return trackBrowser.load(page)
+}
+
+function handlePageSizeChange(size: number) {
+  pagination.pageSize = size
+  void loadTracks(1)
 }
 
 function handleUploadSuccess(accepted: MusicImportUploadAccepted) {
@@ -314,30 +475,62 @@ function handleUploadSuccess(accepted: MusicImportUploadAccepted) {
   void router.push({ name: 'MusicImportDetail', params: { jobId: accepted.batchId } })
 }
 
-function handleUploadError() {
-  ElMessage.error('提交分析失败')
+function handleUploadError(error: unknown) {
+  ElMessage.error(getApiErrorMessage(error, '提交分析失败'))
 }
 
-async function playTrack(track: any) {
+function buildPlaybackStreamUrl(trackId: string, quality: 'original' | 'medium'): string {
+  return quality === 'medium' && capabilities.transcodingAvailable
+    ? `/api/tracks/${trackId}/stream?quality=medium`
+    : `/api/tracks/${trackId}/stream`
+}
+
+function shouldPreferTranscodedPreview(format?: string): boolean {
+  if (!capabilities.transcodingAvailable || !format || typeof document === 'undefined') return false
+  const probe = document.createElement('audio')
+  const normalized = format.trim().toLowerCase().replace(/^\./, '')
+  const mimeByFormat: Record<string, string> = {
+    ogg: 'audio/ogg; codecs="vorbis"',
+    opus: 'audio/ogg; codecs="opus"',
+    flac: 'audio/flac',
+    aiff: 'audio/aiff',
+    aif: 'audio/aiff'
+  }
+  const mime = mimeByFormat[normalized]
+  return Boolean(mime && probe.canPlayType(mime) === '')
+}
+
+async function playTrack(track: Track) {
   stopPlayback()
   currentTrack.value = track
+  playbackQuality.value = shouldPreferTranscodedPreview(track.format) ? 'medium' : 'original'
   playbackRefreshAttempted.value = false
   streamUrl.value = `/api/tracks/${track.id}/stream`
+  if (playbackQuality.value === 'medium' && capabilities.transcodingAvailable) {
+    streamUrl.value = `${streamUrl.value}?quality=medium`
+  }
 
   await nextTick()
   try {
-    await audioRef.value?.play()
+    await playerRef.value?.play()
   } catch {
     // Browser autoplay policy may require the native play control.
   }
 }
 
+async function changePlaybackQuality(quality: 'original' | 'medium') {
+  if (!currentTrack.value || playbackQuality.value === quality) return
+  playbackQuality.value = quality
+  playbackRefreshAttempted.value = false
+  const nextUrl = buildPlaybackStreamUrl(currentTrack.value.id, quality)
+  streamUrl.value = nextUrl
+  await nextTick()
+  await playerRef.value?.reloadWithUrl(nextUrl)
+}
+
 function stopPlayback() {
-  const audio = audioRef.value
-  audio?.pause()
-  audio?.removeAttribute('src')
-  audio?.load()
   streamUrl.value = ''
+  playerRef.value?.stopAndClear()
   playbackRefreshAttempted.value = false
   currentTrack.value = null
 }
@@ -352,16 +545,7 @@ async function handlePlaybackError() {
       await refreshSession()
       if (streamUrl.value !== failedUrl) return
 
-      streamUrl.value = ''
-      await nextTick()
-      streamUrl.value = failedUrl
-      await nextTick()
-      audioRef.value?.load()
-      try {
-        await audioRef.value?.play()
-      } catch {
-        // The refreshed stream remains available through the native play control.
-      }
+      await playerRef.value?.reloadWithUrl(failedUrl)
       return
     } catch {
       // The shared refresh handler redirects when the cookie session is no longer valid.
@@ -376,86 +560,167 @@ function onAudioEnded() {
   // Optionally play next track or just stop
 }
 
-async function editTrack(track: any) {
+async function editTrack(track: Track) {
+  const request = ++editRequest
+  titleError.value = ''
+  trackTagsError.value = ''
+  trackTagsLoading.value = true
   editForm.id = track.id
   editForm.title = track.title
+  editForm.artistId = track.artist?.id || ''
+  editForm.albumId = track.album?.id || ''
   editForm.coverUrl = normalizeCoverObjectKey(track.coverUrl) ?? ''
   editForm.lyricsUrl = track.lyricsUrl || ''
   editForm.tagIds = []
+  editForm.metadataLocked = Boolean(track.metadataLocked)
   editDialogVisible.value = true
 
-  // Load all tags if not already loaded
   if (allTags.value.length === 0) {
     loadingTags.value = true
     try {
-      const response = await api.get('/api/tags')
+      const response = await api.get<Tag[]>('/api/tags')
       allTags.value = response.data
-    } catch (error) {
-      console.error('Failed to load tags')
+    } catch {
+      if (request === editRequest) {
+        trackTagsError.value = '标签列表加载失败，请重试后再保存'
+        trackTagsLoading.value = false
+      }
+      return
     } finally {
       loadingTags.value = false
     }
   }
 
-  // Load track's current tags
+  if (request !== editRequest) return
+
   try {
-    const response = await api.get(`/api/tracks/${track.id}/tags`)
-    editForm.tagIds = response.data.map((t: any) => t.id)
-  } catch (error) {
-    console.error('Failed to load track tags')
+    const response = await api.get<Array<{ id: string }>>(`/api/tracks/${track.id}/tags`)
+    if (request === editRequest) editForm.tagIds = response.data.map((t) => t.id)
+  } catch {
+    if (request === editRequest) trackTagsError.value = '标签加载失败，请关闭后重新打开编辑。'
+  } finally {
+    if (request === editRequest) trackTagsLoading.value = false
   }
 }
 
-function handleCoverUpload(response: any) {
-  const coverObjectKey = normalizeCoverObjectKey(response.coverUrl)
-  if (coverObjectKey) {
-    editForm.coverUrl = coverObjectKey
-    ElMessage.success('封面上传成功')
-  }
-}
-
-function handleLyricsUpload(response: any) {
-  if (response.lyricsUrl) {
-    editForm.lyricsUrl = response.lyricsUrl
-    ElMessage.success('歌词上传成功')
-  }
-}
-
-async function viewLyrics(track: any) {
+async function viewLyrics(track: Track) {
+  const token = lyricsRequestGate.begin()
+  lyricsTrack.value = track
   lyricsDialogVisible.value = true
   lyricsLoading.value = true
+  lyricsError.value = ''
   currentLyrics.value = ''
-  
+
   try {
-    const response = await api.get(`/api/tracks/${track.id}/lyrics`, {
+    const response = await api.get<string>(`/api/tracks/${track.id}/lyrics`, {
       responseType: 'text'
     })
-    currentLyrics.value = response.data
-  } catch (error) {
-    ElMessage.error('获取歌词失败')
-    currentLyrics.value = '获取歌词失败'
+    if (!lyricsRequestGate.isLatest(token)) return
+    currentLyrics.value = typeof response.data === 'string' ? response.data : ''
+  } catch (err: unknown) {
+    if (!lyricsRequestGate.isLatest(token)) return
+    if (!isAxiosError(err) || err.response?.status !== 404)
+      lyricsError.value = getApiErrorMessage(err, '获取歌词失败，请稍后重试。')
   } finally {
-    lyricsLoading.value = false
+    if (lyricsRequestGate.isLatest(token)) lyricsLoading.value = false
   }
+}
+
+function retryViewLyrics() {
+  if (lyricsTrack.value) {
+    void viewLyrics(lyricsTrack.value)
+  }
+}
+
+function closeLyricsDialog() {
+  lyricsRequestGate.invalidate()
+  lyricsLoading.value = false
+  lyricsError.value = ''
+  currentLyrics.value = ''
+  lyricsTrack.value = null
+}
+
+async function handleAssetUpdated() {
+  if (currentTrack.value && currentTrack.value.id === editForm.id) {
+    const updatedCoverUrl = normalizeCoverObjectKey(editForm.coverUrl) ?? null
+    currentTrack.value = {
+      ...currentTrack.value,
+      coverUrl: updatedCoverUrl,
+      lyricsUrl: editForm.lyricsUrl || null
+    }
+  }
+  await loadTracks()
+}
+
+async function handleMetadataUnlocked() {
+  editForm.metadataLocked = false
+  await loadTracks()
+}
+
+async function handleLyricsChanged() {
+  const activeId = lyricsTrack.value?.id
+  if (activeId) {
+    try {
+      const response = await api.get<Track>(`/api/tracks/${activeId}`)
+      if (lyricsTrack.value?.id === activeId) {
+        lyricsTrack.value = response.data
+      }
+    } catch {
+      // Fall back to refreshing lyrics and table even if single-track refresh failed.
+    }
+    if (lyricsTrack.value?.id === activeId) {
+      void viewLyrics(lyricsTrack.value)
+    }
+  }
+  void loadTracks()
 }
 
 async function saveTrack() {
+  if (saving.value || trackTagsLoading.value || trackTagsError.value) return
+  if (!editForm.title.trim()) {
+    titleError.value = '请输入曲目标题'
+    return
+  }
+  saving.value = true
+  let metadataSaved = false
   try {
+    const trimmedTitle = editForm.title.trim()
     await api.put(`/api/tracks/${editForm.id}`, {
-      title: editForm.title,
-      lyricsUrl: editForm.lyricsUrl || null
+      title: trimmedTitle,
+      artistId: editForm.artistId || null,
+      albumId: editForm.albumId || null
     })
-    
-    // Save tags
+    metadataSaved = true
+
     await api.put(`/api/tracks/${editForm.id}/tags`, {
       tagIds: editForm.tagIds
     })
-    
+
+    if (currentTrack.value?.id === editForm.id) {
+      const nextArtist = artists.value.find(a => a.id === editForm.artistId) ?? null
+      const nextAlbum = albums.value.find(a => a.id === editForm.albumId) ?? null
+      const nextCoverUrl = normalizeCoverObjectKey(editForm.coverUrl) ?? currentTrack.value.coverUrl
+      currentTrack.value = {
+        ...currentTrack.value,
+        title: trimmedTitle,
+        artist: nextArtist ? { id: nextArtist.id, name: nextArtist.name } : null,
+        album: nextAlbum ? { id: nextAlbum.id, title: nextAlbum.title } : null,
+        coverUrl: nextCoverUrl
+      }
+    }
+
     ElMessage.success('保存成功')
     editDialogVisible.value = false
-    loadTracks()
-  } catch (error) {
-    ElMessage.error('保存失败')
+    void loadTracks()
+  } catch (err) {
+    if (metadataSaved) {
+      ElMessage.error(getApiErrorMessage(err, '基础信息已保存，但标签更新失败，请重试。'))
+      void loadTracks()
+    } else {
+      ElMessage.error(getApiErrorMessage(err, '保存失败，请重试。'))
+    }
+  } finally {
+    saving.value = false
   }
 }
 
@@ -463,42 +728,34 @@ async function deleteTrack(id: string) {
   try {
     await ElMessageBox.confirm('确定删除此曲目？', '确认')
     await api.delete(`/api/tracks/${id}`)
+    if (currentTrack.value?.id === id) {
+      stopPlayback()
+    }
     ElMessage.success('删除成功')
-    loadTracks()
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('删除失败')
+    void loadTracks(
+      tracks.value.length === 1 && pagination.page > 1 ? pagination.page - 1 : pagination.page
+    )
+  } catch (error: unknown) {
+    if (!isConfirmDismissed(error)) {
+      ElMessage.error(getApiErrorMessage(error, '删除失败'))
     }
   }
 }
 
-onMounted(loadTracks)
-onBeforeUnmount(stopPlayback)
+onMounted(() => {
+  void loadTracks()
+  void loadFilterOptions()
+})
+
+onBeforeUnmount(() => {
+  stopPlayback()
+  trackBrowser.dispose()
+  lyricsRequestGate.invalidate()
+  editRequest++
+})
 </script>
 
 <style scoped>
-.tracks-view {
-  animation: fadeIn 0.5s ease;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 24px;
-}
-
-.page-subtitle {
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 14px;
-  margin: 0;
-}
-
 .upload-btn {
   padding: 12px 24px;
   font-weight: 600;
@@ -515,45 +772,6 @@ onBeforeUnmount(stopPlayback)
   margin: 0;
 }
 
-/* Content Card */
-.content-card {
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-}
-
-.content-card :deep(.el-card__body) {
-  padding: 0;
-}
-
-/* Table dark mode styling */
-.content-card :deep(.el-table) {
-  background: transparent;
-}
-
-.content-card :deep(.el-table tr) {
-  background: transparent;
-}
-
-.content-card :deep(.el-table th.el-table__cell) {
-  background: rgba(255, 255, 255, 0.05) !important;
-  color: rgba(255, 255, 255, 0.9) !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.content-card :deep(.el-table td.el-table__cell) {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.85);
-}
-
-.content-card :deep(.el-table__body tr:hover > td) {
-  background: rgba(255, 255, 255, 0.08) !important;
-}
-
-/* Table Styles */
 .custom-table {
   border-radius: var(--radius-md);
 }
@@ -569,179 +787,100 @@ onBeforeUnmount(stopPlayback)
   width: 50px;
   height: 50px;
   border-radius: 8px;
-  background: linear-gradient(135deg, #f0f0f0 0%, #e0e0e0 100%);
+  background: var(--bg-placeholder);
+  border: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #bbb;
+  color: var(--text-muted);
   font-size: 20px;
 }
 
 .track-title {
   font-weight: 600;
-  color: #ffffff;
-}
-
-.artist-name {
-  color: rgba(255, 255, 255, 0.65);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .duration {
   font-family: 'SF Mono', monospace;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--text-secondary);
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
-.format-tag {
-  text-transform: uppercase;
-  font-size: 11px;
-}
-
-.action-buttons {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.action-btn.play {
-  font-size: 18px;
-}
-
-/* Audio Player */
-.audio-player {
-  position: fixed;
-  bottom: 0;
-  left: 240px;
-  right: 0;
-  height: 80px;
-  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-  display: flex;
-  align-items: center;
-  padding: 0 24px;
-  gap: 16px;
-  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.3);
-  z-index: 1000;
-}
-
-.slide-up-enter-active,
-.slide-up-leave-active {
-  transition: all 0.3s ease;
-}
-
-.slide-up-enter-from,
-.slide-up-leave-to {
-  transform: translateY(100%);
-  opacity: 0;
-}
-
-.player-info {
-  display: flex;
-  align-items: center;
+.track-toolbar {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) minmax(150px, 1fr) minmax(150px, 1fr) auto auto;
   gap: 12px;
-  min-width: 200px;
+  padding: 20px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-.player-cover {
-  width: 56px;
-  height: 56px;
-  border-radius: 8px;
+.track-toolbar .el-button {
+  margin: 0;
+  min-height: 40px;
 }
 
-.player-cover-placeholder {
-  width: 56px;
-  height: 56px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.1);
+.direct-filter-bar {
   display: flex;
   align-items: center;
-  justify-content: center;
-  color: rgba(255, 255, 255, 0.5);
-  font-size: 24px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 20px 0;
 }
 
-.player-text {
-  color: #fff;
-}
-
-.player-title {
-  font-weight: 600;
+.result-summary,
+.list-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 20px;
+  color: var(--text-secondary);
   font-size: 14px;
 }
 
-.player-artist {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.6);
+.list-notice {
+  background: var(--bg-notice-danger);
+  color: var(--text-danger);
 }
 
-.player-audio {
-  flex: 1;
-  height: 40px;
+.track-results {
+  min-height: 0;
 }
 
-.player-close {
-  color: rgba(255, 255, 255, 0.8);
-  background: rgba(255, 255, 255, 0.1);
-  border: none;
-}
-
-.player-close:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-/* Edit Dialog */
-.cover-upload-area {
+.track-identity {
   display: flex;
+  gap: 12px;
   align-items: center;
-  gap: 16px;
+  min-width: 0;
 }
 
-.edit-cover-preview {
-  width: 100px;
-  height: 100px;
-  border-radius: 8px;
+.track-cover,
+.cover-placeholder {
+  flex-shrink: 0;
 }
 
-.lyrics-upload-area {
-  display: flex;
-  align-items: center;
+.mobile-tracks {
+  display: none;
 }
 
-.lyrics-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.has-player {
+  padding-bottom: 120px;
 }
 
-/* Lyrics View */
-.lyrics-content {
-  max-height: 70vh;
-  overflow-y: auto;
-  padding: 16px;
-  background: #1a1a1a; /* Dark background */
-  border-radius: 8px;
-}
-
-.lyrics-text pre {
-  white-space: pre-wrap;
-  font-family: inherit;
-  margin: 0;
-  line-height: 1.6;
-  color: #e0e0e0; /* Light text */
-}
-
-.no-lyrics {
-  text-align: center;
-  color: #909399;
-  padding: 20px;
+@media (max-width: 1100px) {
+  .track-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .track-toolbar > .el-input {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 640px) {
-  .page-header {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 14px;
-  }
-
   .upload-actions {
     width: 100%;
   }
@@ -751,6 +890,56 @@ onBeforeUnmount(stopPlayback)
   .upload-actions :deep(.el-upload .el-button) {
     flex: 1;
     width: 100%;
+  }
+}
+
+@media (max-width: 767px) {
+  .desktop-tracks {
+    display: none;
+  }
+  .mobile-tracks {
+    display: block;
+  }
+  .track-toolbar {
+    padding: 16px;
+    gap: 10px;
+  }
+  .mobile-track {
+    padding: 16px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .mobile-track-copy {
+    min-width: 0;
+    display: grid;
+    gap: 6px;
+  }
+  .mobile-track-copy strong {
+    color: var(--text-primary);
+    font-size: 15px;
+    overflow-wrap: anywhere;
+  }
+  .mobile-track-copy span,
+  .track-meta {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .mobile-track-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
+  .track-empty {
+    padding: 40px 20px;
+    color: var(--text-secondary);
+    text-align: center;
+  }
+  .has-player {
+    padding-bottom: 190px;
   }
 }
 </style>

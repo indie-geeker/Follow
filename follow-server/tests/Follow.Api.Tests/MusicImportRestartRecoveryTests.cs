@@ -10,6 +10,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Follow.Api.Tests;
 
+[Trait("Category", "Integration")]
+[Trait("Category", "Integration")]
 public sealed class MusicImportRestartRecoveryTests
 {
     [Fact]
@@ -31,8 +33,7 @@ public sealed class MusicImportRestartRecoveryTests
 
         var outcomes = await Task.WhenAll(first, second);
 
-        Assert.Single(outcomes, outcome => outcome == "success");
-        Assert.Single(outcomes, outcome => outcome == "conflict");
+        Assert.All(outcomes, outcome => Assert.Equal(outcomes[0], outcome));
         await using var verify = stack.CreateContext();
         Assert.Single(await verify.MusicImportBatches.ToListAsync());
         Assert.Single(await verify.MusicImportItems.ToListAsync());
@@ -97,7 +98,8 @@ public sealed class MusicImportRestartRecoveryTests
 
         await using var verify = stack.CreateContext();
         var recovered = await verify.MusicImportItems.SingleAsync(item => item.Id == itemId);
-        Assert.Equal(MusicImportItemStage.Analyzed, recovered.Stage);
+        Assert.True(recovered.Stage == MusicImportItemStage.Analyzed,
+            $"Recovery ended at {recovered.Stage}/{recovered.Status} ({recovered.ErrorCode}) after {recovered.AttemptCount} attempts.");
         Assert.Equal(MusicImportItemStatus.Pending, recovered.Status);
         Assert.Equal(2, recovered.AttemptCount);
         Assert.Null(recovered.LeaseOwner);
@@ -175,6 +177,7 @@ public sealed class MusicImportRestartRecoveryTests
             LeaseDuration = TimeSpan.FromMinutes(2)
         };
         var services = new ServiceCollection();
+        services.AddLogging();
         services.AddDbContext<FollowDbContext>(options => options.UseNpgsql(stack.ConnectionString));
         services.AddSingleton(settings);
         services.AddSingleton<IStorageService>(stack.Storage);
@@ -205,7 +208,7 @@ public sealed class MusicImportRestartRecoveryTests
         NullLogger<MusicImportWorker>.Instance,
         workerId);
 
-    private static async Task<string> UploadAsync(
+    private static async Task<Guid> UploadAsync(
         DisposableMusicImportStack stack,
         IStorageService storage,
         Guid userId)
@@ -216,26 +219,20 @@ public sealed class MusicImportRestartRecoveryTests
             new MusicImportRuntimeSettings
             {
                 Enabled = true,
+                BrowserUploadsEnabled = true,
                 SourceRoot = stack.SourceDirectory,
                 MaximumFileBytes = 10_000
             },
             storage);
-        try
-        {
-            await service.CreateBrowserUploadAsync(
-                userId,
-                new BrowserMusicImportUpload(
-                    new MemoryStream(Enumerable.Repeat((byte)73, 512).ToArray()),
-                    "race.mp3",
-                    "audio/mpeg",
-                    512,
-                    "same-browser-request"));
-            return "success";
-        }
-        catch (DbUpdateException)
-        {
-            return "conflict";
-        }
+        var accepted = await service.CreateBrowserUploadAsync(
+            userId,
+            new BrowserMusicImportUpload(
+                new MemoryStream(Enumerable.Repeat((byte)73, 512).ToArray()),
+                "race.mp3",
+                "audio/mpeg",
+                512,
+                "same-browser-request"));
+        return accepted.BatchId;
     }
 
     private static User Admin() => new()

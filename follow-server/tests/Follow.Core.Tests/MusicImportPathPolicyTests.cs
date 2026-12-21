@@ -53,7 +53,7 @@ public class MusicImportPathPolicyTests
         var sourceRoot = CreateTemporaryDirectory();
         try
         {
-            Assert.Throws<ArgumentException>(() =>
+            Assert.ThrowsAny<ArgumentException>(() =>
                 MusicImportPathPolicy.Resolve(sourceRoot, relativePath));
         }
         finally
@@ -68,7 +68,7 @@ public class MusicImportPathPolicyTests
         var sourceRoot = CreateTemporaryDirectory();
         try
         {
-            Assert.Throws<ArgumentException>(() =>
+            Assert.ThrowsAny<ArgumentException>(() =>
                 MusicImportPathPolicy.Resolve(
                     sourceRoot,
                     "123456.wav",

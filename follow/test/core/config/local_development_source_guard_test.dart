@@ -19,7 +19,8 @@ void main() {
     expect(compose, isNot(contains('caddy')));
     expect(compose, contains('127.0.0.1:5050:5000'));
     expect(compose, contains('127.0.0.1:3000:80'));
-    expect(nginx, contains('proxy_pass http://api:5000'));
+    expect(nginx, contains('server api:5000 resolve;'));
+    expect(nginx, contains('proxy_pass http://follow_api'));
   });
 
   test('local startup requires neither Caddy files nor ADB preparation', () {

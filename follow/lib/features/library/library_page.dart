@@ -96,7 +96,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                       ),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    labelColor: Colors.white,
+                    labelColor: context.followTokens.onBrandPrimary,
                     unselectedLabelColor: isDark
                         ? context.followTokens.textSecondary
                         : theme.colorScheme.onSurfaceVariant,
@@ -178,23 +178,26 @@ class _LibrarySearchButton extends StatelessWidget {
 class _TracksTab extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final tracksAsync = ref.watch(tracksProvider);
     return tracksAsync.when(
       data: (tracks) {
         if (tracks.isEmpty) {
-          return const AppStateView(
+          return AppStateView(
             kind: AppStateKind.emptyLibrary,
-            title: '暂无曲目',
-            description: '添加一些音乐到库中',
+            title: l10n.get('noTracks'),
+            description: l10n.get('noTracksDesc'),
           );
         }
         final notifier = ref.read(tracksProvider.notifier);
         final hasMore = notifier.hasMore;
+        final hasLoadMoreError = notifier.hasLoadMoreError;
         return NotificationListener<ScrollNotification>(
           onNotification: (notification) {
             if (notification.metrics.axis == Axis.vertical &&
                 notification.metrics.extentAfter < 400 &&
-                hasMore) {
+                hasMore &&
+                !hasLoadMoreError) {
               notifier.loadMore();
             }
             return false;
@@ -206,6 +209,18 @@ class _TracksTab extends ConsumerWidget {
               itemCount: tracks.length + (hasMore ? 1 : 0),
               itemBuilder: (context, index) {
                 if (index == tracks.length) {
+                  if (hasLoadMoreError) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Center(
+                        child: TextButton.icon(
+                          onPressed: () => notifier.loadMore(retry: true),
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: Text(l10n.get('retry')),
+                        ),
+                      ),
+                    );
+                  }
                   return const Padding(
                     padding: EdgeInsets.symmetric(vertical: 20),
                     child: Center(
@@ -226,9 +241,9 @@ class _TracksTab extends ConsumerWidget {
       ),
       error: (e, _) => AppStateView(
         kind: AppStateKind.failure,
-        title: '音乐库加载失败',
-        description: '暂时无法读取音乐库，请检查网络后重试。',
-        actionLabel: '重试',
+        title: l10n.get('libraryLoadFailed'),
+        description: l10n.get('libraryLoadFailedDesc'),
+        actionLabel: l10n.get('retry'),
         onAction: () => ref.read(tracksProvider.notifier).refresh(),
       ),
     );

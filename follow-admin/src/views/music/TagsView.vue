@@ -1,5 +1,5 @@
 <template>
-  <div class="tags-view">
+  <div class="tags-view admin-list-page">
     <div class="page-header">
       <div class="header-left">
         <p class="page-subtitle">管理音乐标签分类</p>
@@ -9,15 +9,30 @@
       </el-button>
     </div>
 
-    <el-card class="content-card">
+    <el-card class="content-card admin-list-card">
+      <div class="list-toolbar">
+        <el-input
+          v-model="searchQuery"
+          placeholder="搜索标签名称或分类"
+          aria-label="搜索标签名称或分类"
+          clearable
+          :prefix-icon="Search"
+          class="list-toolbar__search"
+        />
+        <span class="list-toolbar__meta" role="status" aria-live="polite">
+          共 {{ filteredTags.length }} / {{ tags.length }} 个标签
+        </span>
+      </div>
+
       <el-table
-        :data="tags"
+        height="100%"
+        :data="filteredTags"
         v-loading="loading"
-        empty-text="暂无标签"
+        :empty-text="searchQuery.trim() ? '没有匹配的标签' : '暂无标签'"
         style="width: 100%"
         class="custom-table"
       >
-        <el-table-column label="封面" width="80">
+        <el-table-column label="封面" width="80" align="center">
           <template #default="{ row }">
             <el-image
               v-if="toCoverProxyUrl(row.coverUrl)"
@@ -25,9 +40,9 @@
               fit="cover"
               class="tag-cover"
             />
-            <div v-else class="cover-placeholder">
+            <span v-else class="cover-empty" aria-label="无封面">
               <el-icon><PriceTag /></el-icon>
-            </div>
+            </span>
           </template>
         </el-table-column>
         <el-table-column prop="name" label="标签名称" min-width="150">
@@ -38,7 +53,7 @@
         <el-table-column prop="category" label="分类" width="120">
           <template #default="{ row }">
             <el-tag v-if="row.category" size="small" class="category-tag">{{ row.category }}</el-tag>
-            <span v-else class="no-category">-</span>
+            <span v-else class="no-category">—</span>
           </template>
         </el-table-column>
         <el-table-column prop="trackCount" label="曲目数" width="100">
@@ -48,7 +63,7 @@
         </el-table-column>
         <el-table-column label="创建时间" width="180">
           <template #default="{ row }">
-            <span class="date">{{ formatDate(row.createdAt) }}</span>
+            <span class="date">{{ formatDateTime(row.createdAt, 'full') }}</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
@@ -67,17 +82,28 @@
     </el-card>
 
     <!-- Create/Edit Dialog -->
-    <el-dialog 
-      v-model="dialogVisible" 
-      :title="isEditing ? '编辑标签' : '新建标签'" 
-      width="450px" 
+    <el-dialog
+      v-model="dialogVisible"
+      :title="isEditing ? '编辑标签' : '新建标签'"
+      width="450px"
       class="custom-dialog"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!saving"
+      :show-close="!saving"
+      @closed="resetValidation"
     >
-      <el-form :model="tagForm" label-width="80px">
-        <el-form-item label="标签名称" required>
+      <el-form
+        ref="formRef"
+        :model="tagForm"
+        :rules="rules"
+        label-width="80px"
+        :disabled="saving"
+        @submit.prevent="saveTag"
+      >
+        <el-form-item label="标签名称" prop="name">
           <el-input v-model="tagForm.name" placeholder="输入标签名称" />
         </el-form-item>
-        <el-form-item label="分类">
+        <el-form-item label="分类" prop="category">
           <el-select v-model="tagForm.category" placeholder="选择分类" clearable style="width: 100%">
             <el-option label="风格" value="风格" />
             <el-option label="榜单" value="榜单" />
@@ -88,7 +114,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button :disabled="saving" @click="dialogVisible = false">取消</el-button>
         <el-button type="primary" @click="saveTag" :loading="saving">保存</el-button>
       </template>
     </el-dialog>
@@ -96,52 +122,74 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, PriceTag } from '@element-plus/icons-vue'
+import { computed, ref, reactive, onMounted, onBeforeUnmount } from 'vue'
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import { Plus, PriceTag, Search } from '@element-plus/icons-vue'
 import api from '@/api'
+import type { Tag } from '@/types/music'
+import { getApiErrorMessage } from '@/utils/apiError'
 import { toCoverProxyUrl } from '@/utils/coverUrl'
+import { isConfirmDismissed } from '@/utils/confirm'
+import { formatDateTime } from '@/utils/formatters'
+import { createLatestRequestGate } from '@/utils/latestRequest'
 
-interface Tag {
-  id: string
+interface TagForm {
   name: string
-  category: string | null
-  coverUrl: string | null
-  trackCount: number
-  createdAt: string
+  category: string
 }
 
 const loading = ref(false)
 const saving = ref(false)
+const searchQuery = ref('')
 const tags = ref<Tag[]>([])
 const dialogVisible = ref(false)
 const isEditing = ref(false)
 const editingId = ref<string | null>(null)
+const formRef = ref<FormInstance>()
+const loadGate = createLatestRequestGate()
 
-const tagForm = reactive({
+const tagForm = reactive<TagForm>({
   name: '',
   category: ''
 })
 
-function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  })
+const rules: FormRules<TagForm> = {
+  name: [
+    {
+      required: true,
+      validator: (_rule, value: string, callback) => {
+        if (!value || !value.trim()) {
+          callback(new Error('请输入标签名称'))
+          return
+        }
+        callback()
+      },
+      trigger: ['blur', 'change']
+    }
+  ]
 }
 
+const filteredTags = computed(() => {
+  const query = searchQuery.value.trim().toLowerCase()
+  if (!query) return tags.value
+  return tags.value.filter((tag) => {
+    const name = tag.name.toLowerCase()
+    const category = (tag.category || '').toLowerCase()
+    return name.includes(query) || category.includes(query)
+  })
+})
+
 async function loadTags() {
+  const token = loadGate.begin()
   loading.value = true
   try {
-    const response = await api.get('/api/tags')
+    const response = await api.get<Tag[]>('/api/tags')
+    if (!loadGate.isLatest(token)) return
     tags.value = response.data
-  } catch (error) {
-    ElMessage.error('加载标签失败')
+  } catch (err) {
+    if (loadGate.isLatest(token)) ElMessage.error(getApiErrorMessage(err, '加载标签失败'))
   } finally {
-    loading.value = false
+    if (loadGate.isLatest(token)) loading.value = false
   }
 }
 
@@ -161,11 +209,14 @@ function editTag(tag: Tag) {
   dialogVisible.value = true
 }
 
+function resetValidation() {
+  formRef.value?.clearValidate()
+}
+
 async function saveTag() {
-  if (!tagForm.name.trim()) {
-    ElMessage.warning('请输入标签名称')
-    return
-  }
+  if (!formRef.value || saving.value) return
+  const valid = await formRef.value.validate().catch(() => false)
+  if (!valid) return
 
   saving.value = true
   try {
@@ -183,10 +234,9 @@ async function saveTag() {
     }
 
     dialogVisible.value = false
-    loadTags()
-  } catch (error: any) {
-    const msg = error.response?.data?.message || (isEditing.value ? '更新失败' : '创建失败')
-    ElMessage.error(msg)
+    await loadTags()
+  } catch (error: unknown) {
+    ElMessage.error(getApiErrorMessage(error, isEditing.value ? '更新失败' : '创建失败'))
   } finally {
     saving.value = false
   }
@@ -199,105 +249,46 @@ async function deleteTag(id: string) {
     })
     await api.delete(`/api/tags/${id}`)
     ElMessage.success('删除成功')
-    loadTags()
-  } catch (error: any) {
-    if (error !== 'cancel') {
-      ElMessage.error('删除失败')
+    await loadTags()
+  } catch (error: unknown) {
+    if (!isConfirmDismissed(error)) {
+      ElMessage.error(getApiErrorMessage(error, '删除失败'))
     }
   }
 }
 
 onMounted(loadTags)
+onBeforeUnmount(() => loadGate.invalidate())
 </script>
 
 <style scoped>
-.tags-view {
-  animation: fadeIn 0.5s ease;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 24px;
-}
-
-.page-subtitle {
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 14px;
-  margin: 0;
-}
-
 .create-btn {
   padding: 12px 24px;
   font-weight: 600;
 }
 
-/* Content Card */
-.content-card {
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
-}
-
-.content-card :deep(.el-card__body) {
-  padding: 0;
-}
-
-/* Table dark mode styling */
-.content-card :deep(.el-table) {
-  background: transparent;
-}
-
-.content-card :deep(.el-table tr) {
-  background: transparent;
-}
-
-.content-card :deep(.el-table th.el-table__cell) {
-  background: rgba(255, 255, 255, 0.05) !important;
-  color: rgba(255, 255, 255, 0.9) !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.content-card :deep(.el-table td.el-table__cell) {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.85);
-}
-
-.content-card :deep(.el-table__body tr:hover > td) {
-  background: rgba(255, 255, 255, 0.08) !important;
-}
-
 .tag-cover {
-  width: 50px;
-  height: 50px;
+  width: 40px;
+  height: 40px;
   border-radius: 8px;
   object-fit: cover;
 }
 
-.cover-placeholder {
-  width: 50px;
-  height: 50px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  display: flex;
+.cover-empty {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  font-size: 20px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--bg-placeholder);
+  color: var(--text-muted);
+  font-size: 15px;
 }
 
 .tag-name {
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-primary);
 }
 
 .category-tag {
@@ -305,21 +296,16 @@ onMounted(loadTags)
 }
 
 .no-category {
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--text-muted);
 }
 
 .track-count {
   font-family: 'SF Mono', monospace;
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--text-secondary);
 }
 
 .date {
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--text-muted);
   font-size: 13px;
-}
-
-.action-buttons {
-  display: flex;
-  gap: 8px;
 }
 </style>

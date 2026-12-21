@@ -26,6 +26,7 @@ public class MusicImportBatch : BaseEntity
     public int Version { get; set; }
 
     public User? RequestedByUser { get; set; }
+    public MusicImportFolderUpload? FolderUpload { get; set; }
     public ICollection<MusicImportItem> Items { get; set; } = [];
     public ICollection<MusicImportReviewGroup> ReviewGroups { get; set; } = [];
 }

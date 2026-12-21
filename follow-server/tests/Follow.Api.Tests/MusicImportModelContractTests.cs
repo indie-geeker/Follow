@@ -186,7 +186,7 @@ public class MusicImportModelContractTests
         var track = context.Model.FindEntityType(typeof(Track))!;
         var hash = track.FindProperty(nameof(Track.ContentSha256));
         var index = Assert.Single(track.GetIndexes(), candidate =>
-            HasProperties(candidate, nameof(Track.ContentSha256)));
+            candidate.IsUnique && HasProperties(candidate, nameof(Track.ContentSha256)));
 
         Assert.NotNull(hash);
         Assert.True(hash!.IsNullable);
@@ -195,6 +195,7 @@ public class MusicImportModelContractTests
         Assert.Equal("UX_Tracks_ContentSha256", index.GetDatabaseName());
         Assert.Contains("ContentSha256", index.GetFilter());
         Assert.Contains("IS NOT NULL", index.GetFilter());
+        Assert.Contains("ManagedObject", index.GetFilter());
     }
 
     [Fact]

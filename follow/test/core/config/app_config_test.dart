@@ -1,10 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
 import 'package:follow/core/config/app_config.dart';
+import 'package:follow/core/network/media_url.dart';
+import 'package:follow/data/services/api/api_client.dart';
 
 void main() {
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
+    AppConfig.restoreServerOrigin(null);
+    ApiClient.resetInstance();
   });
 
   test('uses the local API when desktop debug has no dart define', () {
@@ -17,6 +21,41 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
 
     expect(AppConfig.apiBaseUrl, 'http://10.0.2.2:5050');
+  });
+
+  test('restores a validated origin for both API and media requests', () async {
+    AppConfig.restoreServerOrigin('https://music.example.test:8443/');
+    expect(
+      ApiClient.instance.options.baseUrl,
+      'https://music.example.test:8443',
+    );
+    expect(
+      resolveTrackStreamUri('track').origin,
+      'https://music.example.test:8443',
+    );
+    expect(
+      resolveTrackLyricsUri('track').origin,
+      'https://music.example.test:8443',
+    );
+
+    await ApiClient.switchServer(() async {
+      expect(() => ApiClient.instance, throwsStateError);
+      expect(await ApiClient.refreshAccessToken(), isNull);
+      AppConfig.restoreServerOrigin('https://next.example.test');
+    });
+    expect(ApiClient.instance.options.baseUrl, 'https://next.example.test');
+    expect(
+      resolveTrackStreamUri(
+        'track',
+        expectedAudioVersion: 'v2',
+      ).queryParameters,
+      {'expectedAudioVersion': 'v2'},
+    );
+    expect(
+      () => AppConfig.setServerOrigin('https://next.example.test/path'),
+      throwsStateError,
+    );
+    expect(AppConfig.apiBaseUrl, 'https://next.example.test');
   });
 
   test('rejects an insecure gateway outside debug builds', () {
@@ -78,6 +117,9 @@ void main() {
   test('requires an origin without credentials, path, query or fragment', () {
     for (final value in [
       'https://user:password@music.home',
+      'https://@music.home',
+      'https://music.home/./',
+      'https://music.home/part/../',
       'https://music.home/base',
       'https://music.home?token=secret',
       'https://music.home#fragment',

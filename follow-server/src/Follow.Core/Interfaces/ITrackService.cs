@@ -11,7 +11,34 @@ public interface ITrackService
     /// <summary>
     /// Get all tracks with pagination
     /// </summary>
-    Task<(List<TrackDto> Tracks, int TotalCount)> GetTracksAsync(int page = 1, int pageSize = 20, string? search = null, Guid? artistId = null, Guid? albumId = null);
+    Task<(List<TrackDto> Tracks, int TotalCount)> GetTracksAsync(
+        int page = 1,
+        int pageSize = 20,
+        string? search = null,
+        Guid? artistId = null,
+        Guid? albumId = null,
+        bool includeMissing = false,
+        bool onlyMissing = false);
+
+    /// <summary>
+    /// Get multiple tracks by IDs (bounded batch lookup)
+    /// </summary>
+    Task<List<TrackDto>> GetTracksByIdsAsync(
+        IReadOnlyCollection<Guid> ids,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Unlock manual metadata override lock on a direct-library track
+    /// </summary>
+    Task<bool> UnlockTrackMetadataAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Permanently remove all missing direct-library track index records
+    /// </summary>
+    Task<int> PurgeMissingDirectTracksAsync(
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Get a track by ID

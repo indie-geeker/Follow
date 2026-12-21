@@ -1,7 +1,24 @@
 <template>
   <div class="login-container">
-    <!-- Animated background circles -->
-    <div class="bg-circles">
+    <div class="theme-toggle-corner">
+      <el-tooltip :content="themeToggleLabel" placement="bottom">
+        <button
+          type="button"
+          class="theme-toggle-btn"
+          :aria-label="themeToggleLabel"
+          :aria-pressed="!isDark"
+          @click="toggleTheme()"
+        >
+          <el-icon>
+            <Sunny v-if="isDark" />
+            <Moon v-else />
+          </el-icon>
+        </button>
+      </el-tooltip>
+    </div>
+
+    <!-- Ambient background circles -->
+    <div class="bg-circles" aria-hidden="true">
       <div
         v-for="index in 4"
         :key="index"
@@ -14,7 +31,7 @@
     <div class="login-card">
       <!-- Music icon header -->
       <div class="logo-container">
-        <div class="logo-icon">
+        <div class="logo-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path d="M9 18V5l12-2v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
             <circle cx="6" cy="18" r="3" stroke="currentColor" stroke-width="2"/>
@@ -25,7 +42,11 @@
 
       <h1 class="title">Follow Music</h1>
       <p class="subtitle">音乐管理后台</p>
-      
+
+      <p v-if="insecureOriginWarning" class="origin-warning" role="alert">
+        {{ insecureOriginWarning }}
+      </p>
+
       <el-form
         ref="formRef"
         :model="form"
@@ -34,43 +55,48 @@
         @submit.prevent="handleLogin"
       >
         <el-form-item prop="identifier" ref="identifierFormItem" :class="{ shake: identifierShake }">
+          <label for="login-identifier" class="sr-only">用户名或邮箱</label>
           <el-input
+            id="login-identifier"
             v-model="form.identifier"
             placeholder="请输入用户名或邮箱"
+            aria-label="用户名或邮箱"
+            autocomplete="username"
             size="large"
             :prefix-icon="User"
             class="custom-input"
             @blur="validateField('identifier')"
-            @keyup.enter="handleLogin"
           />
         </el-form-item>
 
         <el-form-item prop="password" ref="passwordFormItem" :class="{ shake: passwordShake }">
+          <label for="login-password" class="sr-only">密码</label>
           <el-input
+            id="login-password"
             v-model="form.password"
             type="password"
             placeholder="请输入密码"
+            aria-label="密码"
+            autocomplete="current-password"
             size="large"
             :prefix-icon="Lock"
             show-password
             class="custom-input"
             @blur="validateField('password')"
-            @keyup.enter="handleLogin"
           />
         </el-form-item>
-        
+
         <el-form-item class="remember-item">
           <el-checkbox v-model="form.rememberMe">记住账号</el-checkbox>
         </el-form-item>
-        
+
         <el-form-item class="submit-item">
           <el-button
             type="primary"
-            native-type="button"
+            native-type="submit"
             size="large"
             :loading="loading"
             class="login-btn"
-            @click="handleLogin"
           >
             <span v-if="!loading">登 录</span>
           </el-button>
@@ -85,28 +111,52 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance } from 'element-plus'
-import { User, Lock } from '@element-plus/icons-vue'
+import { User, Lock, Sunny, Moon } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { getApiErrorMessage } from '@/utils/apiError'
 import {
   loadRememberedIdentifier,
   persistRememberedIdentifier
 } from '@/utils/rememberedAccount'
+import { useTheme } from '@/utils/theme'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+const { isDark, toggleTheme } = useTheme()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
+
+const themeToggleLabel = computed(() => (isDark.value ? '切换到浅色模式' : '切换到深色模式'))
+
+const insecureOriginWarning = computed(() => {
+  if (typeof window === 'undefined') return ''
+  const { protocol, hostname } = window.location
+  const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
+  if (protocol === 'http:' && !isLoopback) {
+    return '当前通过非 HTTPS 地址访问，浏览器会拒收安全登录 Cookie，请改用 HTTPS 域名或本机 localhost 访问。'
+  }
+  return ''
+})
+
+function safeStorage(): Storage | null {
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
 
 // Shake animation state
 const identifierShake = ref(false)
 const passwordShake = ref(false)
+const shakeTimers: Partial<Record<'identifier' | 'password', ReturnType<typeof setTimeout>>> = {}
 
-const rememberedIdentifier = loadRememberedIdentifier(localStorage)
+const storage = safeStorage()
+const rememberedIdentifier = storage ? loadRememberedIdentifier(storage) : ''
 
 const form = reactive({
   identifier: rememberedIdentifier,
@@ -115,8 +165,8 @@ const form = reactive({
 })
 
 watch(() => form.rememberMe, (newValue) => {
-  if (!newValue) {
-    persistRememberedIdentifier(localStorage, form.identifier, false)
+  if (!newValue && storage) {
+    persistRememberedIdentifier(storage, form.identifier, false)
   }
 })
 
@@ -130,7 +180,6 @@ const rules = {
   ]
 }
 
-// Validate single field
 function validateField(field: 'identifier' | 'password') {
   if (!formRef.value) return
   formRef.value.validateField(field, (_valid) => {
@@ -138,30 +187,43 @@ function validateField(field: 'identifier' | 'password') {
   })
 }
 
-// Trigger shake animation
 function triggerShake(field: 'identifier' | 'password') {
+  if (shakeTimers[field]) clearTimeout(shakeTimers[field])
   if (field === 'identifier') {
     identifierShake.value = true
-    setTimeout(() => { identifierShake.value = false }, 500)
+    shakeTimers.identifier = setTimeout(() => { identifierShake.value = false }, 500)
   } else if (field === 'password') {
     passwordShake.value = true
-    setTimeout(() => { passwordShake.value = false }, 500)
+    shakeTimers.password = setTimeout(() => { passwordShake.value = false }, 500)
   }
 }
 
+onBeforeUnmount(() => {
+  if (shakeTimers.identifier) clearTimeout(shakeTimers.identifier)
+  if (shakeTimers.password) clearTimeout(shakeTimers.password)
+})
+
 const handleLogin = async () => {
-  if (!formRef.value) return
+  if (!formRef.value || loading.value) return
 
   try {
-    // Validate form
     const valid = await formRef.value.validate()
     if (!valid) return
+  } catch (invalidFields: unknown) {
+    if (invalidFields && typeof invalidFields === 'object') {
+      if ('identifier' in invalidFields) triggerShake('identifier')
+      if ('password' in invalidFields) triggerShake('password')
+    }
+    return
+  }
 
-    loading.value = true
-
+  loading.value = true
+  try {
     await authStore.login(form.identifier.trim(), form.password)
 
-    persistRememberedIdentifier(localStorage, form.identifier, form.rememberMe)
+    if (storage) {
+      persistRememberedIdentifier(storage, form.identifier, form.rememberMe)
+    }
 
     ElMessage.success('登录成功')
     const redirect = typeof route.query.redirect === 'string'
@@ -181,150 +243,147 @@ const handleLogin = async () => {
 </script>
 
 <style scoped>
-/* Container with animated gradient background */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .login-container {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(-45deg, #1a1a2e, #16213e, #0f3460, #533483);
-  background-size: 400% 400%;
-  animation: gradientShift 15s ease infinite;
+  background: var(--bg-page-ambient);
+  color: var(--text-primary);
   position: relative;
   overflow: hidden;
 }
 
-@keyframes gradientShift {
-  0% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
-  100% { background-position: 0% 50%; }
+.theme-toggle-corner {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 3;
 }
 
-/* Floating background circles */
+.theme-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: 18px;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.theme-toggle-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.theme-toggle-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Ambient background circles */
 .bg-circles {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+  inset: 0;
   overflow: hidden;
   z-index: 0;
+  pointer-events: none;
 }
 
 .circle {
   position: absolute;
   border-radius: 50%;
-  background: linear-gradient(135deg, rgba(102, 126, 234, 0.3), rgba(118, 75, 162, 0.3));
+  background: linear-gradient(135deg, rgba(102, 126, 234, 0.24), rgba(118, 75, 162, 0.24));
   filter: blur(40px);
-  will-change: transform;
-  animation: circleDrift 30s ease-in-out infinite;
+  animation: circleDrift 36s ease-in-out infinite;
 }
 
 @keyframes circleDrift {
-  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
-  33% { transform: translate3d(18vw, -12vh, 0) rotate(120deg) scale(1.08); }
-  66% { transform: translate3d(-12vw, 16vh, 0) rotate(240deg) scale(0.92); }
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(6vw, -5vh, 0) scale(1.06); }
 }
 
 .circle-1 {
-  width: 400px;
-  height: 400px;
+  width: 380px;
+  height: 380px;
   top: -100px;
   left: -100px;
 }
 
 .circle-2 {
-  width: 300px;
-  height: 300px;
+  width: 280px;
+  height: 280px;
   top: 50%;
   right: -50px;
-  background: linear-gradient(135deg, rgba(236, 72, 153, 0.25), rgba(239, 68, 68, 0.25));
-  animation-duration: 34s;
-  animation-delay: -8s;
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.18), rgba(239, 68, 68, 0.18));
+  animation-duration: 42s;
+  animation-delay: -10s;
 }
 
 .circle-3 {
-  width: 250px;
-  height: 250px;
+  width: 240px;
+  height: 240px;
   bottom: -50px;
   left: 30%;
-  background: linear-gradient(135deg, rgba(34, 211, 238, 0.25), rgba(59, 130, 246, 0.25));
-  animation-duration: 28s;
-  animation-delay: -16s;
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.18), rgba(59, 130, 246, 0.18));
+  animation-duration: 34s;
+  animation-delay: -18s;
 }
 
 .circle-4 {
-  width: 350px;
-  height: 350px;
+  width: 320px;
+  height: 320px;
   top: 40%;
   left: 10%;
-  background: linear-gradient(135deg, rgba(168, 85, 247, 0.2), rgba(236, 72, 153, 0.2));
-  animation-duration: 38s;
-  animation-delay: -24s;
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.16), rgba(236, 72, 153, 0.16));
+  animation-duration: 46s;
+  animation-delay: -26s;
 }
 
 /* Glassmorphism login card */
 .login-card {
   width: 420px;
   padding: 48px 40px;
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: var(--bg-card);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
   border-radius: 24px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow:
-    0 8px 32px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-lg);
   z-index: 1;
-  animation: cardAppear 0.6s ease-out;
+  animation: cardAppear 0.5s ease-out;
   position: relative;
   overflow: hidden;
-}
-
-/* Light and shadow gradient effect from top-left to bottom-right */
-.login-card::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.35) 0%,
-    rgba(255, 255, 255, 0.15) 20%,
-    rgba(255, 255, 255, 0.05) 40%,
-    rgba(0, 0, 0, 0) 60%,
-    rgba(0, 0, 0, 0.15) 80%,
-    rgba(0, 0, 0, 0.25) 100%
-  );
-  border-radius: 24px;
-  pointer-events: none;
-  z-index: -1;
-}
-
-/* Additional highlight on top edge */
-.login-card::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0) 0%,
-    rgba(255, 255, 255, 0.6) 50%,
-    rgba(255, 255, 255, 0) 100%
-  );
-  border-radius: 24px 24px 0 0;
-  z-index: 1;
 }
 
 @keyframes cardAppear {
   from {
     opacity: 0;
-    transform: translateY(30px) scale(0.95);
+    transform: translateY(20px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -342,50 +401,29 @@ const handleLogin = async () => {
 .logo-icon {
   width: 72px;
   height: 72px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: var(--primary-gradient);
   border-radius: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 8px 24px rgba(102, 126, 234, 0.4);
-  animation: logoBreathe 3s ease-in-out infinite;
+  box-shadow: var(--shadow-primary);
+  animation: logoBreathe 4s ease-in-out infinite;
 }
 
 .logo-icon svg {
   width: 40px;
   height: 40px;
-  color: white;
+  color: #ffffff;
 }
 
-/* Logo breathing and bouncing animation */
 @keyframes logoBreathe {
   0%, 100% {
-    transform: scale(1) translateY(0) rotate(0deg);
-    box-shadow: 0 8px 24px rgba(102, 126, 234, 0.4);
-  }
-  25% {
-    transform: scale(1.08) translateY(0) rotate(0deg);
-    box-shadow: 0 10px 30px rgba(102, 126, 234, 0.5);
+    transform: scale(1);
+    box-shadow: var(--shadow-primary);
   }
   50% {
-    transform: scale(1) translateY(0) rotate(0deg);
-    box-shadow: 0 8px 24px rgba(102, 126, 234, 0.4);
-  }
-  58% {
-    transform: scale(1) translateY(-8px) rotate(-3deg);
-    box-shadow: 0 12px 28px rgba(102, 126, 234, 0.45);
-  }
-  66% {
-    transform: scale(1) translateY(0) rotate(3deg);
-    box-shadow: 0 8px 24px rgba(102, 126, 234, 0.4);
-  }
-  74% {
-    transform: scale(1) translateY(-4px) rotate(-1deg);
-    box-shadow: 0 10px 26px rgba(102, 126, 234, 0.42);
-  }
-  82% {
-    transform: scale(1) translateY(0) rotate(0deg);
-    box-shadow: 0 8px 24px rgba(102, 126, 234, 0.4);
+    transform: scale(1.04);
+    box-shadow: 0 10px 28px rgba(102, 126, 234, 0.45);
   }
 }
 
@@ -395,17 +433,27 @@ const handleLogin = async () => {
   margin-bottom: 8px;
   font-size: 28px;
   font-weight: 700;
-  color: #ffffff;
-  letter-spacing: 1px;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+  color: var(--text-primary);
+  letter-spacing: 0.5px;
 }
 
 .subtitle {
   text-align: center;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--text-secondary);
   margin-bottom: 36px;
   font-size: 15px;
   letter-spacing: 2px;
+}
+
+.origin-warning {
+  margin: -18px 0 20px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  color: var(--text-warning);
+  background: var(--bg-notice-warning);
+  border: 1px solid var(--border-notice-warning);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 /* Form styles */
@@ -418,40 +466,37 @@ const handleLogin = async () => {
 }
 
 .login-form :deep(.el-input__wrapper) {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
   border-radius: 12px;
   box-shadow: none;
-  transition: all 0.3s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
   padding: 4px 16px;
 }
 
 .login-form :deep(.el-input__wrapper:hover) {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.2);
+  background: var(--bg-input-hover);
+  border-color: var(--border-strong);
 }
 
 .login-form :deep(.el-input__wrapper.is-focus) {
-  background: rgba(255, 255, 255, 0.15);
-  border-color: #667eea;
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.25);
+  background: var(--bg-input-focus);
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.22);
 }
 
 .login-form :deep(.el-input__inner) {
-  color: #ffffff;
+  color: var(--text-primary);
   font-size: 15px;
 }
 
 .login-form :deep(.el-input__inner::placeholder) {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--el-text-color-placeholder);
 }
 
-.login-form :deep(.el-input__prefix) {
-  color: rgba(255, 255, 255, 0.6);
-}
-
+.login-form :deep(.el-input__prefix),
 .login-form :deep(.el-input__suffix) {
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--text-muted);
 }
 
 /* Remember checkbox */
@@ -460,18 +505,8 @@ const handleLogin = async () => {
 }
 
 .remember-item :deep(.el-checkbox__label) {
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--text-secondary);
   font-size: 14px;
-}
-
-.remember-item :deep(.el-checkbox__inner) {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.3);
-}
-
-.remember-item :deep(.el-checkbox__input.is-checked .el-checkbox__inner) {
-  background-color: #667eea;
-  border-color: #667eea;
 }
 
 /* Login button */
@@ -487,15 +522,14 @@ const handleLogin = async () => {
   letter-spacing: 4px;
   border: none;
   border-radius: 12px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  box-shadow: 0 6px 20px rgba(102, 126, 234, 0.4);
-  transition: all 0.3s ease;
+  background: var(--primary-gradient);
+  box-shadow: var(--shadow-primary);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .login-btn:hover {
   transform: translateY(-2px);
-  box-shadow: 0 10px 30px rgba(102, 126, 234, 0.5);
-  background: linear-gradient(135deg, #7b8ff0 0%, #8b5fbf 100%);
+  box-shadow: 0 10px 30px rgba(102, 126, 234, 0.45);
 }
 
 .login-btn:active {
@@ -506,18 +540,17 @@ const handleLogin = async () => {
 .footer-text {
   text-align: center;
   margin-top: 24px;
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--text-muted);
   font-size: 12px;
 }
 
 /* Form error styles */
 .login-form :deep(.el-form-item__error) {
-  color: #f87171;
+  color: var(--el-color-danger);
   font-size: 12px;
   padding-top: 4px;
 }
 
-/* Shake animation for validation errors */
 @keyframes shake {
   0%, 100% { transform: translateX(0); }
   10%, 30%, 50%, 70%, 90% { transform: translateX(-8px); }
@@ -528,10 +561,17 @@ const handleLogin = async () => {
   animation: shake 0.5s ease-in-out;
 }
 
-/* Error state for input */
 .login-form :deep(.el-form-item.is-error .el-input__wrapper) {
-  border-color: #f87171 !important;
-  background: rgba(248, 113, 113, 0.1) !important;
+  border-color: var(--el-color-danger) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .circle,
+  .login-card,
+  .logo-icon,
+  .shake {
+    animation: none !important;
+  }
 }
 
 /* Responsive design */
@@ -541,16 +581,16 @@ const handleLogin = async () => {
     padding: 36px 24px;
     margin: 20px;
   }
-  
+
   .title {
     font-size: 24px;
   }
-  
+
   .logo-icon {
     width: 60px;
     height: 60px;
   }
-  
+
   .logo-icon svg {
     width: 32px;
     height: 32px;

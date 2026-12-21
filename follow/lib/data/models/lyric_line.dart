@@ -19,11 +19,15 @@ class LyricLine {
   final Duration timestamp;
   final String text;
   final List<LyricSegment> segments;
+  final bool plainText;
+  final bool instrumental;
 
   const LyricLine({
     required this.timestamp,
     required this.text,
     this.segments = const [],
+    this.plainText = false,
+    this.instrumental = false,
   });
 
   @override

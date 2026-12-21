@@ -28,7 +28,7 @@ public class TrackUploadReviewRoutingTests
             ContentType = "audio/mpeg"
         };
         await using var context = CreateContext();
-        var settings = MusicImportScannerTests.EnabledSettings(Path.GetTempPath());
+        var settings = new MusicImportRuntimeSettings { BrowserUploadsEnabled = true };
         var storage = new RoutingStorage();
         var service = new MusicImportService(context, settings, storage);
         var capability = AvailableCapability();
@@ -87,6 +87,7 @@ public class TrackUploadReviewRoutingTests
         var builder = WebApplication.CreateBuilder();
         builder.Services.AddAuthorization();
         builder.Services.AddSingleton<ITrackService>(_ => null!);
+        builder.Services.AddSingleton<ITrackMediaResolver>(_ => null!);
         builder.Services.AddSingleton<IMusicImportService>(_ => null!);
         builder.Services.AddSingleton<IStorageService>(_ => null!);
         builder.Services.AddSingleton(new MusicImportRuntimeSettings());

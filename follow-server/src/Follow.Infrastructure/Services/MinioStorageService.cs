@@ -1,7 +1,7 @@
-using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 using Follow.Core.Interfaces;
+using Follow.Infrastructure.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Minio;
@@ -19,6 +19,8 @@ public class MinioStorageService : IStorageService, IDisposable
     private readonly string _bucketName;
     private readonly Uri _endpointUri;
     private readonly ILogger<MinioStorageService> _logger;
+    private readonly SemaphoreSlim _bucketInitLock = new(1, 1);
+    private volatile bool _bucketInitialized;
 
     public MinioStorageService(IConfiguration configuration, ILogger<MinioStorageService> logger)
     {
@@ -45,9 +47,6 @@ public class MinioStorageService : IStorageService, IDisposable
             .WithSSL(useSSL)
             .WithHttpClient(httpClient, disposeHttpClient: true)
             .Build();
-
-        // Ensure bucket exists
-        EnsureBucketExistsAsync().GetAwaiter().GetResult();
     }
 
     private static string RequireSetting(
@@ -61,29 +60,43 @@ public class MinioStorageService : IStorageService, IDisposable
             : value;
     }
 
-    private async Task EnsureBucketExistsAsync()
+    private async Task EnsureBucketInitializedAsync(CancellationToken cancellationToken = default)
     {
+        if (_bucketInitialized) return;
+
+        await _bucketInitLock.WaitAsync(cancellationToken);
         try
         {
+            if (_bucketInitialized) return;
+
             var bucketExists = await _minioClient.BucketExistsAsync(
-                new BucketExistsArgs().WithBucket(_bucketName));
-            
+                new BucketExistsArgs().WithBucket(_bucketName),
+                cancellationToken);
+
             if (!bucketExists)
             {
                 await _minioClient.MakeBucketAsync(
-                    new MakeBucketArgs().WithBucket(_bucketName));
+                    new MakeBucketArgs().WithBucket(_bucketName),
+                    cancellationToken);
                 _logger.LogInformation("Created MinIO bucket: {Bucket}", _bucketName);
             }
+
+            _bucketInitialized = true;
         }
         catch (Exception ex)
         {
             _logger.LogCritical(ex, "Could not initialize MinIO bucket {Bucket}", _bucketName);
             throw;
         }
+        finally
+        {
+            _bucketInitLock.Release();
+        }
     }
 
     public async Task<string> UploadFileAsync(Stream fileStream, string fileName, string contentType, string? folder = null)
     {
+        await EnsureBucketInitializedAsync();
         fileName = NormalizeFileName(fileName);
         var objectName = string.IsNullOrEmpty(folder) 
             ? $"{Guid.NewGuid()}/{fileName}" 
@@ -114,6 +127,7 @@ public class MinioStorageService : IStorageService, IDisposable
         if (string.IsNullOrWhiteSpace(contentType))
             throw new ArgumentException("Content type is required.", nameof(contentType));
 
+        await EnsureBucketInitializedAsync(cancellationToken);
         await _minioClient.PutObjectAsync(new PutObjectArgs()
             .WithBucket(_bucketName)
             .WithObject(objectPath)
@@ -129,23 +143,14 @@ public class MinioStorageService : IStorageService, IDisposable
         ImportObjectPath.Validate(objectPath);
     }
 
-    public static string NormalizeFileName(string fileName)
-    {
-        var normalizedSeparators = fileName.Replace('\\', '/');
-        var normalized = Path.GetFileName(normalizedSeparators).Trim();
-        if (string.IsNullOrWhiteSpace(normalized) || normalized is "." or ".." ||
-            normalized.Any(char.IsControl))
-        {
-            throw new ArgumentException("文件名无效", nameof(fileName));
-        }
-
-        return normalized;
-    }
+    public static string NormalizeFileName(string fileName) =>
+        StoragePathHelper.NormalizeFileName(fileName);
 
     public async Task<StorageObjectMetadata?> GetObjectMetadataAsync(
         string filePath,
         CancellationToken cancellationToken = default)
     {
+        await EnsureBucketInitializedAsync(cancellationToken);
         try
         {
             var stat = await _minioClient.StatObjectAsync(new StatObjectArgs()
@@ -179,6 +184,7 @@ public class MinioStorageService : IStorageService, IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(length, 1);
         var rangeEnd = checked(offset + length - 1);
         cancellationToken.ThrowIfCancellationRequested();
+        await EnsureBucketInitializedAsync(cancellationToken);
 
         // Minio .NET 7.0.0 treats a valid 206 response from GetObjectAsync as
         // PartialContentException. Keep MinIO private and proxy the same signed
@@ -237,48 +243,28 @@ public class MinioStorageService : IStorageService, IDisposable
             cancellationToken);
     }
 
-    internal static async Task CopyExactlyAsync(
+    internal static Task CopyExactlyAsync(
         Stream source,
         Stream destination,
         long length,
-        CancellationToken cancellationToken)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(length);
-        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
-        try
-        {
-            var remaining = length;
-            while (remaining > 0)
-            {
-                var bytesRead = await source.ReadAsync(
-                    buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)),
-                    cancellationToken);
-                if (bytesRead == 0)
-                {
-                    throw new EndOfStreamException(
-                        "MinIO 字节范围响应提前结束");
-                }
-
-                await destination.WriteAsync(
-                    buffer.AsMemory(0, bytesRead),
-                    cancellationToken);
-                remaining -= bytesRead;
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-    }
+        CancellationToken cancellationToken) =>
+        StreamCopyHelper.CopyExactlyAsync(
+            source,
+            destination,
+            length,
+            cancellationToken,
+            "MinIO 字节范围响应提前结束");
 
     public void Dispose()
     {
         _minioClient.Dispose();
+        _bucketInitLock.Dispose();
         GC.SuppressFinalize(this);
     }
 
     public async Task<bool> DeleteFileAsync(string filePath)
     {
+        await EnsureBucketInitializedAsync();
         try
         {
             await _minioClient.RemoveObjectAsync(new RemoveObjectArgs()

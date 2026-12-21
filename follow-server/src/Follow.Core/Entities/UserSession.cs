@@ -13,6 +13,7 @@ public class UserSession : BaseEntity
     public string? DeviceName { get; set; }
     public required string ClientType { get; set; }
     public string? UserAgent { get; set; }
+    public string? IpAddress { get; set; }
     public int Version { get; set; }
 
     public User User { get; set; } = null!;

@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 part 'theme_provider.g.dart';
 
-/// Shared preferences instance provider
-@riverpod
-Future<SharedPreferences> sharedPreferences(ref) async {
-  return await SharedPreferences.getInstance();
-}
+/// Synchronous SharedPreferences provider.
+///
+/// Overridden in `main.dart` with the preloaded instance to eliminate startup
+/// theme/locale FOUC. Defaults to `null` when not overridden (such as in
+/// isolated widget tests), allowing consumers to fall back asynchronously.
+@Riverpod(keepAlive: true)
+SharedPreferences? sharedPreferences(Ref ref) => null;
 
 /// Theme mode provider with persistence
 @riverpod
@@ -17,19 +21,31 @@ class AppThemeMode extends _$AppThemeMode {
 
   @override
   ThemeMode build() {
-    _loadThemeMode();
+    final prefs = ref.watch(sharedPreferencesProvider);
+    if (prefs != null) {
+      final stored = prefs.getString(_key) ?? 'system';
+      return _themeModeFromString(stored);
+    }
+    unawaited(_loadThemeMode());
     return ThemeMode.system;
   }
 
   Future<void> _loadThemeMode() async {
-    final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString(_key) ?? 'system';
-    state = _themeModeFromString(stored);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!ref.mounted) return;
+      final stored = prefs.getString(_key) ?? 'system';
+      state = _themeModeFromString(stored);
+    } catch (_) {
+      // Safe fallback when SharedPreferences channel is unavailable in tests.
+    }
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
     state = mode;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs =
+        ref.read(sharedPreferencesProvider) ??
+        await SharedPreferences.getInstance();
     await prefs.setString(_key, _themeModeToString(mode));
   }
 

@@ -70,7 +70,11 @@ test('review view requires explicit decisions and confirmation before bulk or ap
   assert.match(source, /buildApplyRequest/)
   assert.match(source, /normalizeReviewConflict/)
   assert.match(source, /ElMessageBox\.confirm/)
-  assert.match(source, /批量采用系统建议/)
+  assert.doesNotMatch(source, /批量采用系统建议/)
+  assert.match(source, /一键导入无冲突新曲/)
+  assert.match(source, /一键跳过完全相同文件/)
+  assert.match(source, /musicImports\.bulkDecide/)
+  assert.doesNotMatch(source, /group\.existingTrackId\s*\?\s*'replaceExistingTrack'/)
   assert.match(source, /确认应用全部决定/)
   assert.match(source, /applyDisabled/)
   assert.match(source, /summary\.open|summary\.deferred/)
@@ -85,7 +89,8 @@ test('stale review conflicts refresh group data and the page summary together', 
   const source = readSource('views/music/imports/MusicImportReviewView.vue')
   const conflictBranches = source.match(/if \(current\) \{[\s\S]*?\n\s*\} else \{/g) || []
 
-  assert.ok(conflictBranches.length >= 3, 'save, bulk, and apply conflicts should be handled')
+  assert.equal(conflictBranches.length, 2, 'save and apply show the newer group')
+  assert.match(source, /bulkResult\.value = result[\s\S]*?await loadPage\(\)/)
   for (const branch of conflictBranches) {
     assert.match(branch, /await loadPage\(\)/)
   }

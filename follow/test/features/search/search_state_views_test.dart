@@ -56,6 +56,51 @@ void main() {
     await tester.pump();
     expect(attempts, greaterThan(beforeRetry));
   });
+
+  testWidgets('search pagination failure shows retry button instead of infinite spinner', (
+    tester,
+  ) async {
+    final fakeSearch = _FakeSearchTracks(
+      () async => const [Track(id: 't-1', title: 'Aurora Track')],
+      hasMoreOverride: true,
+      hasLoadMoreErrorOverride: true,
+    );
+    final container = ProviderContainer(
+      overrides: [
+        favoritesProvider.overrideWith((ref) async => const <Track>[]),
+        searchQueryProvider.overrideWith(() => _FakeSearchQuery('aurora')),
+        searchTracksProvider('aurora').overrideWith(() => fakeSearch),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light,
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: const SearchPage(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('重试'), findsOneWidget);
+
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    expect(fakeSearch.retryCalls, 1);
+  });
 }
 
 Future<ProviderContainer> _pumpSearch(
@@ -65,7 +110,7 @@ Future<ProviderContainer> _pumpSearch(
 }) async {
   final container = ProviderContainer(
     overrides: [
-      searchQueryProvider.overrideWith((ref) => query),
+      searchQueryProvider.overrideWith(() => _FakeSearchQuery(query)),
       searchTracksProvider(query).overrideWith(() => _FakeSearchTracks(result)),
     ],
   );
@@ -92,13 +137,40 @@ Future<ProviderContainer> _pumpSearch(
   return container;
 }
 
+class _FakeSearchQuery extends SearchQuery {
+  _FakeSearchQuery(this.initialQuery);
+
+  final String initialQuery;
+
+  @override
+  String build() => initialQuery;
+}
+
 class _FakeSearchTracks extends SearchTracks {
-  _FakeSearchTracks(this.loader);
+  _FakeSearchTracks(
+    this.loader, {
+    this.hasMoreOverride = false,
+    this.hasLoadMoreErrorOverride = false,
+  });
 
   final Future<List<Track>> Function() loader;
+  final bool hasMoreOverride;
+  final bool hasLoadMoreErrorOverride;
+  int retryCalls = 0;
 
   @override
   Future<List<Track>> build(String query) => loader();
+
+  @override
+  bool get hasMore => hasMoreOverride;
+
+  @override
+  bool get hasLoadMoreError => hasLoadMoreErrorOverride;
+
+  @override
+  Future<void> loadMore({bool retry = false}) async {
+    if (retry) retryCalls++;
+  }
 }
 
 void _expectState(AppStateKind kind) {

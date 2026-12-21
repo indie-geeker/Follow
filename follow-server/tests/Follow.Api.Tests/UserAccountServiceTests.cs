@@ -28,13 +28,26 @@ public class UserAccountServiceTests
     }
 
     [Fact]
-    public async Task PublicRegistration_RejectsWeakPassword()
+    public async Task PublicRegistration_AcceptsPasswordWithoutCharacterMix()
     {
         await using var context = CreateContext();
         var service = CreateAuthService(context);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => service.RegisterAsync(
-            new RegisterRequest("member", "member@example.com", "password")));
+        var response = await service.RegisterAsync(
+            new RegisterRequest("member", "member@example.com", "password"));
+
+        Assert.Equal("member", response.User.Username);
+        Assert.Equal("hashed:password", (await context.Users.SingleAsync()).PasswordHash);
+    }
+
+    [Fact]
+    public async Task PublicRegistration_RejectsTooShortPassword()
+    {
+        await using var context = CreateContext();
+        var service = CreateAuthService(context);
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.RegisterAsync(
+            new RegisterRequest("member", "member@example.com", "short")));
     }
 
     [Fact]
@@ -66,7 +79,7 @@ public class UserAccountServiceTests
             "StrongPassword!2026",
             "Member"));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateUserAsync(
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => service.CreateUserAsync(
             new CreateUserRequest(
                 " MEMBER.USER ",
                 "another@example.com",
@@ -80,7 +93,7 @@ public class UserAccountServiceTests
         await using var context = CreateContext();
         var service = new AdminService(context, new TestPasswordHasher());
 
-        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateUserAsync(
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.CreateUserAsync(
             new CreateUserRequest(
                 "member",
                 "member@example.com",
@@ -103,7 +116,7 @@ public class UserAccountServiceTests
         await context.SaveChangesAsync();
         var service = new AdminService(context, new TestPasswordHasher());
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.UpdateUserRoleAsync(admin.Id, UserRole.Member));
 
         Assert.Equal(UserRole.Admin, (await context.Users.SingleAsync()).Role);
@@ -140,12 +153,128 @@ public class UserAccountServiceTests
         Assert.Equal(1, session.Version);
     }
 
+    [Fact]
+    public async Task DeleteUser_RejectsUserReferencedByImportBatchesOrAudioRevisions()
+    {
+        await using var context = CreateContext();
+        var userWithBatch = new User
+        {
+            Username = "importer",
+            Email = "importer@example.com",
+            PasswordHash = "hash",
+            Role = UserRole.Member
+        };
+        var userWithRevision = new User
+        {
+            Username = "reviewer",
+            Email = "reviewer@example.com",
+            PasswordHash = "hash",
+            Role = UserRole.Member
+        };
+        var track = new Track
+        {
+            Title = "Revised Track",
+            FilePath = "tracks/revised/audio.flac"
+        };
+        var batch = new MusicImportBatch
+        {
+            RequestedByUser = userWithBatch,
+            RequestedByUserId = userWithBatch.Id,
+            ClientRequestId = "user-delete-guard"
+        };
+        var group = new MusicImportReviewGroup
+        {
+            Batch = batch,
+            BatchId = batch.Id
+        };
+        var revision = new TrackAudioRevision
+        {
+            Track = track,
+            TrackId = track.Id,
+            ReviewGroup = group,
+            ReviewGroupId = group.Id,
+            ActingUser = userWithRevision,
+            ActingUserId = userWithRevision.Id,
+            PreviousObjectPath = "tracks/revised/old.mp3",
+            ReplacementObjectPath = "tracks/revised/audio.flac"
+        };
+        context.AddRange(userWithBatch, userWithRevision, track, batch, group, revision);
+        await context.SaveChangesAsync();
+
+        var service = new AdminService(context, new TestPasswordHasher());
+
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
+            service.DeleteUserAsync(userWithBatch.Id));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
+            service.DeleteUserAsync(userWithRevision.Id));
+
+        Assert.Equal(2, await context.Users.CountAsync());
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("99")]
     public void RoleParser_RejectsNumericValues(string value)
     {
         Assert.False(Follow.Api.Endpoints.AdminEndpoints.TryParseRole(value, out _));
+    }
+
+    [Fact]
+    public async Task Login_RecordsClientIpAddressAndExposesItInSessions()
+    {
+        await using var context = CreateContext();
+        var service = CreateAuthService(context);
+        await service.RegisterAsync(
+            new RegisterRequest("ipuser", "ipuser@example.com", "StrongPassword!2026"),
+            "TestAgent/1.0",
+            "203.0.113.42");
+
+        var user = await context.Users.SingleAsync();
+        var session = await context.UserSessions.SingleAsync();
+        var sessions = await service.GetSessionsAsync(user.Id, session.Id);
+
+        var dto = Assert.Single(sessions);
+        Assert.Equal("203.0.113.42", dto.IpAddress);
+    }
+
+    [Fact]
+    public async Task AdminService_ProtectsEnvironmentBootstrapAdminFromDemoteAndDelete()
+    {
+        await using var context = CreateContext();
+        var envAdmin = new User
+        {
+            Username = "rootadmin",
+            Email = "root@example.com",
+            PasswordHash = "hash",
+            Role = UserRole.Admin
+        };
+        var secondAdmin = new User
+        {
+            Username = "otheradmin",
+            Email = "other@example.com",
+            PasswordHash = "hash",
+            Role = UserRole.Admin
+        };
+        context.Users.AddRange(envAdmin, secondAdmin);
+        await context.SaveChangesAsync();
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["AdminAccount:Username"] = "rootadmin",
+                ["AdminAccount:Email"] = "root@example.com"
+            })
+            .Build();
+        var service = new AdminService(context, new TestPasswordHasher(), config);
+
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
+            service.UpdateUserRoleAsync(envAdmin.Id, UserRole.Member));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
+            service.DeleteUserAsync(envAdmin.Id));
+
+        // Second non-env admin CAN still be demoted
+        var demoted = await service.UpdateUserRoleAsync(secondAdmin.Id, UserRole.Member);
+        Assert.Equal("Member", demoted?.Role);
     }
 
     private static FollowDbContext CreateContext()

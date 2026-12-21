@@ -12,12 +12,11 @@ flowchart LR
     Admin -->|"/api/*"| API["ASP.NET Core API"]
     Emulator["Android Emulator Debug"] -.->|"HTTP 10.0.2.2:5050"| API
     API --> PG["PostgreSQL"]
-    API --> Redis["Redis"]
     API --> MinIO["MinIO 内网对象存储"]
 ```
 
 - 仓库不内置 TLS 网关；生产由运维提供唯一的公共 HTTPS origin。Web 静态资源、`/api/*`、封面、歌词和音频播放均使用该 origin。
-- Compose 仅把 Admin `3000` 与 API `5050` 绑定到宿主机 loopback。PostgreSQL、Redis 与 MinIO 不发布宿主机端口，数据服务通过 `docker compose exec` 维护。
+- Compose 仅把 Admin `3000` 与 API `5050` 绑定到宿主机 loopback。PostgreSQL 与 MinIO 不发布宿主机端口，数据服务通过 `docker compose exec` 维护。
 - Android Emulator Debug 是唯一明文例外，通过 `10.0.2.2:5050` 访问宿主机 API；Profile、Release 和非本地 origin 仍强制 HTTPS。
 - API 只信任显式配置的反向代理转发头，避免伪造客户端 IP 或 HTTPS scheme 后绕过安全策略和限流分区。
 
@@ -27,7 +26,6 @@ flowchart LR
 |---|---|---|
 | API | .NET 10、ASP.NET Core Minimal API | 路由、认证、授权、限流、媒体响应 |
 | 数据 | EF Core 10、Npgsql、PostgreSQL 18 | 领域数据、设备会话、对象删除任务 |
-| 缓存 | Redis 8 | 缓存基础设施 |
 | 对象存储 | MinIO | 音频、封面、歌词对象 |
 | 元数据 | TagLibSharp | 音频标签和内嵌封面提取 |
 | 测试 | xUnit | 契约、服务和端点验证 |
@@ -245,7 +243,6 @@ erDiagram
 | `ConnectionStrings.DefaultConnection` | PostgreSQL 连接字符串 |
 | `JwtSettings.*` | JWT 签名、issuer、audience、Access/Refresh 有效期 |
 | `MinioSettings.*` | API 到内部 MinIO 的连接和 bucket |
-| `RedisSettings.ConnectionString` | Redis 连接 |
 | `RateLimiting.*` | 各限流窗口和并发数 |
 | `ForwardedHeaders.KnownProxies` / `KnownNetworks` | 上线时由运维显式配置的可信 HTTPS 代理地址或 CIDR；本地 Compose 不默认信任转发头 |
 | `AdminAccount.*` | 启动时维护的管理员账号 |

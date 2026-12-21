@@ -23,6 +23,6 @@ public static partial class EmbeddedLyricsPolicy
         return TimedLinePattern().IsMatch(normalized) ? normalized : null;
     }
 
-    [GeneratedRegex(@"(?m)^\s*\[\d{2}:\d{2}\.\d{2,3}\].*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?m)^[\t ]*\[\d{1,3}:[0-5]\d(?:[.:]\d{1,3})?\].*\S", RegexOptions.CultureInvariant)]
     private static partial Regex TimedLinePattern();
 }

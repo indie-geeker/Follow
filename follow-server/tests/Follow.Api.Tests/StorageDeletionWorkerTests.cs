@@ -106,6 +106,70 @@ public class StorageDeletionWorkerTests
             (await context.TrackAudioRevisions.SingleAsync()).CleanupStatus);
     }
 
+    [Fact]
+    public async Task Processor_DeadLettersJobAfterMaxRetryAttemptsAndTruncatesLongError()
+    {
+        await using var context = CreateContext();
+        var now = DateTime.UtcNow;
+        var job = new StorageDeletionJob
+        {
+            ObjectPath = "tracks/dead/song.mp3",
+            AttemptCount = StorageDeletionWorker.MaxRetryAttempts - 1,
+            NextAttemptAt = now.AddMinutes(-1)
+        };
+        context.StorageDeletionJobs.Add(job);
+        await context.SaveChangesAsync();
+        var storage = new FailingDeleteStorageService(new string('E', 4096));
+
+        await StorageDeletionWorker.ProcessPendingAsync(context, storage, now, NullLogger.Instance);
+
+        var deadLettered = await context.StorageDeletionJobs.SingleAsync();
+        Assert.Equal(StorageDeletionWorker.MaxRetryAttempts, deadLettered.AttemptCount);
+        Assert.Null(deadLettered.CompletedAt);
+        Assert.NotNull(deadLettered.LastError);
+        Assert.Equal(StorageDeletionWorker.MaxLastErrorLength, deadLettered.LastError!.Length);
+        Assert.Equal(1, storage.DeleteCalls);
+
+        // Next cycle well into the future must NOT retry the dead-lettered job.
+        await StorageDeletionWorker.ProcessPendingAsync(
+            context,
+            storage,
+            now.AddDays(10),
+            NullLogger.Instance);
+        Assert.Equal(1, storage.DeleteCalls);
+    }
+
+    [Fact]
+    public async Task Processor_PrunesCompletedJobsOlderThanThirtyDays()
+    {
+        await using var context = CreateContext();
+        var now = DateTime.UtcNow;
+        var oldCompleted = new StorageDeletionJob
+        {
+            ObjectPath = "tracks/old/completed.mp3",
+            NextAttemptAt = now.AddDays(-35),
+            CompletedAt = now.AddDays(-31)
+        };
+        var recentCompleted = new StorageDeletionJob
+        {
+            ObjectPath = "tracks/recent/completed.mp3",
+            NextAttemptAt = now.AddDays(-5),
+            CompletedAt = now.AddDays(-5)
+        };
+        context.StorageDeletionJobs.AddRange(oldCompleted, recentCompleted);
+        await context.SaveChangesAsync();
+
+        await StorageDeletionWorker.ProcessPendingAsync(
+            context,
+            new SequencedDeleteStorageService(),
+            now,
+            NullLogger.Instance);
+
+        var remaining = await context.StorageDeletionJobs.ToListAsync();
+        Assert.Single(remaining);
+        Assert.Equal(recentCompleted.Id, remaining[0].Id);
+    }
+
     private static FollowDbContext CreateContext()
     {
         var options = new DbContextOptionsBuilder<FollowDbContext>()
@@ -128,6 +192,22 @@ public class StorageDeletionWorkerTests
 
         public Task WriteObjectAsync(string objectPath, Stream source, long length, string contentType, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
+        public Task<string> UploadFileAsync(Stream fileStream, string fileName, string contentType, string? folder = null) => throw new NotSupportedException();
+        public Task<StorageObjectMetadata?> GetObjectMetadataAsync(string filePath, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task CopyRangeToAsync(string filePath, long offset, long length, Stream destination, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class FailingDeleteStorageService(string errorMessage) : IStorageService
+    {
+        public int DeleteCalls { get; private set; }
+
+        public Task<bool> DeleteFileAsync(string filePath)
+        {
+            DeleteCalls++;
+            throw new InvalidOperationException(errorMessage);
+        }
+
+        public Task WriteObjectAsync(string objectPath, Stream source, long length, string contentType, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<string> UploadFileAsync(Stream fileStream, string fileName, string contentType, string? folder = null) => throw new NotSupportedException();
         public Task<StorageObjectMetadata?> GetObjectMetadataAsync(string filePath, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task CopyRangeToAsync(string filePath, long offset, long length, Stream destination, CancellationToken cancellationToken = default) => throw new NotSupportedException();

@@ -15,7 +15,7 @@ public class PaginationContractTests
     [InlineData(1, 101)]
     public void PaginationPolicy_RejectsInvalidBounds(int page, int pageSize)
     {
-        Assert.Throws<ArgumentException>(() => PaginationPolicy.Validate(page, pageSize));
+        Assert.ThrowsAny<ArgumentException>(() => PaginationPolicy.Validate(page, pageSize));
     }
 
     [Theory]
@@ -23,13 +23,13 @@ public class PaginationContractTests
     [InlineData(101)]
     public void PaginationPolicy_RejectsInvalidLimit(int limit)
     {
-        Assert.Throws<ArgumentException>(() => PaginationPolicy.ValidateLimit(limit));
+        Assert.ThrowsAny<ArgumentException>(() => PaginationPolicy.ValidateLimit(limit));
     }
 
     [Fact]
     public void PaginationPolicy_RejectsOverflowingOffset()
     {
-        Assert.Throws<ArgumentException>(() =>
+        Assert.ThrowsAny<ArgumentException>(() =>
             PaginationPolicy.GetOffset(int.MaxValue, 100));
     }
 
@@ -72,10 +72,10 @@ public class PaginationContractTests
         var adminService = new AdminService(context, new StubPasswordHasher());
         var userMusicService = new UserMusicService(context);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => trackService.GetTracksAsync(0, 20));
-        await Assert.ThrowsAsync<ArgumentException>(() => tagService.GetTracksByTagAsync(Guid.NewGuid(), 1, 101));
-        await Assert.ThrowsAsync<ArgumentException>(() => adminService.GetUsersAsync(-1, 20));
-        await Assert.ThrowsAsync<ArgumentException>(() => userMusicService.GetPlayHistoryAsync(Guid.NewGuid(), 0));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => trackService.GetTracksAsync(0, 20));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => tagService.GetTracksByTagAsync(Guid.NewGuid(), 1, 101));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => adminService.GetUsersAsync(-1, 20));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => userMusicService.GetPlayHistoryAsync(Guid.NewGuid(), 0));
     }
 
     private static FollowDbContext CreateContext()

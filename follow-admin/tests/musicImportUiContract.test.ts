@@ -8,7 +8,7 @@ function readSource(relativePath: string): string {
   return existsSync(url) ? readFileSync(fileURLToPath(url), 'utf8') : ''
 }
 
-test('music import routes retain the tracks navigation context and page titles', () => {
+test('music import routes use the dedicated import navigation context and page titles', () => {
   const router = readSource('router/index.ts')
   const layout = readSource('layouts/AdminLayout.vue')
 
@@ -16,11 +16,13 @@ test('music import routes retain the tracks navigation context and page titles',
   assert.match(router, /path:\s*['"]tracks\/imports\/new['"]/)
   assert.match(router, /path:\s*['"]tracks\/imports\/:jobId['"]/)
   assert.match(router, /path:\s*['"]tracks\/imports\/:jobId\/review['"]/)
-  assert.equal(router.match(/activeMenu:\s*['"]\/tracks['"]/g)?.length, 4)
+  assert.equal(router.match(/activeMenu:\s*['"]\/tracks\/imports['"]/g)?.length, 5)
+  assert.match(router, /title:\s*['"]上传音乐文件夹['"]/)
   assert.match(router, /title:\s*['"]音乐导入任务['"]/)
   assert.match(router, /title:\s*['"]创建导入任务['"]/)
   assert.match(router, /title:\s*['"]导入任务详情['"]/)
   assert.match(router, /title:\s*['"]重复曲目人工复核['"]/)
+  assert.match(layout, /index="\/tracks\/imports"/)
   assert.match(layout, /route\.meta\.activeMenu/)
   assert.match(layout, /route\.meta\.title/)
 })
@@ -30,7 +32,8 @@ test('music import entry routes single-file upload into analysis review', () => 
   const upload = readSource('api/upload.ts')
   const musicImports = readSource('api/musicImports.ts')
 
-  assert.match(tracks, /初始化音乐库/)
+  assert.match(tracks, /批量导入音乐/)
+  assert.match(tracks, /上传单曲并复核/)
   assert.match(tracks, /MusicImportCreate/)
   assert.match(tracks, /:http-request="uploadTrack"/)
   assert.match(tracks, /已提交分析，尚未入库/)
@@ -46,14 +49,17 @@ test('music import entry routes single-file upload into analysis review', () => 
 test('music import create view uses an idempotency key and server-mounted directory', () => {
   const source = readSource('views/music/imports/MusicImportCreateView.vue')
 
-  assert.match(source, /crypto\.randomUUID\(\)/)
+  assert.match(source, /createRequestId\(\)/)
   assert.match(source, /relativeDirectory/)
   assert.match(source, /服务器挂载/)
   assert.match(source, /只读/)
-  assert.match(source, /留空表示整个服务器挂载目录/)
+  assert.match(source, /选择音乐根目录表示整个服务器挂载目录/)
+  assert.match(source, /directoryBrowser\.load/)
+  assert.match(source, /selectedDirectory\.value/)
+  assert.doesNotMatch(source, /v-model="form\.relativeDirectory"/)
   assert.doesNotMatch(source, /relativeDirectory\.trim\(\)\.length\s*>\s*0/)
   assert.doesNotMatch(source, /webkitdirectory|FileList|type="file"/)
-  assert.match(source, /挂载根目录/)
+  assert.match(source, /音乐根目录/)
 })
 
 test('directory initialization describes analysis as analysis rather than automatic import', () => {
@@ -162,4 +168,15 @@ test('music import frontend types match the final server DTO field names', () =>
     pages,
     /\.(?:sourceConfigured|sourceReadOnly|sourceLabel|completedItems|importedItems|attempts)\b/
   )
+})
+
+test('direct mode avoids loading import summaries and redirects managed routes', () => {
+  const router = readSource('router/index.ts')
+  const dashboard = readSource('views/dashboard/DashboardView.vue')
+  assert.match(router, /await capabilities\.load\(\)/)
+  assert.match(router, /capabilities\.direct && isImport.*'LibrarySync'/)
+  assert.match(router, /!capabilities\.direct && to\.name === 'LibrarySync'.*'Tracks'/)
+  assert.match(dashboard, /capabilities\.loaded && !capabilities\.direct/)
+  assert.match(dashboard, /async function loadTasks\(\) \{\s*if \(!managed\.value\) return/)
+  assert.match(dashboard, /\/api\/admin\/library\/sync\/status/)
 })

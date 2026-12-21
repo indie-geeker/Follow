@@ -2,6 +2,22 @@
 
 set -euo pipefail
 
+search_q() {
+  if command -v rg >/dev/null 2>&1; then
+    rg -q "$@"
+  else
+    grep -Eq "$@"
+  fi
+}
+
+search_r() {
+  if command -v rg >/dev/null 2>&1; then
+    rg -n "$@"
+  else
+    grep -rnE "$@"
+  fi
+}
+
 FOLLOW_TEST_POSTGRES_PASSWORD='test-postgres-password'
 FOLLOW_TEST_POSTGRES_USER='test-postgres-user'
 FOLLOW_TEST_POSTGRES_DB='test-postgres-db'
@@ -77,8 +93,9 @@ assert_prod_compose() {
 
 assert_compose \
   '(.services | has("gateway") | not) and
-   (.services | has("api") and has("admin") and has("postgres") and has("redis") and has("minio"))' \
-  'root Compose must define the five local services without a bundled gateway'
+   (.services | has("redis") | not) and
+   (.services | has("api") and has("admin") and has("postgres") and has("minio"))' \
+  'root Compose must define the four local services without a bundled gateway or unused redis'
 
 assert_compose \
   '[.services[] | (.volumes // [])[] | select((.target // "") | startswith("/imports"))] | length == 0' \
@@ -135,9 +152,27 @@ assert_compose \
   'API container readiness must fail closed through the fingerprint-aware endpoint'
 
 assert_compose \
-  '[.services.postgres.image, .services.redis.image, .services.minio.image] |
+  '[.services.postgres.image] |
    all(test("@sha256:[0-9a-f]{64}$"))' \
   'external runtime images must be pinned by immutable digest'
+
+assert_compose \
+  '.services.minio.image == "follow-minio:RELEASE.2025-10-15T17-29-55Z" and
+   (.services.minio.build.context | endswith("/docker/minio")) and
+   .services.minio.build.dockerfile == "Dockerfile" and
+   .services.minio.pull_policy == "build"' \
+  'MinIO must build locally from the pinned official source without pulling the retired image'
+
+if ! search_q '^FROM .*@sha256:[0-9a-f]{64} AS build$' docker/minio/Dockerfile ||
+  ! search_q '^FROM .*@sha256:[0-9a-f]{64} AS final$' docker/minio/Dockerfile ||
+  ! search_q '^ARG MINIO_RELEASE=RELEASE\.2025-10-15T17-29-55Z$' docker/minio/Dockerfile ||
+  ! search_q '^ARG MINIO_SOURCE_SHA256=[0-9a-f]{64}$' docker/minio/Dockerfile ||
+  ! search_q 'sha256sum -c -' docker/minio/Dockerfile ||
+  ! search_q 'go mod verify' docker/minio/Dockerfile ||
+  ! search_q '/src/LICENSE /src/NOTICE' docker/minio/Dockerfile; then
+  echo 'Docker config check failed: MinIO source/base images must be pinned, verified, and retain license notices' >&2
+  exit 1
+fi
 
 assert_compose \
   '(.services.api.ports | any(
@@ -148,7 +183,7 @@ assert_compose \
    ))' \
   'API and Admin must publish only the documented host-loopback development ports'
 
-if rg -q '^FOLLOW_(HTTP|HTTPS)_PORT=' .env.example; then
+if search_q '^FOLLOW_(HTTP|HTTPS)_PORT=' .env.example; then
   echo 'Docker config check failed: non-standard public ports break canonical HTTPS redirects' >&2
   exit 1
 fi
@@ -166,7 +201,6 @@ assert_compose \
 
 assert_compose \
   '((.services.postgres.ports // []) | length) == 0 and
-   ((.services.redis.ports // []) | length) == 0 and
    ((.services.minio.ports // []) | length) == 0' \
   'data services must not publish host ports'
 
@@ -209,25 +243,25 @@ assert_compose \
   '((.services.admin.build.args // {}) | has("VITE_API_URL")) | not' \
   'admin must not embed a browser-visible API origin at build time'
 
-if ! rg -q '^FROM mcr\.microsoft\.com/dotnet/sdk:10\.0@sha256:[0-9a-f]{64} AS build$' follow-server/Dockerfile ||
-  ! rg -q '^FROM mcr\.microsoft\.com/dotnet/aspnet:10\.0@sha256:[0-9a-f]{64} AS final$' follow-server/Dockerfile ||
-  ! rg -q '^FROM node:20-alpine@sha256:[0-9a-f]{64} AS builder$' follow-admin/Dockerfile ||
-  ! rg -q '^FROM nginx:alpine@sha256:[0-9a-f]{64} AS production$' follow-admin/Dockerfile; then
+if ! search_q '^FROM mcr\.microsoft\.com/dotnet/sdk:10\.0\.401@sha256:[0-9a-f]{64} AS build$' follow-server/Dockerfile ||
+  ! search_q '^FROM mcr\.microsoft\.com/dotnet/aspnet:10\.0\.12@sha256:[0-9a-f]{64} AS final$' follow-server/Dockerfile ||
+  ! search_q '^FROM node:24\.21\.0-alpine@sha256:[0-9a-f]{64} AS builder$' follow-admin/Dockerfile ||
+  ! search_q '^FROM nginx:alpine@sha256:[0-9a-f]{64} AS production$' follow-admin/Dockerfile; then
   echo 'Docker config check failed: build/runtime base images must use stable versions pinned by digest' >&2
   exit 1
 fi
 
-if ! rg -q '^ARG CHROMAPRINT_VERSION=1\.6\.1$' follow-server/Dockerfile ||
-  ! rg -q '^ARG CHROMAPRINT_AMD64_SHA256=[0-9a-f]{64}$' follow-server/Dockerfile ||
-  ! rg -q '^ARG CHROMAPRINT_ARM64_SHA256=[0-9a-f]{64}$' follow-server/Dockerfile ||
-  ! rg -q 'sha256sum -c -' follow-server/Dockerfile ||
-  ! rg -q 'fpcalc -version' follow-server/Dockerfile ||
-  ! rg -q 'ffmpeg -version' follow-server/Dockerfile; then
+if ! search_q '^ARG CHROMAPRINT_VERSION=1\.6\.1$' follow-server/Dockerfile ||
+  ! search_q '^ARG CHROMAPRINT_AMD64_SHA256=[0-9a-f]{64}$' follow-server/Dockerfile ||
+  ! search_q '^ARG CHROMAPRINT_ARM64_SHA256=[0-9a-f]{64}$' follow-server/Dockerfile ||
+  ! search_q 'sha256sum -c -' follow-server/Dockerfile ||
+  ! search_q 'fpcalc -version' follow-server/Dockerfile ||
+  ! search_q 'ffmpeg -version' follow-server/Dockerfile; then
   echo 'Docker config check failed: fpcalc and FFmpeg runtimes must be pinned and build-verified' >&2
   exit 1
 fi
 
-if rg -q '^ARG VITE_API_URL$|^ENV VITE_API_URL=' follow-admin/Dockerfile; then
+if search_q '^ARG VITE_API_URL$|^ENV VITE_API_URL=' follow-admin/Dockerfile; then
   echo 'Docker config check failed: admin Dockerfile must not embed VITE_API_URL' >&2
   exit 1
 fi
@@ -237,28 +271,29 @@ if [[ -e Caddyfile ]]; then
   exit 1
 fi
 
-if rg -q '^RUN npm (ci|run build)$' follow-admin/Dockerfile ||
-  ! rg -q 'pnpm install --frozen-lockfile' follow-admin/Dockerfile ||
-  ! rg -q 'pnpm run build' follow-admin/Dockerfile; then
+if search_q '^RUN npm (ci|run build)$' follow-admin/Dockerfile ||
+  ! search_q 'pnpm install --frozen-lockfile' follow-admin/Dockerfile ||
+  ! search_q 'pnpm run build' follow-admin/Dockerfile; then
   echo 'Docker config check failed: admin Dockerfile must build with the committed pnpm lockfile' >&2
   exit 1
 fi
 
-if ! rg -q 'client_max_body_size 500M;' follow-admin/nginx.conf ||
-  ! rg -q 'location \^~ /api/ \{' follow-admin/nginx.conf ||
-  ! rg -q 'proxy_pass http://api:5000' follow-admin/nginx.conf; then
+if ! search_q 'client_max_body_size 500M;' follow-admin/nginx.conf ||
+  ! search_q 'location \^~ /api/ \{' follow-admin/nginx.conf ||
+  ! search_q 'server api:5000 resolve;' follow-admin/nginx.conf ||
+  ! search_q 'proxy_pass http://follow_api' follow-admin/nginx.conf; then
   echo 'Docker config check failed: admin Nginx must prioritize same-origin API proxying and allow 500M uploads' >&2
   exit 1
 fi
 
-if ! rg -q '^node_modules/?$' follow-admin/.dockerignore 2>/dev/null ||
-  ! rg -q '^bin/?$' follow-server/.dockerignore 2>/dev/null ||
-  ! rg -q '^obj/?$' follow-server/.dockerignore 2>/dev/null; then
+if ! search_q '^node_modules/?$' follow-admin/.dockerignore 2>/dev/null ||
+  ! search_q '^bin/?$' follow-server/.dockerignore 2>/dev/null ||
+  ! search_q '^obj/?$' follow-server/.dockerignore 2>/dev/null; then
   echo 'Docker config check failed: Docker contexts must exclude host build artifacts' >&2
   exit 1
 fi
 
-if rg -n 'localhost:5000' \
+if search_r 'localhost:5000' \
   follow-admin/src \
   follow-admin/.env.development \
   follow-server/src/Follow.Api/Properties/launchSettings.json \
@@ -268,25 +303,25 @@ if rg -n 'localhost:5000' \
   exit 1
 fi
 
-if rg -q 'VITE_API_URL' follow-admin/.env.development follow-admin/.env.production 2>/dev/null; then
+if search_q 'VITE_API_URL' follow-admin/.env.development follow-admin/.env.production 2>/dev/null; then
   echo 'Docker config check failed: admin environment files must not define a browser API origin' >&2
   exit 1
 fi
 
-if ! rg -q "https://localhost" follow/lib/core/config/app_config.dart; then
+if ! search_q "https://localhost" follow/lib/core/config/app_config.dart; then
   echo 'Docker config check failed: Flutter production-safe default must remain HTTPS' >&2
   exit 1
 fi
 
-if ! rg -q "http://10.0.2.2:5050" follow/lib/core/config/app_config.dart ||
-  ! rg -q "http://localhost:5050" follow/lib/core/config/app_config.dart ||
-  ! rg -q 'cleartextTrafficPermitted="true"' follow/android/app/src/debug/res/xml/network_security_config.xml ||
-  ! rg -q '>10.0.2.2</domain>' follow/android/app/src/debug/res/xml/network_security_config.xml; then
+if ! search_q "http://10.0.2.2:5050" follow/lib/core/config/app_config.dart ||
+  ! search_q "http://localhost:5050" follow/lib/core/config/app_config.dart ||
+  ! search_q 'cleartextTrafficPermitted="true"' follow/android/app/src/debug/res/xml/network_security_config.xml ||
+  ! search_q '>10.0.2.2</domain>' follow/android/app/src/debug/res/xml/network_security_config.xml; then
   echo 'Docker config check failed: Android Emulator debug must use the direct loopback API exception' >&2
   exit 1
 fi
 
-if rg -q 'cleartextTrafficPermitted="true"' \
+if search_q 'cleartextTrafficPermitted="true"' \
   follow/android/app/src/main/res/xml/network_security_config.xml \
   follow/android/app/src/profile/res/xml/network_security_config.xml; then
   echo 'Docker config check failed: Android Profile and Release must remain HTTPS-only' >&2
@@ -294,7 +329,7 @@ if rg -q 'cleartextTrafficPermitted="true"' \
 fi
 
 if [[ -e scripts/prepare-android-emulator.sh ]] ||
-  rg -n 'LOCAL_CA_PEM_BASE64|configureLocalTlsTrust|localhost:8443' \
+  search_r 'LOCAL_CA_PEM_BASE64|configureLocalTlsTrust|localhost:8443' \
   follow/lib \
   follow/README.md \
   follow-server/docs/deployment-guide.md >/dev/null; then
@@ -302,21 +337,109 @@ if [[ -e scripts/prepare-android-emulator.sh ]] ||
   exit 1
 fi
 
-if rg -n 'http://10\.0\.0\.2' follow/lib >/dev/null; then
+if search_r 'http://10\.0\.0\.2' follow/lib >/dev/null; then
   echo 'Docker config check failed: Flutter code must not use the wrong emulator host alias' >&2
   exit 1
 fi
 
-if ! rg -q '"applicationUrl": "http://localhost:5050"' follow-server/src/Follow.Api/Properties/launchSettings.json; then
+if ! search_q '"applicationUrl": "http://localhost:5050"' follow-server/src/Follow.Api/Properties/launchSettings.json; then
   echo 'Docker config check failed: local API launch profile must use host port 5050' >&2
   exit 1
 fi
 
-if ! rg -q '^ADMIN_USERNAME=' .env.example ||
-  ! rg -q '^ADMIN_EMAIL=' .env.example ||
-  ! rg -q '^ADMIN_PASSWORD=' .env.example; then
+if ! search_q '^ADMIN_USERNAME=' .env.example ||
+  ! search_q '^ADMIN_EMAIL=' .env.example ||
+  ! search_q '^ADMIN_PASSWORD=' .env.example; then
   echo 'Docker config check failed: .env.example must document the administrator account' >&2
   exit 1
 fi
+
+FOLLOW_LOCAL_COMPOSE_ENV=(
+  "POSTGRES_PASSWORD=$FOLLOW_TEST_POSTGRES_PASSWORD"
+  "POSTGRES_USER=$FOLLOW_TEST_POSTGRES_USER"
+  "POSTGRES_DB=$FOLLOW_TEST_POSTGRES_DB"
+  "JWT_SECRET=$FOLLOW_TEST_JWT_SECRET"
+  "ADMIN_USERNAME=$FOLLOW_TEST_ADMIN_USERNAME"
+  "ADMIN_EMAIL=$FOLLOW_TEST_ADMIN_EMAIL"
+  "ADMIN_PASSWORD=$FOLLOW_TEST_ADMIN_PASSWORD"
+)
+
+FOLLOW_LOCAL_COMPOSE_JSON="$(
+  env "${FOLLOW_LOCAL_COMPOSE_ENV[@]}" \
+    docker compose -f docker-compose.local.yml config --format json
+)"
+
+FOLLOW_RELEASE_LOCAL_COMPOSE_JSON="$(
+  env "${FOLLOW_LOCAL_COMPOSE_ENV[@]}" \
+    "FOLLOW_IMAGE_TAG=test-tag" \
+    docker compose -f docker-compose.release.local.yml config --format json
+)"
+
+assert_local_compose() {
+  local expression="$1"
+  local message="$2"
+
+  if ! jq -e "$expression" <<<"$FOLLOW_LOCAL_COMPOSE_JSON" >/dev/null; then
+    echo "Docker local storage config check failed: $message" >&2
+    exit 1
+  fi
+}
+
+assert_release_local_compose() {
+  local expression="$1"
+  local message="$2"
+
+  if ! jq -e "$expression" <<<"$FOLLOW_RELEASE_LOCAL_COMPOSE_JSON" >/dev/null; then
+    echo "Docker release local storage config check failed: $message" >&2
+    exit 1
+  fi
+}
+
+assert_local_compose \
+  '(.services | has("minio") | not) and
+   (.services | has("api") and has("admin") and has("postgres")) and
+   .services.api.environment.Storage__Provider == "Local" and
+   .services.api.environment.Storage__LocalRoot == "/var/lib/follow/storage" and
+   (.services.api.volumes | any(.target == "/var/lib/follow/storage")) and
+   (.services.api.depends_on | has("minio") | not) and
+   .services.api.depends_on.postgres.condition == "service_healthy"' \
+  'local managed storage Compose must omit MinIO and configure Storage:Provider=Local'
+
+assert_release_local_compose \
+  '(.services | has("minio") | not) and
+   (.services | has("api") and has("admin") and has("postgres")) and
+   .services.api.environment.Storage__Provider == "Local" and
+   .services.api.environment.Storage__LocalRoot == "/var/lib/follow/storage" and
+   (.services.api.volumes | any(.target == "/var/lib/follow/storage"))' \
+  'release local managed storage Compose must omit MinIO and configure Storage:Provider=Local'
+
+for base in docker-compose.local.yml docker-compose.release.local.yml; do
+  env "${FOLLOW_LOCAL_COMPOSE_ENV[@]}" "FOLLOW_IMAGE_TAG=test-tag" \
+    "FOLLOW_MUSIC_LIBRARY_PATH=$FOLLOW_TEST_IMPORT_SOURCE_PATH" \
+    docker compose -f "$base" -f docker-compose.direct.yml config --format json | jq -e '
+      (.services | has("minio") | not) and
+      .services.api.environment.Library__Mode == "Direct" and
+      .services.api.environment.Library__DirectRoot == "/music" and
+      (.services.api.volumes | any(.target == "/music" and .read_only == true and .bind.create_host_path == false))
+    ' >/dev/null
+done
+
+env "${FOLLOW_LOCAL_COMPOSE_ENV[@]}" \
+  "FOLLOW_MUSIC_LIBRARY_PATH=$FOLLOW_TEST_IMPORT_SOURCE_PATH" \
+  docker compose \
+    -f docker-compose.local.yml \
+    -f docker-compose.direct.yml \
+    -f docker-compose.macmini.yml \
+    config --format json | jq -e '
+    (.services | has("minio") | not) and
+    .services.api.environment.Library__Mode == "Direct" and
+    .services.api.environment.Library__ComputeSha256OnScan == "true" and
+    .services.api.environment.DOTNET_GCHeapHardLimitPercent == "60" and
+    .services.api.environment.Transcoding__MaxCacheBytes == "2147483648" and
+    .services.api.environment.Transcoding__FfmpegThreads == "2" and
+    (.services.api.mem_limit | tonumber) == 1073741824 and
+    (.services.postgres.mem_limit | tonumber) == 536870912 and
+    (.services.admin.mem_limit | tonumber) == 134217728
+  ' >/dev/null
 
 echo 'Docker config checks passed.'

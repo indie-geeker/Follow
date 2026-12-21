@@ -1,3 +1,13 @@
+using System.Net;
+using System.Net.Http.Json;
+using Follow.Api.Auth;
+using Follow.Api.Endpoints;
+using Follow.Api.RateLimiting;
+using Follow.Infrastructure.Options;
+using Follow.Core.Exceptions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
 using Follow.Core.Entities;
 using Follow.Core.Interfaces;
 using Follow.Infrastructure.Data;
@@ -31,6 +41,26 @@ public class AuthSessionServiceTests
         Assert.DoesNotContain(response.RefreshToken!, Convert.ToHexString(session.RefreshTokenHash));
         Assert.Equal("Family iPhone", session.DeviceName);
         Assert.Equal("body", session.ClientType);
+    }
+
+    [Fact]
+    public async Task Login_TruncatesOversizedUserAgentWhileRejectingOversizedDeviceName()
+    {
+        await using var context = CreateContext();
+        var service = CreateService(context);
+        var longUserAgent = "  " + new string('A', 256) + new string('B', 44) + "  ";
+
+        var registered = await service.RegisterAsync(
+            new RegisterRequest("member", "member@example.com", "StrongPassword!2026", "body", "Web"),
+            longUserAgent);
+
+        var session = await context.UserSessions.SingleAsync(item => item.Id == registered.SessionId);
+        Assert.Equal(256, session.UserAgent!.Length);
+        Assert.Equal(new string('A', 256), session.UserAgent);
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.LoginAsync(
+            new LoginRequest("member@example.com", "StrongPassword!2026", "body", new string('D', 65)),
+            longUserAgent));
     }
 
     [Fact]
@@ -80,7 +110,7 @@ public class AuthSessionServiceTests
         await service.RegisterAsync(new RegisterRequest(
             "member", "member@example.com", "StrongPassword!2026"));
 
-        var error = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        var error = await Assert.ThrowsAsync<DomainUnauthorizedException>(() =>
             service.LoginAsync(new LoginRequest(identifier, password)));
 
         Assert.Equal("用户名/邮箱或密码错误", error.Message);
@@ -99,7 +129,7 @@ public class AuthSessionServiceTests
 
         Assert.Equal(registered.SessionId, refreshed.SessionId);
         Assert.NotEqual(registered.RefreshToken, refreshed.RefreshToken);
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+        await Assert.ThrowsAsync<DomainUnauthorizedException>(() =>
             service.RefreshTokenAsync(new RefreshTokenRequest(registered.RefreshToken)));
         Assert.False(await service.IsSessionActiveAsync(
             registered.User.Id,
@@ -211,6 +241,59 @@ public class AuthSessionServiceTests
             .Options;
 
         return new FollowDbContext(options);
+    }
+
+    [Theory]
+    [InlineData(false, HttpStatusCode.Forbidden)]
+    [InlineData(true, HttpStatusCode.Created)]
+    public async Task RegistrationModeControlsAnonymousResponse(bool open, HttpStatusCode expected)
+    {
+        await using var context = CreateContext();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Configuration["Auth:RegistrationMode"] = open ? "Open" : null;
+        builder.Services.AddSingleton<IAuthService>(CreateService(context));
+        builder.Services.AddSingleton<AuthCookieManager>();
+        builder.Services.AddOptions<AuthOptions>().BindConfiguration("Auth");
+        builder.Services.AddAuthorization();
+        builder.Services.AddFollowRateLimiting(builder.Configuration);
+        await using var app = builder.Build();
+        app.UseRateLimiter();
+        app.MapAuthEndpoints();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        var authConfig = await client.GetFromJsonAsync<AuthConfigDto>("/api/auth/config");
+        Assert.Equal(open, authConfig?.RegistrationEnabled);
+        using var response = await client.PostAsJsonAsync("/api/auth/register",
+            new RegisterRequest("family.member", "family@example.test", "family-password"));
+
+        Assert.Equal(expected, response.StatusCode);
+        Assert.Equal(open ? 1 : 0, await context.Users.CountAsync());
+    }
+
+    [Fact]
+    public async Task PasswordChangeRetainsCurrentSessionAndAdminResetRevokesAll()
+    {
+        await using var context = CreateContext();
+        var service = CreateService(context);
+        var initial = await service.RegisterAsync(new("family.member", "family@example.test", "first-password"));
+        var other = await service.LoginAsync(new("family.member", "first-password"));
+
+        await Assert.ThrowsAsync<DomainValidationException>(() => service.ChangePasswordAsync(
+            initial.User.Id, initial.SessionId, new("incorrect", "second-password")));
+        Assert.True(await service.IsSessionActiveAsync(initial.User.Id, other.SessionId));
+
+        await service.ChangePasswordAsync(initial.User.Id, initial.SessionId, new("first-password", "second-password"));
+        Assert.True(await service.IsSessionActiveAsync(initial.User.Id, initial.SessionId));
+        Assert.False(await service.IsSessionActiveAsync(initial.User.Id, other.SessionId));
+        await Assert.ThrowsAsync<DomainUnauthorizedException>(() => service.RefreshTokenAsync(new(other.RefreshToken)));
+        await Assert.ThrowsAsync<DomainUnauthorizedException>(() => service.LoginAsync(new("family.member", "first-password")));
+
+        Assert.True(await service.ResetMemberPasswordAsync(initial.User.Id, "third-password"));
+        Assert.False(await service.IsSessionActiveAsync(initial.User.Id, initial.SessionId));
+        await Assert.ThrowsAsync<DomainUnauthorizedException>(() => service.LoginAsync(new("family.member", "second-password")));
+        Assert.Equal(initial.User.Id, (await service.LoginAsync(new("family.member", "third-password"))).User.Id);
     }
 
     private static AuthService CreateService(FollowDbContext context)

@@ -13,6 +13,7 @@ void main() {
     id: 'current-session',
     deviceName: 'Family iPhone',
     clientType: 'Flutter',
+    ipAddress: '192.168.1.42',
     createdAt: DateTime.utc(2026, 7, 26, 10),
     lastUsedAt: DateTime.utc(2026, 7, 26, 11),
     expiresAt: DateTime.utc(2026, 8, 25, 10),
@@ -28,7 +29,7 @@ void main() {
     isCurrent: false,
   );
 
-  testWidgets('lists the current and other family devices', (tester) async {
+  testWidgets('lists the current and other family devices including IP address when present', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -44,6 +45,7 @@ void main() {
 
     expect(find.text('当前设备'), findsOneWidget);
     expect(find.text('Family iPhone'), findsOneWidget);
+    expect(find.textContaining('192.168.1.42'), findsOneWidget);
     expect(find.text('Living Room Mac'), findsOneWidget);
     expect(find.byKey(const ValueKey('revoke-other-session')), findsOneWidget);
   });
@@ -76,7 +78,9 @@ void main() {
     expect(find.text('Living Room Mac'), findsNothing);
   });
 
-  testWidgets('logout all delegates to the server callback', (tester) async {
+  testWidgets('logout all requires confirmation before calling callback', (
+    tester,
+  ) async {
     var logoutAllCalls = 0;
     await tester.pumpWidget(
       MaterialApp(
@@ -91,7 +95,20 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // Tapping opens confirmation dialog; cancelling does not trigger logout.
     await tester.tap(find.byKey(const ValueKey('logout-all-sessions')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(logoutAllCalls, 0);
+
+    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await tester.pumpAndSettle();
+    expect(logoutAllCalls, 0);
+
+    // Confirming delegates to callback.
+    await tester.tap(find.byKey(const ValueKey('logout-all-sessions')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '退出所有设备'));
     await tester.pumpAndSettle();
 
     expect(logoutAllCalls, 1);

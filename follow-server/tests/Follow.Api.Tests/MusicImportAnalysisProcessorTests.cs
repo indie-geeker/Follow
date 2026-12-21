@@ -5,6 +5,8 @@ using Follow.Core.Models;
 using Follow.Infrastructure.Data;
 using Follow.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Follow.Api.Tests;
 
@@ -27,7 +29,12 @@ public class MusicImportAnalysisProcessorTests
             BitRateKbps: 1_200, ExactDurationMilliseconds: 12_345));
         var fingerprint = new AnalysisFingerprintService(
             new AudioFingerprint(2, "1.6.1", TimeSpan.FromMilliseconds(12_345), [1, 2, 3]));
-        var processor = new MusicImportAnalysisProcessor(context, reader, metadata, fingerprint);
+        var processor = new MusicImportAnalysisProcessor(
+            context,
+            reader,
+            metadata,
+            fingerprint,
+            NullLogger<MusicImportAnalysisProcessor>.Instance);
 
         await processor.AnalyzeAsync(item.Id, LeaseOwner);
 
@@ -77,7 +84,12 @@ public class MusicImportAnalysisProcessorTests
         var metadata = new RecordingMetadataExtractor(new AudioMetadata("unused", null, null, 1, 1, "mp3"));
         var fingerprint = new AnalysisFingerprintService(
             new AudioFingerprint(2, "1.6.1", TimeSpan.FromSeconds(1), [1]));
-        var processor = new MusicImportAnalysisProcessor(context, reader, metadata, fingerprint);
+        var processor = new MusicImportAnalysisProcessor(
+            context,
+            reader,
+            metadata,
+            fingerprint,
+            NullLogger<MusicImportAnalysisProcessor>.Instance);
 
         await processor.AnalyzeAsync(item.Id, LeaseOwner);
 
@@ -85,6 +97,100 @@ public class MusicImportAnalysisProcessorTests
         Assert.Equal(0, metadata.CallCount);
         Assert.Equal(0, fingerprint.ExtractCount);
         Assert.Empty(await context.Tracks.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Analyze_TruncatesOversizedMetadataAndFormatFields()
+    {
+        await using var context = CreateContext();
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        var item = await SeedClaimedItemAsync(context, bytes.Length);
+        var snapshot = Snapshot(item);
+        var reader = new AnalysisSourceReader(bytes, snapshot);
+        var longTitle = new string('T', 600);
+        var longArtist = new string('A', 600);
+        var longAlbum = new string('L', 600);
+        var longCodec = new string('C', 64);
+        var longContainer = new string('F', 64);
+        var metadata = new RecordingMetadataExtractor(new AudioMetadata(
+            longTitle, longArtist, longAlbum, 12, 320, "flac",
+            Codec: longCodec, Container: longContainer, IsLossless: true,
+            SampleRateHz: 96_000, BitDepth: 24, Channels: 2,
+            BitRateKbps: 1_200, ExactDurationMilliseconds: 12_345));
+        var fingerprint = new AnalysisFingerprintService(
+            new AudioFingerprint(2, "1.6.1", TimeSpan.FromMilliseconds(12_345), [1, 2, 3]));
+        var processor = new MusicImportAnalysisProcessor(
+            context,
+            reader,
+            metadata,
+            fingerprint,
+            NullLogger<MusicImportAnalysisProcessor>.Instance);
+
+        await processor.AnalyzeAsync(item.Id, LeaseOwner);
+
+        var persisted = await context.MusicImportItems.AsNoTracking().SingleAsync();
+        Assert.Equal(MusicImportItemStatus.Pending, persisted.Status);
+        Assert.Equal(MusicImportItemStage.Analyzed, persisted.Stage);
+        Assert.Equal(512, persisted.ExtractedTitle!.Length);
+        Assert.Equal(512, persisted.ExtractedArtist!.Length);
+        Assert.Equal(512, persisted.ExtractedAlbum!.Length);
+        Assert.Equal(32, persisted.Codec!.Length);
+        Assert.Equal(32, persisted.Container!.Length);
+    }
+
+    [Fact]
+    public async Task Analyze_RethrowsDbUpdateConcurrencyException()
+    {
+        var options = new DbContextOptionsBuilder<FollowDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var context = new ConcurrencyFailureContext(options);
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        var item = await SeedClaimedItemAsync(context, bytes.Length);
+        context.ThrowOnNextSave = true;
+        var reader = new AnalysisSourceReader(bytes, Snapshot(item));
+        var metadata = new RecordingMetadataExtractor(new AudioMetadata("title", null, null, 12, 320, "mp3"));
+        var fingerprint = new AnalysisFingerprintService(
+            new AudioFingerprint(2, "1.6.1", TimeSpan.FromMilliseconds(12_345), [1, 2, 3]));
+        var processor = new MusicImportAnalysisProcessor(
+            context,
+            reader,
+            metadata,
+            fingerprint,
+            NullLogger<MusicImportAnalysisProcessor>.Instance);
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
+            processor.AnalyzeAsync(item.Id, LeaseOwner));
+    }
+
+    [Fact]
+    public async Task Analyze_FailureLogsExceptionAndClearsDirtyMetadataBeforeSavingFailed()
+    {
+        await using var context = CreateContext();
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        var item = await SeedClaimedItemAsync(context, bytes.Length);
+        var reader = new AnalysisSourceReader(bytes, Snapshot(item));
+        var metadata = new RecordingMetadataExtractor(new AudioMetadata(
+            new string('T', 600), "Artist", "Album", 12, 320, "flac",
+            Codec: "flac", Container: "flac", IsLossless: true,
+            ExactDurationMilliseconds: 12_345));
+        var fingerprint = new ThrowingFingerprintService(
+            new AudioFingerprintExtractionException("FINGERPRINT_PROCESS_FAILED", "fpcalc boom"));
+        var logger = new CapturingLogger<MusicImportAnalysisProcessor>();
+        var processor = new MusicImportAnalysisProcessor(
+            context,
+            reader,
+            metadata,
+            fingerprint,
+            logger);
+
+        await processor.AnalyzeAsync(item.Id, LeaseOwner);
+
+        var persisted = await context.MusicImportItems.AsNoTracking().SingleAsync();
+        Assert.Equal(MusicImportItemStatus.Failed, persisted.Status);
+        Assert.Equal("FINGERPRINT_ERROR", persisted.ErrorCode);
+        Assert.Equal(512, persisted.ExtractedTitle!.Length);
+        Assert.Contains(logger.Exceptions, ex => ex is AudioFingerprintExtractionException);
     }
 
     private static MusicImportSourceSnapshot Snapshot(MusicImportItem item) => new(
@@ -174,5 +280,48 @@ internal sealed class AnalysisFingerprintService : IAudioFingerprintService
         ExtractCount++;
         Assert.Equal(TimeSpan.FromMilliseconds(12_345), sourceDuration);
         return Task.FromResult(_fingerprint);
+    }
+}
+
+internal sealed class ConcurrencyFailureContext(DbContextOptions<FollowDbContext> options) : FollowDbContext(options)
+{
+    public bool ThrowOnNextSave { get; set; }
+
+    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        if (ThrowOnNextSave)
+        {
+            ThrowOnNextSave = false;
+            throw new DbUpdateConcurrencyException("simulated concurrent lease update");
+        }
+        return base.SaveChangesAsync(cancellationToken);
+    }
+}
+
+internal sealed class ThrowingFingerprintService(Exception exception) : IAudioFingerprintService
+{
+    public Task<AudioFingerprintCapability> CheckCapabilityAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AudioFingerprintCapability(true, "1.6.1", 2, null, null));
+
+    public Task<AudioFingerprint> ExtractAsync(Stream source, TimeSpan sourceDuration, CancellationToken cancellationToken = default) =>
+        Task.FromException<AudioFingerprint>(exception);
+}
+
+internal sealed class CapturingLogger<T> : ILogger<T>
+{
+    public List<Exception> Exceptions { get; } = [];
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        if (exception != null)
+            Exceptions.Add(exception);
     }
 }

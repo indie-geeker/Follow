@@ -1,6 +1,8 @@
 import { computed, ref } from 'vue'
+import { isAxiosError } from 'axios'
 import { defineStore } from 'pinia'
 import api from '@/api'
+import { useCapabilitiesStore } from '@/stores/capabilities'
 
 interface User {
   id: string
@@ -48,13 +50,18 @@ export const useAuthStore = defineStore('auth', () => {
   const isAdmin = computed(() => user.value?.role === 'Admin')
 
   function clearLegacyAuthStorage(): void {
-    localStorage.removeItem('token')
-    localStorage.removeItem('refreshToken')
+    try {
+      localStorage.removeItem('token')
+      localStorage.removeItem('refreshToken')
+    } catch {
+      // Ignore storage failures when browser storage is unavailable.
+    }
   }
 
   function clearSession(): void {
     user.value = null
     status.value = 'anonymous'
+    useCapabilitiesStore().reset()
   }
 
   async function revokeNonAdminSession(): Promise<void> {
@@ -112,8 +119,14 @@ export const useAuthStore = defineStore('auth', () => {
     return restorePromise
   }
 
+  function rethrowUnlessUnauthorized(error: unknown): void {
+    if (!isAxiosError(error) || error.response?.status !== 401) {
+      throw error
+    }
+  }
+
   async function logout(): Promise<void> {
-    await api.post('/api/auth/logout')
+    await api.post('/api/auth/logout').catch(rethrowUnlessUnauthorized)
     clearSession()
   }
 

@@ -24,7 +24,8 @@ public enum MusicImportDecisionKind
     KeepExistingTrack,
     TreatAsSeparateRecording,
     RejectDuplicate,
-    Defer
+    Defer,
+    Skip
 }
 
 public enum MusicImportMatchKind

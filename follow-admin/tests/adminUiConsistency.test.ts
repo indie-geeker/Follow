@@ -71,8 +71,8 @@ test('shared admin styles protect motion preferences and action target sizes', (
 })
 
 test('track play control has an accessible name', () => {
-  const source = readSource('views/music/TracksView.vue')
-  assert.match(source, /:aria-label="`播放：\$\{row\.title\}`"/)
+  const source = readSource('components/TrackActions.vue')
+  assert.match(source, /:aria-label="`播放：\$\{track\.title\}`"/)
 })
 
 test('Element Plus is registered through the scoped plugin instead of the full bundle', () => {

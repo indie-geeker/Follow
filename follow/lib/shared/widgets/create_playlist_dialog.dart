@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:follow/core/l10n/l10n.dart';
 
 typedef CreatePlaylistCallback = Future<void> Function(String name);
 
@@ -52,9 +53,10 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
       if (mounted) Navigator.of(context).pop(true);
     } catch (_) {
       if (!mounted) return;
+      final l10n = AppLocalizations.of(context);
       setState(() {
         _isSubmitting = false;
-        _errorMessage = '创建失败，请检查网络后重试';
+        _errorMessage = l10n.get('createPlaylistFailed');
       });
       _nameFocusNode.requestFocus();
     }
@@ -62,6 +64,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
@@ -116,10 +119,13 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('新建歌单', style: theme.textTheme.titleLarge),
+                            Text(
+                              l10n.get('createPlaylist'),
+                              style: theme.textTheme.titleLarge,
+                            ),
                             const SizedBox(height: 4),
                             Text(
-                              '为喜欢的音乐留一个专属位置',
+                              l10n.get('createPlaylistSubtitle'),
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: colors.onSurfaceVariant,
                               ),
@@ -129,7 +135,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                       ),
                       const SizedBox(width: 8),
                       IconButton(
-                        tooltip: '关闭',
+                        tooltip: l10n.get('close'),
                         onPressed: _isSubmitting
                             ? null
                             : () => Navigator.of(context).pop(false),
@@ -146,11 +152,11 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                     enabled: !_isSubmitting,
                     maxLength: 50,
                     textInputAction: TextInputAction.done,
-                    decoration: const InputDecoration(
-                      labelText: '歌单名称',
-                      hintText: '例如：周末公路音乐',
-                      helperText: '最多 50 个字符',
-                      prefixIcon: Icon(Icons.queue_music_rounded),
+                    decoration: InputDecoration(
+                      labelText: l10n.get('playlistNameLabel'),
+                      hintText: l10n.get('playlistNameHint'),
+                      helperText: l10n.get('playlistNameHelper'),
+                      prefixIcon: const Icon(Icons.queue_music_rounded),
                     ),
                     onChanged: (_) {
                       setState(() => _errorMessage = null);
@@ -158,7 +164,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                     onFieldSubmitted: (_) => _submit(),
                     validator: (value) {
                       if (value == null || value.trim().isEmpty) {
-                        return '请输入歌单名称';
+                        return l10n.get('playlistNameRequired');
                       }
                       return null;
                     },
@@ -204,7 +210,7 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                           onPressed: _isSubmitting
                               ? null
                               : () => Navigator.of(context).pop(false),
-                          child: const Text('取消'),
+                          child: Text(l10n.get('cancel')),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -221,7 +227,11 @@ class _CreatePlaylistDialogState extends State<CreatePlaylistDialog> {
                                   ),
                                 )
                               : const Icon(Icons.add_rounded),
-                          label: Text(_isSubmitting ? '创建中' : '创建歌单'),
+                          label: Text(
+                            _isSubmitting
+                                ? l10n.get('creating')
+                                : l10n.get('createPlaylistAction'),
+                          ),
                         ),
                       ),
                     ],

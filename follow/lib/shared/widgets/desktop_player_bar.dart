@@ -1,23 +1,27 @@
+import 'package:follow/shared/widgets/player/audio_quality_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:follow/data/providers/audio_provider.dart';
-import 'package:follow/shared/widgets/track_cover_image.dart';
-import 'package:follow/shared/widgets/player_controls.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/core/theme/player_palette_provider.dart';
 import 'package:follow/core/utils/duration_utils.dart';
+import 'package:follow/data/models/track.dart';
+import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/shared/widgets/player/player_aurora_background.dart';
+import 'package:follow/shared/widgets/player_controls.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
+import 'package:follow/shared/widgets/track_cover_image.dart';
 
 class DesktopPlayerBar extends ConsumerWidget {
-  final dynamic currentTrack;
+  final Track currentTrack;
 
   const DesktopPlayerBar({required this.currentTrack, super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final tokens = context.followTokens;
     final paletteRequest = PlayerPaletteRequest.fromTrack(
@@ -29,6 +33,8 @@ class DesktopPlayerBar extends ConsumerWidget {
         paletteAsync.value ??
         PlayerPalette.fallback(brightness: theme.brightness, tokens: tokens);
     final isPlayingAsync = ref.watch(isPlayingProvider);
+    final isBuffering = ref.watch(isBufferingProvider).value ?? false;
+    final isLyricsVisible = ref.watch(lyricsOverlayVisibleProvider);
     final audioService = ref.watch(audioPlayerServiceProvider);
 
     final isPlaying = isPlayingAsync.value ?? false;
@@ -53,15 +59,16 @@ class DesktopPlayerBar extends ConsumerWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Row(
                       children: [
-                        // Cover - tap to open lyrics overlay
+                        // Cover - tap to toggle lyrics overlay
                         TrackCoverImage(
                           track: currentTrack,
                           size: 56,
+                          memCacheWidth: 168,
                           borderRadius: BorderRadius.circular(8),
                           onTap: () {
                             ref
                                 .read(lyricsOverlayVisibleProvider.notifier)
-                                .show();
+                                .toggle();
                           },
                         ),
                         const SizedBox(width: 12),
@@ -111,6 +118,7 @@ class DesktopPlayerBar extends ConsumerWidget {
                               const PlayModeButton(size: 20),
                               const SizedBox(width: 12),
                               IconButton(
+                                tooltip: l10n.get('previousTrack'),
                                 icon: const Icon(Icons.skip_previous_rounded),
                                 iconSize: 24,
                                 visualDensity: VisualDensity.compact,
@@ -127,12 +135,14 @@ class DesktopPlayerBar extends ConsumerWidget {
                               const SizedBox(width: 4),
                               PlayPauseButton(
                                 isPlaying: isPlaying,
+                                isBuffering: isBuffering,
                                 size: 22,
                                 backgroundColor: palette.primaryControl,
                                 color: palette.onPrimaryControl,
                               ),
                               const SizedBox(width: 4),
                               IconButton(
+                                tooltip: l10n.get('nextTrack'),
                                 icon: const Icon(Icons.skip_next_rounded),
                                 iconSize: 24,
                                 visualDensity: VisualDensity.compact,
@@ -147,9 +157,6 @@ class DesktopPlayerBar extends ConsumerWidget {
                                 },
                               ),
                               const SizedBox(width: 12),
-                              // Placeholder to balance layout if needed, or remove
-                              // Original had repeat button here. Now PlayModeButton is on left.
-                              // Let's keep it balanced or just empty.
                               const SizedBox(width: 20),
                             ],
                           ),
@@ -175,12 +182,21 @@ class DesktopPlayerBar extends ConsumerWidget {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
+                        AudioQualityMenu(track: currentTrack),
                         LikeButton(track: currentTrack, size: 20),
                         const SizedBox(width: 8),
                         const PlaylistButton(size: 20),
                         const SizedBox(width: 8),
                         IconButton(
-                          icon: const Icon(Icons.lyrics),
+                          tooltip: isLyricsVisible
+                              ? l10n.get('hideLyrics')
+                              : l10n.get('showLyrics'),
+                          icon: Icon(
+                            Icons.lyrics,
+                            color: isLyricsVisible
+                                ? palette.primaryControl
+                                : null,
+                          ),
                           iconSize: 18,
                           visualDensity: VisualDensity.compact,
                           padding: EdgeInsets.zero,
@@ -191,14 +207,12 @@ class DesktopPlayerBar extends ConsumerWidget {
                           onPressed: () {
                             ref
                                 .read(lyricsOverlayVisibleProvider.notifier)
-                                .show();
+                                .toggle();
                           },
                         ),
                         const SizedBox(width: 8),
-                        const Icon(Icons.volume_up, size: 18),
-                        const SizedBox(width: 4),
                         Flexible(
-                          child: _DesktopVolumeSlider(
+                          child: _DesktopVolumeControl(
                             palette: palette,
                             audioService: audioService,
                           ),
@@ -216,7 +230,7 @@ class DesktopPlayerBar extends ConsumerWidget {
   }
 }
 
-class _DesktopPlayerProgress extends ConsumerWidget {
+class _DesktopPlayerProgress extends ConsumerStatefulWidget {
   const _DesktopPlayerProgress({
     required this.trackDurationSeconds,
     required this.palette,
@@ -228,16 +242,29 @@ class _DesktopPlayerProgress extends ConsumerWidget {
   final AudioPlayerService audioService;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_DesktopPlayerProgress> createState() =>
+      _DesktopPlayerProgressState();
+}
+
+class _DesktopPlayerProgressState
+    extends ConsumerState<_DesktopPlayerProgress> {
+  double? _dragValueMs;
+
+  @override
+  Widget build(BuildContext context) {
     final position = ref.watch(playerPositionProvider).value ?? Duration.zero;
     final streamedDuration = ref.watch(playerDurationProvider).value;
-    final trackDuration = Duration(seconds: trackDurationSeconds);
+    final trackDuration = Duration(seconds: widget.trackDurationSeconds);
     final fallbackDuration = trackDuration.inSeconds > 0
         ? trackDuration
         : const Duration(seconds: 1);
     final duration = streamedDuration == null || streamedDuration.inSeconds <= 1
         ? fallbackDuration
         : streamedDuration;
+    final maxMs = duration.inMilliseconds.toDouble();
+    final effectiveMs = (_dragValueMs ?? position.inMilliseconds.toDouble())
+        .clamp(0.0, maxMs);
+    final displayPosition = Duration(milliseconds: effectiveMs.toInt());
 
     return RepaintBoundary(
       child: Padding(
@@ -245,14 +272,14 @@ class _DesktopPlayerProgress extends ConsumerWidget {
         child: Row(
           children: [
             Text(
-              formatDuration(position),
+              formatDuration(displayPosition),
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(width: 8),
             Expanded(
               child: SliderTheme(
                 data: SliderThemeData(
-                  activeTrackColor: palette.progress,
+                  activeTrackColor: widget.palette.progress,
                   trackHeight: 2,
                   thumbShape: const RoundSliderThumbShape(
                     enabledThumbRadius: 4,
@@ -262,13 +289,19 @@ class _DesktopPlayerProgress extends ConsumerWidget {
                   ),
                 ),
                 child: Slider(
-                  value: position.inMilliseconds.toDouble().clamp(
-                    0,
-                    duration.inMilliseconds.toDouble(),
-                  ),
-                  max: duration.inMilliseconds.toDouble(),
+                  value: effectiveMs,
+                  max: maxMs,
+                  onChangeStart: (value) {
+                    setState(() => _dragValueMs = value);
+                  },
                   onChanged: (value) {
-                    audioService.seek(Duration(milliseconds: value.toInt()));
+                    setState(() => _dragValueMs = value);
+                  },
+                  onChangeEnd: (value) {
+                    setState(() => _dragValueMs = null);
+                    widget.audioService.seek(
+                      Duration(milliseconds: value.toInt()),
+                    );
                   },
                 ),
               ),
@@ -285,8 +318,8 @@ class _DesktopPlayerProgress extends ConsumerWidget {
   }
 }
 
-class _DesktopVolumeSlider extends ConsumerWidget {
-  const _DesktopVolumeSlider({
+class _DesktopVolumeControl extends ConsumerStatefulWidget {
+  const _DesktopVolumeControl({
     required this.palette,
     required this.audioService,
   });
@@ -295,25 +328,70 @@ class _DesktopVolumeSlider extends ConsumerWidget {
   final AudioPlayerService audioService;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final volume = ref.watch(playerVolumeProvider).value ?? 1.0;
+  ConsumerState<_DesktopVolumeControl> createState() =>
+      _DesktopVolumeControlState();
+}
 
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 320),
-      child: SliderTheme(
-        data: SliderThemeData(
-          activeTrackColor: palette.progress,
-          trackHeight: 2,
-          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
-          overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-        ),
-        child: Slider(
-          value: volume,
-          onChanged: (value) {
-            audioService.setVolume(value);
+class _DesktopVolumeControlState extends ConsumerState<_DesktopVolumeControl> {
+  double _lastAudibleVolume = 1.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final volume = ref.watch(playerVolumeProvider).value ?? 1.0;
+    if (volume > 0) {
+      _lastAudibleVolume = volume;
+    }
+
+    final volumeIcon = volume <= 0
+        ? Icons.volume_off_rounded
+        : volume < 0.5
+        ? Icons.volume_down_rounded
+        : Icons.volume_up_rounded;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: volume <= 0
+              ? AppLocalizations.of(context).get('unmute')
+              : AppLocalizations.of(context).get('mute'),
+          icon: Icon(volumeIcon, size: 18),
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          onPressed: () {
+            final (nextVolume, remembered) = nextMuteVolume(
+              current: volume,
+              lastAudible: _lastAudibleVolume,
+            );
+            _lastAudibleVolume = remembered;
+            widget.audioService.setVolume(nextVolume);
           },
         ),
-      ),
+        const SizedBox(width: 4),
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320),
+            child: SliderTheme(
+              data: SliderThemeData(
+                activeTrackColor: widget.palette.progress,
+                trackHeight: 2,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+              ),
+              child: Slider(
+                value: volume.clamp(0.0, 1.0),
+                onChanged: (value) {
+                  if (value > 0) {
+                    _lastAudibleVolume = value;
+                  }
+                  widget.audioService.setVolume(value);
+                },
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

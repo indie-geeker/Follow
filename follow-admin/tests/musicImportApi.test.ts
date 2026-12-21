@@ -49,6 +49,7 @@ test('music import API uses the shared same-origin client contract', async () =>
   const musicImports = createMusicImportApi(createRecordingClient(calls))
 
   await musicImports.getCapabilities()
+  await musicImports.listDirectories({ relativeDirectory: '无损/古典', page: 2, pageSize: 20 })
   await musicImports.listBatches({ page: 2, pageSize: 20, status: 'running' })
   await musicImports.createBatch({
     clientRequestId: 'request-id',
@@ -60,6 +61,10 @@ test('music import API uses the shared same-origin client contract', async () =>
 
   assert.deepEqual(calls, [
     { method: 'get', url: '/api/admin/music-imports/capabilities', config: undefined },
+    {
+      method: 'get', url: '/api/admin/music-imports/directories',
+      config: { params: { relativeDirectory: '无损/古典', page: 2, pageSize: 20 } }
+    },
     {
       method: 'get',
       url: '/api/admin/music-imports',
@@ -194,7 +199,10 @@ test('browser upload uses staging ingestion and requires a 202 review task respo
   assert.deepEqual(accepted, { batchId: 'batch-id', itemId: 'item-id', status: 'analyzing' })
   assert.equal(calls[0]?.url, '/api/admin/music-imports/uploads')
   assert.ok(calls[0]?.data instanceof FormData)
-  assert.deepEqual(calls[0]?.config, { params: { clientRequestId: 'request-id' } })
+  assert.deepEqual(calls[0]?.config, {
+    params: { clientRequestId: 'request-id' },
+    timeout: 660_000
+  })
 })
 
 test('music import API exposes every audited batch action', async () => {
@@ -221,6 +229,11 @@ test('music import actions require retryable failures in the durable batch state
   const { getAvailableMusicImportActions } = await loadMusicImportApi()
 
   assert.deepEqual(getAvailableMusicImportActions('ready', 0), ['start', 'cancel'])
+  assert.deepEqual(getAvailableMusicImportActions('analyzing', 0), ['pause', 'cancel'])
+  assert.deepEqual(getAvailableMusicImportActions('grouping', 0), ['cancel'])
+  assert.deepEqual(getAvailableMusicImportActions('awaitingReview', 0), ['cancel'])
+  assert.deepEqual(getAvailableMusicImportActions('readyToApply', 0), ['cancel'])
+  assert.deepEqual(getAvailableMusicImportActions('applying', 0), ['cancel'])
   assert.deepEqual(getAvailableMusicImportActions('running', 0), ['pause', 'cancel'])
   assert.deepEqual(getAvailableMusicImportActions('pauseRequested', 0), ['cancel'])
   assert.deepEqual(getAvailableMusicImportActions('paused', 0), ['resume', 'cancel'])

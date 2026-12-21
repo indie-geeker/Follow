@@ -128,6 +128,101 @@ public class TrackStorageConsistencyTests
     }
 
     [Fact]
+    public async Task DeleteTrack_DetachesAudioRevisionAndKeepsAuditSnapshot()
+    {
+        await using var context = CreateContext();
+        var user = new User
+        {
+            Username = "auditor",
+            Email = "auditor@example.com",
+            PasswordHash = "hash",
+            Role = UserRole.Admin
+        };
+        var track = new Track
+        {
+            Title = "Audited Track",
+            FilePath = "tracks/id/song.flac"
+        };
+        var batch = new MusicImportBatch
+        {
+            RequestedByUser = user,
+            RequestedByUserId = user.Id,
+            ClientRequestId = "audit-batch"
+        };
+        var group = new MusicImportReviewGroup
+        {
+            Batch = batch,
+            BatchId = batch.Id
+        };
+        var revision = new TrackAudioRevision
+        {
+            Track = track,
+            TrackId = track.Id,
+            OriginalTrackId = track.Id,
+            ReviewGroup = group,
+            ReviewGroupId = group.Id,
+            ActingUser = user,
+            ActingUserId = user.Id,
+            PreviousObjectPath = "tracks/id/old.mp3",
+            ReplacementObjectPath = "tracks/id/song.flac"
+        };
+        context.AddRange(user, track, batch, group, revision);
+        await context.SaveChangesAsync();
+
+        var storage = new RecordingStorageService("unused");
+        var service = CreateTrackService(context, storage);
+
+        Assert.True(await service.DeleteTrackAsync(track.Id));
+
+        Assert.Empty(await context.Tracks.ToListAsync());
+        var retained = await context.TrackAudioRevisions.SingleAsync();
+        Assert.Null(retained.TrackId);
+        Assert.Equal(track.Id, retained.OriginalTrackId);
+        Assert.Equal("tracks/id/old.mp3", retained.PreviousObjectPath);
+        Assert.Equal(track.FilePath, (await context.StorageDeletionJobs.SingleAsync()).ObjectPath);
+    }
+
+    [Fact]
+    public async Task SetTrackTags_NullChecksDeduplicatesAndFiltersMissingTags()
+    {
+        await using var context = CreateContext();
+        var track = new Track
+        {
+            Title = "Tagged Track",
+            FilePath = "tracks/id/song.mp3"
+        };
+        var existingTag = new Tag { Name = "Existing" };
+        var newTagA = new Tag { Name = "Rock" };
+        var newTagB = new Tag { Name = "Live" };
+        context.AddRange(
+            track,
+            existingTag,
+            newTagA,
+            newTagB,
+            new TrackTag { TrackId = track.Id, TagId = existingTag.Id });
+        await context.SaveChangesAsync();
+
+        var service = CreateTrackService(context, new RecordingStorageService("unused"));
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
+            service.SetTrackTagsAsync(track.Id, null!));
+
+        var missingTagId = Guid.NewGuid();
+        Assert.True(await service.SetTrackTagsAsync(
+            track.Id,
+            [newTagA.Id, newTagA.Id, newTagB.Id, missingTagId, newTagB.Id]));
+
+        var assignedTagIds = await context.TrackTags
+            .Where(tt => tt.TrackId == track.Id)
+            .Select(tt => tt.TagId)
+            .OrderBy(id => id)
+            .ToListAsync();
+        Assert.Equal(
+            new[] { newTagA.Id, newTagB.Id }.OrderBy(id => id).ToList(),
+            assignedTagIds);
+    }
+
+    [Fact]
     public async Task ArtistAndAlbumCoverReplacement_QueueOldObjects()
     {
         await using var context = CreateContext();
@@ -260,7 +355,7 @@ public class TrackStorageConsistencyTests
             "track-cover" => trackService.UploadTrackCoverAsync(
                 track.Id, new MemoryStream([1]), "new.jpg", "image/jpeg"),
             "track-lyrics" => trackService.UploadTrackLyricsAsync(
-                track.Id, new MemoryStream([1]), "new.lrc", "text/plain"),
+                track.Id, new MemoryStream("[00:01]Test lyrics"u8.ToArray()), "new.lrc", "text/plain"),
             "extracted-cover" => trackService.PersistExtractedCoverReferenceAsync(
                 track, uploadedPath),
             "artist-cover" => new ArtistService(
@@ -325,15 +420,9 @@ public class TrackStorageConsistencyTests
         RecordingStorageService storage)
     {
         var queue = new StorageDeletionQueue(context);
-        var artistService = new ArtistService(
-            context, storage, queue, NullLogger<ArtistService>.Instance);
-        var albumService = new AlbumService(
-            context, storage, queue, NullLogger<AlbumService>.Instance);
         return new TrackService(
             context,
             storage,
-            artistService,
-            albumService,
             queue,
             NullLogger<TrackService>.Instance);
     }

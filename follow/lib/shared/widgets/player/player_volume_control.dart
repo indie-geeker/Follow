@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/data/providers/audio_provider.dart';
@@ -68,7 +69,9 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
     return Row(
       children: [
         IconButton(
-          tooltip: isMuted ? '取消静音' : '静音',
+          tooltip: isMuted
+              ? AppLocalizations.of(context).get('unmute')
+              : AppLocalizations.of(context).get('mute'),
           constraints: const BoxConstraints.tightFor(width: 48, height: 48),
           icon: Icon(
             isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,

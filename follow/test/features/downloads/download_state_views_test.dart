@@ -90,6 +90,22 @@ void main() {
       expect(find.text('20%'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'downloads page wires refresh button and pull-to-refresh on downloaded tab',
+    (tester) async {
+      final downloaded = _FakeDownloadedTracks(() async => const []);
+      await _pumpDownloads(tester, downloaded);
+
+      await tester.tap(find.byTooltip('刷新'));
+      await tester.pump();
+      expect(downloaded.refreshCount, 1);
+
+      await tester.tap(find.text('已下载'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RefreshIndicator), findsOneWidget);
+    },
+  );
 }
 
 class _FakeDownloadManager extends DownloadManager {

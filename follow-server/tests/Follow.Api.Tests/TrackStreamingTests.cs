@@ -72,6 +72,53 @@ public class TrackStreamingTests
         await result.ExecuteAsync(context);
 
         Assert.Equal("image/jpeg", context.Response.ContentType);
+        Assert.Equal("nosniff", context.Response.Headers.XContentTypeOptions.ToString());
+        Assert.Equal(StorageObjectResult.DefaultCacheControl, context.Response.Headers.CacheControl.ToString());
+    }
+
+    [Theory]
+    [InlineData("\"etag\"")]
+    [InlineData("W/\"etag\"")]
+    [InlineData("*")]
+    public async Task StorageObjectResult_Returns304OnMatchingIfNoneMatchWithoutReadingObject(string ifNoneMatch)
+    {
+        var storage = new RecordingStorageService(new byte[10], "image/jpeg");
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Headers.IfNoneMatch = ifNoneMatch;
+        context.Response.Body = new MemoryStream();
+        var result = new StorageObjectResult(
+            storage,
+            "covers/id/cover.jpg",
+            "image/jpeg",
+            cacheControl: "public, max-age=86400");
+
+        await result.ExecuteAsync(context);
+
+        Assert.Equal(StatusCodes.Status304NotModified, context.Response.StatusCode);
+        Assert.Equal("nosniff", context.Response.Headers.XContentTypeOptions.ToString());
+        Assert.Equal("public, max-age=86400", context.Response.Headers.CacheControl.ToString());
+        Assert.Equal("\"etag\"", context.Response.Headers.ETag.ToString());
+        Assert.Null(storage.LastRange);
+        Assert.Empty(((MemoryStream)context.Response.Body).ToArray());
+    }
+
+    [Fact]
+    public async Task SourceStreamResult_SetsNoSniffAndReturns304OnMatchingIfNoneMatch()
+    {
+        var source = new StubPreviewSource("preview-etag");
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Headers.IfNoneMatch = "\"preview-etag\"";
+        context.Response.Body = new MemoryStream();
+        var result = new SourceStreamResult(source);
+
+        await result.ExecuteAsync(context);
+
+        Assert.Equal(StatusCodes.Status304NotModified, context.Response.StatusCode);
+        Assert.Equal("nosniff", context.Response.Headers.XContentTypeOptions.ToString());
+        Assert.Equal(StorageObjectResult.DefaultCacheControl, context.Response.Headers.CacheControl.ToString());
+        Assert.False(source.Copied);
     }
 
     [Fact]
@@ -165,6 +212,21 @@ public class TrackStreamingTests
             string? folder = null) => throw new NotSupportedException();
 
         public Task<bool> DeleteFileAsync(string filePath) => throw new NotSupportedException();
+    }
 
+    private sealed class StubPreviewSource(string etag) : IMusicImportPreviewSource
+    {
+        public long LengthBytes => 16;
+        public string ContentType => "audio/mpeg";
+        public string? ETag => etag;
+        public bool Copied { get; private set; }
+
+        public Task CopyRangeToAsync(long offset, long length, Stream destination, CancellationToken cancellationToken = default)
+        {
+            Copied = true;
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

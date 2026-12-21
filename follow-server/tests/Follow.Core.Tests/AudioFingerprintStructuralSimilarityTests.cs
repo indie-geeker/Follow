@@ -96,6 +96,27 @@ public class AudioFingerprintStructuralSimilarityTests
         Assert.Equal(AudioFingerprintMatchDisposition.Incompatible, result.Match.Disposition);
     }
 
+    [Fact]
+    public void Compare_EqualLengthShiftedByOneFrameMatchesBothCompareAndCompareForGrouping()
+    {
+        var baseFrames = Enumerable.Range(1, 60).Select(i => (uint)(i * 2654435761u)).ToArray();
+        var shiftedFrames = new uint[60];
+        shiftedFrames[0] = 0xdeadbeefu;
+        Array.Copy(baseFrames, 0, shiftedFrames, 1, 59);
+
+        var left = Fingerprint(baseFrames, durationSeconds: 180);
+        var right = Fingerprint(shiftedFrames, durationSeconds: 180);
+
+        var full = AudioFingerprintStructuralSimilarity.Compare(left, right, Options);
+        var fast = AudioFingerprintStructuralSimilarity.CompareForGrouping(left, right, Options);
+
+        Assert.Equal(AudioFingerprintMatchDisposition.Match, full.Match.Disposition);
+        Assert.Equal(-1, full.Match.OffsetFrames);
+        Assert.All(full.Measurement.SegmentSimilarities, score => Assert.Equal(1d, score));
+        Assert.Equal(AudioFingerprintMatchDisposition.Match, fast.Match.Disposition);
+        Assert.Equal(-1, fast.Match.OffsetFrames);
+    }
+
     private static AudioFingerprint Fingerprint(
         uint[] frames,
         int durationSeconds = 20,

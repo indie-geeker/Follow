@@ -13,6 +13,10 @@ class UserAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final trimmedUsername = user.username.trim();
+    final initial = trimmedUsername.isNotEmpty
+        ? trimmedUsername[0].toUpperCase()
+        : '?';
 
     return Container(
       decoration: BoxDecoration(
@@ -34,7 +38,7 @@ class UserAvatar extends StatelessWidget {
             ? context.followTokens.surface
             : theme.colorScheme.primaryContainer,
         child: Text(
-          user.username[0].toUpperCase(),
+          initial,
           style: TextStyle(
             color: isDark ? Colors.white : theme.colorScheme.onPrimaryContainer,
             fontWeight: FontWeight.bold,

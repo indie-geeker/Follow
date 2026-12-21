@@ -1,13 +1,18 @@
 import 'package:auto_route/auto_route.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/data/providers/album_provider.dart';
-import 'package:follow/data/providers/track_provider.dart';
-import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/data/providers/audio_provider.dart';
-import 'package:follow/shared/widgets/play_all_tile.dart';
+import 'package:follow/data/providers/track_provider.dart';
+import 'package:follow/router/app_router.dart';
+import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/mini_player.dart';
+import 'package:follow/shared/widgets/play_all_tile.dart';
+import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
@@ -18,92 +23,132 @@ class AlbumDetailPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
     final albumAsync = ref.watch(albumProvider(id));
     final tracksAsync = ref.watch(albumTracksProvider(id));
+    final currentTrack = ref.watch(currentTrackProvider);
+    final isMobile = !usesDesktopNavigation(MediaQuery.sizeOf(context).width);
     final theme = Theme.of(context);
+    final albumTitle = albumAsync.value?.title ?? '';
 
     return Scaffold(
+      bottomNavigationBar: isMobile && currentTrack != null
+          ? SafeArea(
+              top: false,
+              child: MiniPlayer(
+                onTap: () => context.router.push(const PlayerRoute()),
+              ),
+            )
+          : null,
       body: CustomScrollView(
         slivers: [
           SliverAppBar(
             pinned: true,
             expandedHeight: 280,
-            flexibleSpace: FlexibleSpaceBar(
-              background: albumAsync.when(
-                data: (album) {
-                  final coverUri = resolveCoverUri(album.coverUrl);
-                  return Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (coverUri != null)
-                        Image.network(
-                          coverUri.toString(),
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => Container(
-                            color: theme.colorScheme.primaryContainer,
-                            child: Icon(
-                              Icons.album,
-                              size: 120,
-                              color: theme.colorScheme.onPrimaryContainer,
-                            ),
-                          ),
+            iconTheme: const IconThemeData(color: Colors.white),
+            flexibleSpace: LayoutBuilder(
+              builder: (context, constraints) {
+                final topPadding = MediaQuery.paddingOf(context).top;
+                final collapsedThreshold = kToolbarHeight + topPadding + 24;
+                final isCollapsed =
+                    constraints.biggest.height <= collapsedThreshold;
+                return FlexibleSpaceBar(
+                  title: isCollapsed && albumTitle.isNotEmpty
+                      ? Text(
+                          albumTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white),
                         )
-                      else
-                        Container(
-                          color: theme.colorScheme.primaryContainer,
-                          child: Icon(
-                            Icons.album,
-                            size: 120,
-                            color: theme.colorScheme.onPrimaryContainer,
-                          ),
-                        ),
-                      // Gradient overlay
-                      Container(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.transparent,
-                              Colors.black.withValues(alpha: 0.7),
-                            ],
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        bottom: 16,
-                        left: 16,
-                        right: 16,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              album.title,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 24,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            if (album.artist != null)
-                              Text(
-                                album.artist!.name,
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 16,
+                      : null,
+                  background: albumAsync.when(
+                    data: (album) {
+                      final coverUri = resolveCoverUri(album.coverUrl);
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (coverUri != null)
+                            CachedNetworkImage(
+                              imageUrl: coverUri.toString(),
+                              fit: BoxFit.cover,
+                              placeholder: (_, __) => Container(
+                                color: theme.colorScheme.primaryContainer,
+                                child: Icon(
+                                  Icons.album,
+                                  size: 120,
+                                  color: theme.colorScheme.onPrimaryContainer,
                                 ),
                               ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                },
-                loading: () => Container(color: theme.colorScheme.surface),
-                error: (_, __) =>
-                    Container(color: theme.colorScheme.errorContainer),
-              ),
+                              errorWidget: (_, __, ___) => Container(
+                                color: theme.colorScheme.primaryContainer,
+                                child: Icon(
+                                  Icons.album,
+                                  size: 120,
+                                  color: theme.colorScheme.onPrimaryContainer,
+                                ),
+                              ),
+                            )
+                          else
+                            Container(
+                              color: theme.colorScheme.primaryContainer,
+                              child: Icon(
+                                Icons.album,
+                                size: 120,
+                                color: theme.colorScheme.onPrimaryContainer,
+                              ),
+                            ),
+                          // Top & bottom gradient scrim for legibility on bright covers
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                stops: const [0.0, 0.3, 0.6, 1.0],
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.45),
+                                  Colors.transparent,
+                                  Colors.transparent,
+                                  Colors.black.withValues(alpha: 0.72),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            bottom: 16,
+                            left: 16,
+                            right: 16,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  album.title,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                if (album.artist != null)
+                                  Text(
+                                    album.artist!.name,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 16,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                    loading: () => Container(color: theme.colorScheme.surface),
+                    error: (_, __) =>
+                        Container(color: theme.colorScheme.errorContainer),
+                  ),
+                );
+              },
             ),
           ),
           SliverPadding(
@@ -111,11 +156,11 @@ class AlbumDetailPage extends ConsumerWidget {
             sliver: tracksAsync.when(
               data: (tracks) {
                 if (tracks.isEmpty) {
-                  return const SliverFillRemaining(
+                  return SliverFillRemaining(
                     child: AppStateView(
                       kind: AppStateKind.emptyLibrary,
-                      title: '暂无曲目',
-                      description: '这张专辑暂时没有可播放的曲目。',
+                      title: l10n.get('noTracks'),
+                      description: l10n.get('albumNoTracksDesc'),
                     ),
                   );
                 }
@@ -144,15 +189,14 @@ class AlbumDetailPage extends ConsumerWidget {
               error: (e, _) => SliverFillRemaining(
                 child: AppStateView(
                   kind: AppStateKind.failure,
-                  title: '专辑曲目加载失败',
-                  description: '暂时无法读取这张专辑的曲目。',
-                  actionLabel: '重试',
+                  title: l10n.get('albumTracksLoadFailed'),
+                  description: l10n.get('albumTracksLoadFailedDesc'),
+                  actionLabel: l10n.get('retry'),
                   onAction: () => ref.invalidate(albumTracksProvider(id)),
                 ),
               ),
             ),
           ),
-          // Bottom padding for player bar
           const SliverPadding(padding: EdgeInsets.only(bottom: 100)),
         ],
       ),

@@ -1,9 +1,11 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
 using Follow.Shared.DTOs;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Follow.Infrastructure.Services;
 
@@ -21,33 +23,32 @@ public class UserMusicService : IUserMusicService
 
     public async Task<List<TrackDto>> GetFavoritesAsync(Guid userId)
     {
-        var favorites = await _context.Favorites
+        return await _context.Favorites
             .AsNoTracking()
             .Where(f => f.UserId == userId)
-            .Include(f => f.Track)
-                .ThenInclude(t => t.Artist)
-            .Include(f => f.Track)
-                .ThenInclude(t => t.Album)
             .OrderByDescending(f => f.CreatedAt)
             .ThenBy(f => f.Id)
+            .Select(f => new TrackDto(
+                f.Track.Id,
+                f.Track.Title,
+                f.Track.DurationSeconds,
+                f.Track.CoverUrl,
+                f.Track.LyricsUrl,
+                f.Track.BitRate,
+                f.Track.Format,
+                f.Track.Artist != null
+                    ? new ArtistDto(f.Track.Artist.Id, f.Track.Artist.Name, f.Track.Artist.CoverUrl, f.Track.Artist.Bio)
+                    : null,
+                f.Track.Album != null
+                    ? new AlbumDto(f.Track.Album.Id, f.Track.Album.Title, f.Track.Album.Year, f.Track.Album.CoverUrl, null)
+                    : null,
+                f.Track.CreatedAt, f.Track.MissingSince,
+                f.Track.AudioStorageKind == Follow.Core.Entities.AudioStorageKind.ExternalLibrary,
+                f.Track.LyricsInstrumental, f.Track.LyricsFormat,
+                f.Track.Codec, f.Track.IsLossless, f.Track.SampleRateHz, f.Track.BitDepth, f.Track.BitRateKbps,
+                TrackAudioVersion.Create(f.Track.ContentSha256, f.Track.FilePath, f.Track.FileSizeBytes, f.Track.ExternalFileModifiedAt),
+                f.Track.TrackNumber, f.Track.DiscNumber))
             .ToListAsync();
-
-        return favorites.Select(f => new TrackDto(
-            f.Track.Id,
-            f.Track.Title,
-            f.Track.DurationSeconds,
-            f.Track.CoverUrl,
-            f.Track.LyricsUrl,
-            f.Track.BitRate,
-            f.Track.Format,
-            f.Track.Artist != null 
-                ? new ArtistDto(f.Track.Artist.Id, f.Track.Artist.Name, f.Track.Artist.CoverUrl, f.Track.Artist.Bio) 
-                : null,
-            f.Track.Album != null 
-                ? new AlbumDto(f.Track.Album.Id, f.Track.Album.Title, f.Track.Album.Year, f.Track.Album.CoverUrl, null) 
-                : null,
-            f.Track.CreatedAt
-        )).ToList();
     }
 
     public async Task<bool> AddToFavoritesAsync(Guid userId, Guid trackId)
@@ -65,7 +66,14 @@ public class UserMusicService : IUserMusicService
         };
 
         _context.Favorites.Add(favorite);
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            return true;
+        }
 
         return true;
     }
@@ -92,68 +100,85 @@ public class UserMusicService : IUserMusicService
     public async Task<List<PlayHistoryItemDto>> GetPlayHistoryAsync(Guid userId, int limit = 50)
     {
         PaginationPolicy.ValidateLimit(limit);
-        var history = await _context.PlayHistories
+        return await _context.PlayHistories
             .AsNoTracking()
             .Where(h => h.UserId == userId)
-            .Include(h => h.Track)
-                .ThenInclude(t => t.Artist)
-            .Include(h => h.Track)
-                .ThenInclude(t => t.Album)
             .OrderByDescending(h => h.PlayedAt)
             .ThenBy(h => h.Id)
             .Take(limit)
+            .Select(h => new PlayHistoryItemDto(
+                new TrackDto(
+                    h.Track.Id,
+                    h.Track.Title,
+                    h.Track.DurationSeconds,
+                    h.Track.CoverUrl,
+                    h.Track.LyricsUrl,
+                    h.Track.BitRate,
+                    h.Track.Format,
+                    h.Track.Artist != null
+                        ? new ArtistDto(h.Track.Artist.Id, h.Track.Artist.Name, h.Track.Artist.CoverUrl, h.Track.Artist.Bio)
+                        : null,
+                    h.Track.Album != null
+                        ? new AlbumDto(h.Track.Album.Id, h.Track.Album.Title, h.Track.Album.Year, h.Track.Album.CoverUrl, null)
+                        : null,
+                    h.Track.CreatedAt, h.Track.MissingSince,
+                h.Track.AudioStorageKind == Follow.Core.Entities.AudioStorageKind.ExternalLibrary,
+                h.Track.LyricsInstrumental, h.Track.LyricsFormat,
+                h.Track.Codec, h.Track.IsLossless, h.Track.SampleRateHz, h.Track.BitDepth, h.Track.BitRateKbps,
+                TrackAudioVersion.Create(h.Track.ContentSha256, h.Track.FilePath, h.Track.FileSizeBytes, h.Track.ExternalFileModifiedAt),
+                h.Track.TrackNumber, h.Track.DiscNumber),
+                h.PlayedAt,
+                h.PlayDurationSeconds))
             .ToListAsync();
-
-        return history.Select(h => new PlayHistoryItemDto(
-            new TrackDto(
-                h.Track.Id,
-                h.Track.Title,
-                h.Track.DurationSeconds,
-                h.Track.CoverUrl,
-                h.Track.LyricsUrl,
-                h.Track.BitRate,
-                h.Track.Format,
-                h.Track.Artist != null 
-                    ? new ArtistDto(h.Track.Artist.Id, h.Track.Artist.Name, h.Track.Artist.CoverUrl, h.Track.Artist.Bio) 
-                    : null,
-                h.Track.Album != null 
-                    ? new AlbumDto(h.Track.Album.Id, h.Track.Album.Title, h.Track.Album.Year, h.Track.Album.CoverUrl, null) 
-                    : null,
-                h.Track.CreatedAt
-            ),
-            h.PlayedAt,
-            h.PlayDurationSeconds
-        )).ToList();
     }
 
     public async Task AddToPlayHistoryAsync(Guid userId, Guid trackId, int playDurationSeconds)
     {
-        // 1. Check if record already exists (Upsert logic)
+        if (playDurationSeconds < 0)
+            throw new DomainValidationException("播放时长不能为负数", nameof(playDurationSeconds));
+
+        var trackExists = await _context.Tracks.AsNoTracking().AnyAsync(t => t.Id == trackId);
+        if (!trackExists)
+            throw new DomainNotFoundException($"Track {trackId} not found");
+
+        // 1. Check if record already exists (Upsert logic, resilient to concurrent inserts)
+        var now = DateTime.UtcNow;
         var existingRecord = await _context.PlayHistories
             .FirstOrDefaultAsync(h => h.UserId == userId && h.TrackId == trackId);
 
         if (existingRecord != null)
         {
-            // Update existing record
-            existingRecord.PlayedAt = DateTime.UtcNow;
+            existingRecord.PlayedAt = now;
             existingRecord.PlayDurationSeconds = playDurationSeconds;
-            _context.PlayHistories.Update(existingRecord);
+            await _context.SaveChangesAsync();
         }
         else
         {
-            // Insert new record
             var history = new PlayHistory
             {
                 UserId = userId,
                 TrackId = trackId,
-                PlayedAt = DateTime.UtcNow,
+                PlayedAt = now,
                 PlayDurationSeconds = playDurationSeconds
             };
             _context.PlayHistories.Add(history);
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+            {
+                _context.ChangeTracker.Clear();
+                var concurrent = await _context.PlayHistories
+                    .FirstOrDefaultAsync(h => h.UserId == userId && h.TrackId == trackId);
+                if (concurrent != null)
+                {
+                    concurrent.PlayedAt = now;
+                    concurrent.PlayDurationSeconds = playDurationSeconds;
+                    await _context.SaveChangesAsync();
+                }
+            }
         }
-
-        // 2. Save changes first to ensure the new/updated record is persisted
-        await _context.SaveChangesAsync();
 
         // 3. Enforce Limit (300)
         // Get count

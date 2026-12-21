@@ -38,16 +38,22 @@ void main() {
   });
 
   test('all single-track entry points use mobile player navigation', () {
-    final sources = [
+    final directSources = [
       'lib/shared/widgets/smart_track_tile.dart',
-      'lib/features/search/search_page.dart',
       'lib/features/library/widgets/library_search_box.dart',
       'lib/features/downloads/downloads_page.dart',
     ].map((path) => File(path).readAsStringSync());
 
-    for (final source in sources) {
+    for (final source in directSources) {
       expect(source, contains('playTrackAndOpenPlayer('));
     }
+
+    // SearchPage delegates single-track rows to SmartTrackTile, which invokes
+    // playTrackAndOpenPlayer(...).
+    final searchSource = File(
+      'lib/features/search/search_page.dart',
+    ).readAsStringSync();
+    expect(searchSource, contains('SmartTrackTile('));
   });
 
   test('search is a guarded secondary route, not a primary tab', () {
@@ -121,7 +127,7 @@ void main() {
     ).readAsStringSync();
 
     expect(recent, contains('required this.onBrowseLibrary'));
-    expect(recent, contains("actionLabel: '进入音乐库'"));
+    expect(recent, contains("actionLabel: l10n.get('browseLibrary')"));
     expect(
       home,
       contains(

@@ -1,5 +1,6 @@
-using Follow.Core.Interfaces;
+using Follow.Api.Media;
 using Follow.Api.RateLimiting;
+using Follow.Core.Interfaces;
 using Follow.Shared.Constants;
 using Follow.Shared.DTOs;
 
@@ -69,29 +70,14 @@ public static class ArtistEndpoints
         return success ? Results.NoContent() : Results.NotFound();
     }
 
-    private static async Task<IResult> UploadCover(
+    private static Task<IResult> UploadCover(
         Guid id,
         IFormFile file,
-        IArtistService artistService)
-    {
-        if (file.Length == 0)
-            return Results.BadRequest(new { error = "No file uploaded" });
-
-        var allowedExtensions = new[] { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
-        var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
-        
-        if (!allowedExtensions.Contains(extension))
-            return Results.BadRequest(new { error = "Unsupported image format. Use JPG, PNG, WebP or GIF." });
-
-        try
-        {
-            await using var stream = file.OpenReadStream();
-            var coverUrl = await artistService.UploadArtistCoverAsync(id, stream, file.FileName, file.ContentType);
-            return Results.Ok(new { coverUrl });
-        }
-        catch (ArgumentException ex)
-        {
-            return Results.NotFound(new { error = ex.Message });
-        }
-    }
+        IArtistService artistService,
+        CancellationToken cancellationToken) =>
+        CoverUploadHelper.HandleUploadAsync(
+            file,
+            (stream, fileName, contentType) =>
+                artistService.UploadArtistCoverAsync(id, stream, fileName, contentType),
+            cancellationToken);
 }
