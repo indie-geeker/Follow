@@ -21,6 +21,7 @@ services:
       MinioSettings__SecretKey: "${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}"
       MinioSettings__BucketName: follow-music
       MinioSettings__UseSSL: "false"
+      ForwardedHeaders__ForwardLimit: "${FOLLOW_FORWARD_LIMIT:-2}"
       ForwardedHeaders__KnownNetworks__0: "${FOLLOW_TRUSTED_PROXY_NETWORK:-172.16.0.0/12}"
       Lyrics__LrcLib__Enabled: "${FOLLOW_LRCLIB_ENABLED:-false}"
       Lyrics__LrcLib__AutoFetch: "${FOLLOW_LRCLIB_AUTO_FETCH:-false}"

@@ -1,5 +1,6 @@
 using Follow.Api.Media;
 using Follow.Api.RateLimiting;
+using Follow.Api.Uploads;
 using Follow.Core.Interfaces;
 using Follow.Shared.Constants;
 using Follow.Shared.DTOs;
@@ -37,6 +38,7 @@ public static class ArtistEndpoints
             .WithDescription("Upload cover image for an artist (Admin only)")
             .RequireAuthorization(Policies.AdminOnly)
             .RequireRateLimiting(RateLimitPolicies.Upload)
+            .WithMaxRequestBodySize(UploadLimitConfiguration.CoverUploadRequestBodyBytes)
             .DisableAntiforgery();
     }
 

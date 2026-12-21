@@ -146,6 +146,9 @@ public class MusicImportFolderUploadTests
         context.FailCompletionCommitOnce = true;
         await Assert.ThrowsAsync<DbUpdateException>(() => service.CompleteFileAsync(user, upload.Id, file.Id));
 
+        // Merged staging object written before the failed commit must be compensated immediately.
+        Assert.DoesNotContain(ImportObjectPath.BuildStaging(file.Id, ".mp3"), storage.Objects.Keys);
+
         await using var verifyContext = new FollowDbContext(options);
         var persisted = await verifyContext.MusicImportUploadFiles.SingleAsync(x => x.Id == file.Id);
         Assert.Null(persisted.CompletedAt);

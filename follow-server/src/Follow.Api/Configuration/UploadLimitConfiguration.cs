@@ -8,6 +8,7 @@ public sealed record RequestBodySizeLimitMetadata(long MaxRequestBodySize);
 public static class UploadLimitConfiguration
 {
     public const long DefaultMaxRequestBodyBytes = 10L * 1024 * 1024;
+    public const long CoverUploadRequestBodyBytes = 11L * 1024 * 1024;
     public const long MaxRequestBodyBytes = 500L * 1024 * 1024;
 
     public static IServiceCollection AddFollowUploadLimits(

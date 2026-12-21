@@ -67,6 +67,7 @@ public static class TrackEndpoints
             .WithDescription("Upload cover image for a track (Admin only)")
             .RequireAuthorization(Policies.AdminOnly)
             .RequireRateLimiting(RateLimitPolicies.Upload)
+            .WithMaxRequestBodySize(UploadLimitConfiguration.CoverUploadRequestBodyBytes)
             .DisableAntiforgery();
 
         group.MapPost("/{id:guid}/lyrics", UploadLyrics)

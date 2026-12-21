@@ -501,11 +501,15 @@ class AudioPlayerService {
       ValueNotifier<({String trackId, AudioQuality quality, bool offline})?>(
         null,
       );
+  static const Duration _authRecoveryCooldown = Duration(seconds: 30);
+
   int _playbackGeneration = 0;
   int _queueSelectionVersion = 0;
   int? _activePlaybackGeneration;
   int? _inFlightPlayerLoadGeneration;
   int? _lastAuthRecoveredGeneration;
+  DateTime? _lastAuthRecoveryAt;
+  late final DateTime Function() _clock;
   String? _activeAccessToken;
   CancelToken? _activeProbeCancelToken;
   Future<void> _commitTail = Future<void>.value();
@@ -534,8 +538,10 @@ class AudioPlayerService {
     @visibleForTesting PlaybackPlayingReader? playingReader,
     @visibleForTesting PlaybackPositionReader? positionReader,
     @visibleForTesting RetryDelayMapper? retryDelayMapper,
+    @visibleForTesting DateTime Function()? clock,
   }) : _errorObserver = errorObserver,
        _playerStateStream = playerStateStream ?? const Stream.empty() {
+    _clock = clock ?? DateTime.now;
     _tokenReader = tokenReader ?? ApiClient.tokenStore.readTokens;
     _tokenRefresher = tokenRefresher ?? ApiClient.refreshAccessToken;
     _localTrackPathResolver =
@@ -872,6 +878,13 @@ class AudioPlayerService {
     _reportPlaybackFailure(error, stackTrace);
   }
 
+  bool _canRecoverFromAuthError(int generation) {
+    if (_lastAuthRecoveredGeneration != generation) return true;
+    final lastRecoveryAt = _lastAuthRecoveryAt;
+    return lastRecoveryAt != null &&
+        _clock().difference(lastRecoveryAt) >= _authRecoveryCooldown;
+  }
+
   void _handleDeferredPlaybackFailure(
     int generation,
     Object error,
@@ -883,7 +896,7 @@ class AudioPlayerService {
       return;
     }
 
-    if (isAudioAuthError(error) && _lastAuthRecoveredGeneration != generation) {
+    if (isAudioAuthError(error) && _canRecoverFromAuthError(generation)) {
       unawaited(
         _recoverFromMidPlaybackAuthError(
           generation,
@@ -903,7 +916,7 @@ class AudioPlayerService {
     final generation = _activePlaybackGeneration ?? _playbackGeneration;
     if (!_isCurrentPlayback(generation)) return;
 
-    if (isAudioAuthError(error) && _lastAuthRecoveredGeneration != generation) {
+    if (isAudioAuthError(error) && _canRecoverFromAuthError(generation)) {
       unawaited(
         _recoverFromMidPlaybackAuthError(
           generation,
@@ -927,7 +940,7 @@ class AudioPlayerService {
   }) async {
     if (_disposed ||
         !_isCurrentPlayback(generation) ||
-        _lastAuthRecoveredGeneration == generation) {
+        !_canRecoverFromAuthError(generation)) {
       return false;
     }
     final track = _ref.read(currentTrackProvider);
@@ -939,6 +952,7 @@ class AudioPlayerService {
     }
 
     _lastAuthRecoveredGeneration = generation;
+    _lastAuthRecoveryAt = _clock();
 
     AuthTokenPair? freshTokens;
     var usedRefresher = false;
@@ -971,6 +985,7 @@ class AudioPlayerService {
         : null;
     final newGeneration = _beginPlaybackRestart();
     _lastAuthRecoveredGeneration = newGeneration;
+    _lastAuthRecoveryAt = _clock();
     try {
       await _enqueuePlayerMutation(newGeneration, () async {
         await _loadTrackSource(
@@ -1582,6 +1597,7 @@ class AudioPlayerService {
 
     final currentIndex = _ref.read(currentIndexProvider);
     final insertIndex = (currentIndex + 1).clamp(0, queue.length);
+    _queueSelectionVersion++;
     _ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(null);
     _ref.read(playQueueProvider.notifier).insertAt(insertIndex, track);
     if (_ref.read(playerModeProvider) == PlayMode.shuffle) {
@@ -1601,6 +1617,7 @@ class AudioPlayerService {
     }
 
     final insertIndex = queue.length;
+    _queueSelectionVersion++;
     _ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(null);
     _ref.read(playQueueProvider.notifier).addToQueue(track);
     if (_ref.read(playerModeProvider) == PlayMode.shuffle) {
@@ -1675,69 +1692,57 @@ class AudioPlayerService {
     unawaited(_persistPlayMode(mode));
   }
 
-  Future<void> playNext() async {
+  Future<void> _navigateQueue({required int delta}) async {
     final mode = _ref.read(playerModeProvider);
     final queue = _ref.read(playQueueProvider);
     final currentIndex = _ref.read(currentIndexProvider);
 
     if (queue.isEmpty) return;
 
+    final selectionVersion = ++_queueSelectionVersion;
+    final playbackGeneration = _playbackGeneration;
     final hasMissing = queue.any(
       (track) => track.missingSince != null && !track.isDownloaded,
     );
-    final nextIndex = hasMissing
+    final targetIndex = hasMissing
         ? await _findNextPlayableQueueIndex(
             queue: queue,
             fromIndex: currentIndex,
             mode: mode,
             shuffledIndices: _ref.read(shuffledIndicesProvider),
-            delta: 1,
+            delta: delta,
           )
         : resolveAdjacentQueueIndex(
             queueLength: queue.length,
             currentIndex: currentIndex,
             mode: mode,
             shuffledIndices: _ref.read(shuffledIndicesProvider),
-            delta: 1,
+            delta: delta,
           );
-    if (nextIndex == null) return;
+    if (targetIndex == null) return;
+    if (_disposed ||
+        selectionVersion != _queueSelectionVersion ||
+        playbackGeneration != _playbackGeneration) {
+      return;
+    }
+    final currentQueue = _ref.read(playQueueProvider);
+    if (targetIndex < 0 ||
+        targetIndex >= currentQueue.length ||
+        currentQueue[targetIndex].id != queue[targetIndex].id) {
+      return;
+    }
 
-    _ref.read(currentIndexProvider.notifier).setIndex(nextIndex);
+    _ref.read(currentIndexProvider.notifier).setIndex(targetIndex);
     unawaited(_persistQueueAndIndex());
-    await _playTrackInternal(queue[nextIndex], allowMissingAutoSkip: false);
-  }
-
-  Future<void> playPrevious() async {
-    final mode = _ref.read(playerModeProvider);
-    final queue = _ref.read(playQueueProvider);
-    final currentIndex = _ref.read(currentIndexProvider);
-
-    if (queue.isEmpty) return;
-
-    final hasMissing = queue.any(
-      (track) => track.missingSince != null && !track.isDownloaded,
+    await _playTrackInternal(
+      currentQueue[targetIndex],
+      allowMissingAutoSkip: false,
     );
-    final prevIndex = hasMissing
-        ? await _findNextPlayableQueueIndex(
-            queue: queue,
-            fromIndex: currentIndex,
-            mode: mode,
-            shuffledIndices: _ref.read(shuffledIndicesProvider),
-            delta: -1,
-          )
-        : resolveAdjacentQueueIndex(
-            queueLength: queue.length,
-            currentIndex: currentIndex,
-            mode: mode,
-            shuffledIndices: _ref.read(shuffledIndicesProvider),
-            delta: -1,
-          );
-    if (prevIndex == null) return;
-
-    _ref.read(currentIndexProvider.notifier).setIndex(prevIndex);
-    unawaited(_persistQueueAndIndex());
-    await _playTrackInternal(queue[prevIndex], allowMissingAutoSkip: false);
   }
+
+  Future<void> playNext() => _navigateQueue(delta: 1);
+
+  Future<void> playPrevious() => _navigateQueue(delta: -1);
 
   Future<void> removeQueueItemAt(int index) async {
     final queue = _ref.read(playQueueProvider);
@@ -1745,6 +1750,7 @@ class AudioPlayerService {
 
     if (index < 0 || index >= queue.length) return;
 
+    _queueSelectionVersion++;
     _ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(null);
 
     _ref.read(playQueueProvider.notifier).removeFromQueue(index);
@@ -1786,6 +1792,7 @@ class AudioPlayerService {
   }
 
   Future<void> clearQueue() async {
+    _queueSelectionVersion++;
     final generation = _invalidatePlayback();
     await _enqueuePlayerMutation(generation, _stopper);
     if (!_isCurrentPlayback(generation)) return;

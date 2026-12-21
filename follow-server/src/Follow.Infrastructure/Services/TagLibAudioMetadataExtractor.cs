@@ -48,21 +48,24 @@ public sealed class TagLibAudioMetadataExtractor : IAudioMetadataExtractor
             coverData = null;
         }
 
-        var albumArtist = tagFile.Tag.AlbumArtists
-            .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate))
-            ?.Trim();
+        var albumArtist = SanitizeTagText(
+            tagFile.Tag.AlbumArtists
+                .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(SanitizeTagText(candidate))));
         var trackNumber = tagFile.Tag.Track is > 0 and <= 9999 ? (int?)tagFile.Tag.Track : null;
         var discNumber = tagFile.Tag.Disc is > 0 and <= 999 ? (int?)tagFile.Tag.Disc : null;
         var year = tagFile.Tag.Year is >= 1000 and <= 3000 ? (int?)tagFile.Tag.Year : null;
+        var sanitizedTitle = SanitizeTagText(tagFile.Tag.Title)
+            ?? SanitizeTagText(Path.GetFileNameWithoutExtension(fileName))
+            ?? "Untitled";
+        var sanitizedArtist = SanitizeTagText(
+            tagFile.Tag.Performers
+                .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(SanitizeTagText(candidate))));
+        var sanitizedAlbum = SanitizeTagText(tagFile.Tag.Album);
 
         var metadata = new AudioMetadata(
-            string.IsNullOrWhiteSpace(tagFile.Tag.Title)
-                ? Path.GetFileNameWithoutExtension(fileName)
-                : tagFile.Tag.Title.Trim(),
-            tagFile.Tag.Performers.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate))?.Trim(),
-            string.IsNullOrWhiteSpace(tagFile.Tag.Album)
-                ? null
-                : tagFile.Tag.Album.Trim(),
+            sanitizedTitle,
+            sanitizedArtist,
+            sanitizedAlbum,
             (int)Math.Ceiling(tagFile.Properties.Duration.TotalSeconds),
             tagFile.Properties.AudioBitrate,
             container,
@@ -82,6 +85,16 @@ public sealed class TagLibAudioMetadataExtractor : IAudioMetadataExtractor
             DiscNumber: discNumber,
             Year: year);
         return Task.FromResult(metadata);
+    }
+
+    private static string? SanitizeTagText(string? value, int maxLength = 512)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var cleaned = value.Contains('\0', StringComparison.Ordinal)
+            ? value.Replace("\0", string.Empty, StringComparison.Ordinal).Trim()
+            : value.Trim();
+        if (cleaned.Length == 0) return null;
+        return cleaned.Length <= maxLength ? cleaned : cleaned[..maxLength];
     }
 
     private static int? PositiveOrNull(int value) => value > 0 ? value : null;

@@ -25,6 +25,14 @@ public static class TrackLyricsAdminEndpoints
             return Results.NoContent();
         });
         group.MapPost("/lyrics/backfill", async (TrackLyricsService lyrics, CancellationToken token) =>
-            Results.Ok(new { matched = await lyrics.BackfillAsync(5, token) }));
+        {
+            var result = await lyrics.BackfillBatchAsync(5, token);
+            return Results.Ok(new
+            {
+                matched = result.Matched,
+                processed = result.Processed,
+                remaining = result.Remaining
+            });
+        });
     }
 }

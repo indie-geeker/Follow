@@ -143,7 +143,10 @@ public sealed class DirectLibrarySyncTests : IDisposable
     private static FollowDbContext MakeContext() => new(new DbContextOptionsBuilder<FollowDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 
-    private (DirectLibrarySyncService Sync, TrackService Tracks) MakeServices(FollowDbContext db, string source)
+    private (DirectLibrarySyncService Sync, TrackService Tracks) MakeServices(
+        FollowDbContext db,
+        string source,
+        IAudioMetadataExtractor? extractor = null)
     {
         var settings = new LibraryRuntimeSettings
         {
@@ -153,7 +156,7 @@ public sealed class DirectLibrarySyncTests : IDisposable
             new StorageRuntimeSettings { Provider = StorageProviderKind.Local, LocalRoot = Path.Combine(_temp, "data") },
             NullLogger<LocalFileStorageService>.Instance);
         var deletion = new StorageDeletionQueue(db);
-        return (new DirectLibrarySyncService(db, settings, new FixedMetadata(),
+        return (new DirectLibrarySyncService(db, settings, extractor ?? new FixedMetadata(),
             new EmbeddedTrackAssetWriter(storage), storage, deletion, new DirectLibrarySyncGate()),
             new TrackService(db, storage, deletion, NullLogger<TrackService>.Instance));
     }
@@ -391,6 +394,95 @@ public sealed class DirectLibrarySyncTests : IDisposable
         Assert.Single(missingList);
         Assert.Equal(1, await tracks.PurgeMissingDirectTracksAsync());
         Assert.Empty(await db.Tracks.ToListAsync());
+    }
+
+    [Fact]
+    public async Task PurgeMissingDirectTracks_EnqueuesSharedCoverOnceWhenAllTracksPurged()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_temp, "music-shared-purge"));
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "track1.flac"), [1, 2, 3]);
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "track2.flac"), [4, 5, 6]);
+        byte[] sharedCover = [0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0x33];
+
+        await using var db = MakeContext();
+        var extractor = new MapMetadata(new Dictionary<string, AudioMetadata>
+        {
+            ["track1.flac"] = new("Track 1", "Artist", null, 180, 900, "flac", sharedCover, "image/jpeg", Container: "flac"),
+            ["track2.flac"] = new("Track 2", "Artist", null, 200, 900, "flac", sharedCover, "image/jpeg", Container: "flac")
+        });
+        var (sync, tracks) = MakeServices(db, source.FullName, extractor);
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        var synced = await db.Tracks.ToListAsync();
+        Assert.Equal(2, synced.Count);
+        Assert.NotNull(synced[0].CoverUrl);
+        Assert.Equal(synced[0].CoverUrl, synced[1].CoverUrl);
+        var sharedCoverPath = synced[0].CoverUrl!;
+
+        File.Delete(Path.Combine(source.FullName, "track1.flac"));
+        File.Delete(Path.Combine(source.FullName, "track2.flac"));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true);
+
+        Assert.Equal(2, await tracks.PurgeMissingDirectTracksAsync());
+        Assert.Empty(await db.Tracks.ToListAsync());
+        var deletionJobs = await db.StorageDeletionJobs.ToListAsync();
+        Assert.Single(deletionJobs);
+        Assert.Equal(sharedCoverPath, deletionJobs[0].ObjectPath);
+    }
+
+    [Fact]
+    public async Task SyncAsync_OverwriteMetadata_EnqueuesOldSharedCoverAfterBatchCommit()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_temp, "music-shared-overwrite"));
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "track1.flac"), [1, 2, 3]);
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "track2.flac"), [4, 5, 6]);
+        byte[] coverV1 = [0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03];
+        byte[] coverV2 = [0xFF, 0xD8, 0xFF, 0xE0, 0x09, 0x08, 0x07];
+
+        await using var db = MakeContext();
+        var metadata = new Dictionary<string, AudioMetadata>
+        {
+            ["track1.flac"] = new("Track 1", "Artist", "Album", 180, 900, "flac", coverV1, "image/jpeg", Container: "flac"),
+            ["track2.flac"] = new("Track 2", "Artist", "Album", 200, 900, "flac", coverV1, "image/jpeg", Container: "flac")
+        };
+        var (sync, _) = MakeServices(db, source.FullName, new MapMetadata(metadata));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        var oldCover = (await db.Tracks.FirstAsync()).CoverUrl!;
+        Assert.Equal(oldCover, (await db.Albums.SingleAsync()).CoverUrl);
+
+        metadata["track1.flac"] = new("Track 1", "Artist", "Album", 180, 900, "flac", coverV2, "image/jpeg", Container: "flac");
+        metadata["track2.flac"] = new("Track 2", "Artist", "Album", 200, 900, "flac", coverV2, "image/jpeg", Container: "flac");
+
+        await sync.SyncAsync(LibrarySyncTrigger.Manual, overwriteMetadata: true);
+
+        var newCovers = await db.Tracks.Select(t => t.CoverUrl).Distinct().ToListAsync();
+        Assert.Single(newCovers);
+        Assert.NotEqual(oldCover, newCovers[0]);
+        Assert.Equal(newCovers[0], (await db.Albums.SingleAsync()).CoverUrl);
+        var deletionJobs = await db.StorageDeletionJobs.ToListAsync();
+        Assert.Contains(deletionJobs, job => job.ObjectPath == oldCover);
+    }
+
+    [Fact]
+    public async Task SyncAsync_SanitizesNulCharactersInMetadata()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_temp, "music-nul-tags"));
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "nul.flac"), [1, 2, 3]);
+
+        await using var db = MakeContext();
+        var extractor = new MapMetadata(new Dictionary<string, AudioMetadata>
+        {
+            ["nul.flac"] = new("Title\0WithNul", "Artist\0Name", "Album\0Title", 120, 900, "flac", Container: "flac")
+        });
+        var (sync, _) = MakeServices(db, source.FullName, extractor);
+        var run = await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        Assert.Equal("completed", run.Status);
+        var track = await db.Tracks.Include(t => t.Artist).Include(t => t.Album).SingleAsync();
+        Assert.Equal("TitleWithNul", track.Title);
+        Assert.Equal("ArtistName", track.Artist?.Name);
+        Assert.Equal("AlbumTitle", track.Album?.Title);
     }
 
     public void Dispose() => Directory.Delete(_temp, recursive: true);

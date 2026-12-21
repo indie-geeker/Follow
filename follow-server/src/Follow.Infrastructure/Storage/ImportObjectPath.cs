@@ -1,3 +1,5 @@
+using Follow.Core.Services;
+
 namespace Follow.Infrastructure.Services;
 
 public static class ImportObjectPath
@@ -58,5 +60,7 @@ public static class ImportObjectPath
     }
 
     private static bool AudioFileExtension(string extension) =>
-        extension is ".mp3" or ".flac" or ".wav" or ".aac" or ".ogg" or ".m4a";
+        extension.Length > 1 &&
+        extension.StartsWith('.') &&
+        AudioFilePolicy.TryGetCanonicalContentType($"file{extension}", out _);
 }

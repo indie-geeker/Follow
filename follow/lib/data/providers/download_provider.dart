@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/config/app_config.dart';
+import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/data/services/lyrics_service.dart';
 import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/core/network/media_url.dart';
@@ -864,10 +865,15 @@ class DownloadManager extends _$DownloadManager {
       final origin = AppConfig.apiBaseUri.origin;
       final previousPath = await resolveDownloadedTrackPath(taskId);
       LyricsPayload? lyrics;
+      var lyricsFetched = false;
       try {
-        lyrics = await LyricsService().fetchPayload(taskId);
+        lyrics = await ref
+            .read(lyricsServiceProvider)
+            .fetchPayload(taskId, forceRefresh: true);
+        lyricsFetched = true;
       } catch (_) {
-        // Audio remains available when the lyrics request fails.
+        // Audio remains available and any previously cached offline lyrics are
+        // preserved when the lyrics request transiently fails.
       }
       if (origin != AppConfig.apiBaseUri.origin ||
           !ref.mounted ||
@@ -879,6 +885,7 @@ class DownloadManager extends _$DownloadManager {
         taskInfo,
         localPath,
         lyrics,
+        lyricsFetched: lyricsFetched,
       );
       if (saved && previousPath != null && previousPath != localPath) {
         try {
@@ -958,8 +965,9 @@ class DownloadManager extends _$DownloadManager {
     String trackId,
     DownloadTaskInfo taskInfo,
     String localPath,
-    LyricsPayload? lyrics,
-  ) async {
+    LyricsPayload? lyrics, {
+    bool lyricsFetched = true,
+  }) async {
     String? relativePath;
     try {
       final documentsDir = await getApplicationDocumentsDirectory();
@@ -967,7 +975,13 @@ class DownloadManager extends _$DownloadManager {
     } catch (_) {
       relativePath = null;
     }
-    await _saveDownloadedLyricsFile(trackId, lyrics);
+    var hasLyricsFile = lyrics != null;
+    if (lyricsFetched) {
+      await _saveDownloadedLyricsFile(trackId, lyrics);
+    } else {
+      final existingEntry = await _readDownloadedEntry(trackId);
+      hasLyricsFile = existingEntry?['hasLyricsFile'] == true;
+    }
     return _updateMetadata(_downloadedMetadataKey, trackId, {
       'title': taskInfo.trackTitle,
       'durationSeconds': taskInfo.durationSeconds,
@@ -988,16 +1002,28 @@ class DownloadManager extends _$DownloadManager {
       'format': taskInfo.format,
       'downloadedQuality': taskInfo.downloadedQuality,
       'audioVersion': taskInfo.audioVersion,
-      if (lyrics != null) 'hasLyricsFile': true,
+      if (hasLyricsFile) 'hasLyricsFile': true,
       'localPath': localPath,
       if (relativePath != null) 'relativePath': relativePath,
       'downloadedAt': DateTime.now().toIso8601String(),
     });
   }
 
-  Future<void> downloadTrack(Track track) async {
+  bool _isSessionStale(int sessionGeneration, String origin) =>
+      _clearingForLogout ||
+      !ref.mounted ||
+      sessionGeneration != _sessionGeneration ||
+      origin != AppConfig.apiBaseUri.origin;
+
+  Future<void> downloadTrack(Track track) => _downloadTrackInternal(track);
+
+  Future<void> _downloadTrackInternal(
+    Track track, {
+    AudioQuality? qualityOverride,
+  }) async {
     final existing = state[track.id];
-    if (_preparingTrackIds.contains(track.id) ||
+    if (_clearingForLogout ||
+        _preparingTrackIds.contains(track.id) ||
         (existing != null &&
             (existing.status == TaskStatus.enqueued ||
                 existing.status == TaskStatus.running ||
@@ -1008,17 +1034,27 @@ class DownloadManager extends _$DownloadManager {
       return;
     }
 
+    final sessionGeneration = _sessionGeneration;
+    final origin = AppConfig.apiBaseUri.origin;
     _preparingTrackIds.add(track.id);
     try {
-      await _enqueueTrackDownload(track, resetRetryFlags: true);
+      await _enqueueTrackDownload(
+        track,
+        qualityOverride: qualityOverride,
+        resetRetryFlags: true,
+      );
     } catch (error) {
       debugPrint('Unable to prepare download for ${track.id}: $error');
-      state = {
-        ...state,
-        track.id: DownloadTaskInfo.fromTrack(track, status: TaskStatus.failed),
-      };
+      if (!_isSessionStale(sessionGeneration, origin)) {
+        state = {
+          ...state,
+          track.id: DownloadTaskInfo.fromTrack(track, status: TaskStatus.failed),
+        };
+      }
     } finally {
-      _preparingTrackIds.remove(track.id);
+      if (sessionGeneration == _sessionGeneration) {
+        _preparingTrackIds.remove(track.id);
+      }
     }
   }
 
@@ -1028,6 +1064,10 @@ class DownloadManager extends _$DownloadManager {
     AudioQuality? qualityOverride,
     required bool resetRetryFlags,
   }) async {
+    final sessionGeneration = _sessionGeneration;
+    final origin = AppConfig.apiBaseUri.origin;
+    if (_isSessionStale(sessionGeneration, origin)) return;
+
     debugPrint('Starting download for track: ${track.id} - ${track.title}');
     if (resetRetryFlags) {
       _authRetriedTrackIds.remove(track.id);
@@ -1035,18 +1075,23 @@ class DownloadManager extends _$DownloadManager {
     }
 
     var tokens = tokensOverride ?? await ApiClient.tokenStore.readTokens();
+    if (_isSessionStale(sessionGeneration, origin)) return;
     tokens ??= await ApiClient.refreshAccessToken();
+    if (_isSessionStale(sessionGeneration, origin)) return;
 
     // Get custom or default download path
     final prefs = await SharedPreferences.getInstance();
+    if (_isSessionStale(sessionGeneration, origin)) return;
     final customPath = prefs.getString(_downloadPathKey);
     final hasCustomDir =
         customPath != null && await Directory(customPath).exists();
     final downloadPath = await ref.read(downloadPathProvider.future);
+    if (_isSessionStale(sessionGeneration, origin)) return;
     final downloadDir = Directory(downloadPath);
     if (!await downloadDir.exists()) {
       await downloadDir.create(recursive: true);
     }
+    if (_isSessionStale(sessionGeneration, origin)) return;
     debugPrint('Download directory: ${downloadDir.path}');
 
     final AudioQuality requested =
@@ -1056,12 +1101,14 @@ class DownloadManager extends _$DownloadManager {
                 downloadAudioQualityProvider.future,
               )
             : AudioQuality.parse(track.downloadedQuality));
+    if (_isSessionStale(sessionGeneration, origin)) return;
     var actual = AudioQuality.original;
     String? contentType;
     if (requested != AudioQuality.original) {
       final representation = await ref
           .read(apiServiceProvider)
           .getAudioRepresentation(track.id, requested);
+      if (_isSessionStale(sessionGeneration, origin)) return;
       actual = representation.quality;
       contentType = representation.contentType;
     }
@@ -1110,9 +1157,16 @@ class DownloadManager extends _$DownloadManager {
       metaData: jsonEncode(taskInfo.toJson()),
     );
 
+    if (_isSessionStale(sessionGeneration, origin)) return;
     _tasks[track.id] = task;
     if (!await _updateMetadata(_pendingTasksKey, track.id, taskInfo.toJson())) {
+      _tasks.remove(track.id);
       throw StateError('Unable to save download metadata');
+    }
+    if (_isSessionStale(sessionGeneration, origin)) {
+      _tasks.remove(track.id);
+      await _removePendingTaskMetadata(track.id);
+      return;
     }
 
     // Update state immediately
@@ -1120,7 +1174,15 @@ class DownloadManager extends _$DownloadManager {
     debugPrint('Task enqueued in state');
 
     final result = await FileDownloader().enqueue(task);
+    if (_isSessionStale(sessionGeneration, origin)) {
+      _tasks.remove(track.id);
+      if (result) {
+        unawaited(cancelDownloaderTask(task.taskId));
+      }
+      return;
+    }
     if (!result) {
+      _tasks.remove(track.id);
       await _removePendingTaskMetadata(track.id);
       throw StateError('Unable to enqueue download');
     }
@@ -1130,12 +1192,38 @@ class DownloadManager extends _$DownloadManager {
     final current = state[taskId];
     final taskInfo = current ?? await _readPendingTaskMetadata(taskId);
     if (taskInfo == null) return;
+    final sessionGeneration = _sessionGeneration;
+    final origin = AppConfig.apiBaseUri.origin;
+    Track trackToDownload = taskInfo.toTrack();
+    AudioQuality? fallbackQuality;
     try {
       final latest = await ref.read(apiServiceProvider).getTrackById(taskId);
-      if (!ref.mounted || !identical(state[taskId], current)) return;
-      await downloadTrack(latest);
+      if (_isSessionStale(sessionGeneration, origin) ||
+          !identical(state[taskId], current)) {
+        return;
+      }
+      trackToDownload = latest;
     } catch (error) {
-      debugPrint('Unable to refresh track $taskId before retry: $error');
+      debugPrint(
+        'Unable to refresh track $taskId before retry; falling back to cached task info: $error',
+      );
+      if (_isSessionStale(sessionGeneration, origin) ||
+          !identical(state[taskId], current)) {
+        return;
+      }
+      // Preserve the cached representation quality when falling back to cached
+      // task metadata whose `format` may already reflect a transcoded profile.
+      if (taskInfo.downloadedQuality != null) {
+        fallbackQuality = AudioQuality.parse(taskInfo.downloadedQuality);
+      }
+    }
+    if (fallbackQuality != null) {
+      await _downloadTrackInternal(
+        trackToDownload,
+        qualityOverride: fallbackQuality,
+      );
+    } else {
+      await downloadTrack(trackToDownload);
     }
   }
 

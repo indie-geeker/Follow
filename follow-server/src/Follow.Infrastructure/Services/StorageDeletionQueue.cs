@@ -45,12 +45,27 @@ public sealed class StorageDeletionQueue
         string? objectPath,
         Guid? excludingTrackId = null,
         Guid? excludingAlbumId = null,
+        CancellationToken cancellationToken = default) =>
+        await TryEnqueueCoverIfUnreferencedAsync(
+            objectPath,
+            excludingTrackId.HasValue ? [excludingTrackId.Value] : null,
+            excludingAlbumId,
+            cancellationToken);
+
+    public async Task<bool> TryEnqueueCoverIfUnreferencedAsync(
+        string? objectPath,
+        IReadOnlyCollection<Guid>? excludingTrackIds,
+        Guid? excludingAlbumId = null,
         CancellationToken cancellationToken = default)
     {
         if (!IsManagedObjectPath(objectPath)) return false;
 
+        var excludedIds = excludingTrackIds is { Count: > 0 }
+            ? excludingTrackIds as HashSet<Guid> ?? [.. excludingTrackIds]
+            : null;
+
         var referencedLocallyByTrack = _context.Tracks.Local.Any(track =>
-            track.Id != excludingTrackId &&
+            (excludedIds == null || !excludedIds.Contains(track.Id)) &&
             _context.Entry(track).State != EntityState.Deleted &&
             string.Equals(track.CoverUrl, objectPath, StringComparison.Ordinal));
         if (referencedLocallyByTrack) return false;
@@ -61,12 +76,13 @@ public sealed class StorageDeletionQueue
             string.Equals(album.CoverUrl, objectPath, StringComparison.Ordinal));
         if (referencedLocallyByAlbum) return false;
 
-        var referencedInDbByTrack = await _context.Tracks
+        var dbTracksQuery = _context.Tracks
             .AsNoTracking()
-            .AnyAsync(track =>
-                track.Id != excludingTrackId &&
-                track.CoverUrl == objectPath,
-                cancellationToken);
+            .Where(track => track.CoverUrl == objectPath);
+        if (excludedIds != null)
+            dbTracksQuery = dbTracksQuery.Where(track => !excludedIds.Contains(track.Id));
+
+        var referencedInDbByTrack = await dbTracksQuery.AnyAsync(cancellationToken);
         if (referencedInDbByTrack) return false;
 
         var referencedInDbByAlbum = await _context.Albums

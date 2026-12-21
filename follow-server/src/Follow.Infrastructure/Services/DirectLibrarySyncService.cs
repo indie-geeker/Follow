@@ -344,12 +344,17 @@ public sealed class DirectLibrarySyncService
             var reclaimedIds = new HashSet<Guid>();
             var coverUrlByHash = new Dictionary<string, string>(StringComparer.Ordinal);
             var folderCoverCache = new Dictionary<string, (byte[] Data, string ContentType)?>(StringComparer.Ordinal);
+            var replacedCoverUrls = new HashSet<string>(StringComparer.Ordinal);
+            var batchFiles = new List<DiscoveredAudioFile>(CommitBatchSize);
+            var batchReclaimedIds = new List<Guid>();
+            var batchAdded = 0;
+            var batchUpdated = 0;
+            var batchMoved = 0;
+            var batchRestored = 0;
             var pendingMutations = 0;
 
-            foreach (var file in discovered)
+            async Task<bool> ProcessDiscoveredFileAsync(DiscoveredAudioFile file)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
                 if (existingByPath.TryGetValue(file.RelativePath, out var existing))
                 {
                     var unchanged = !fullRescan &&
@@ -366,108 +371,184 @@ public sealed class DirectLibrarySyncService
                             {
                                 tracked.MissingSince = null;
                                 tracked.UpdatedAt = DateTime.UtcNow;
-                                run.RestoredTracks++;
-                                pendingMutations++;
+                                batchRestored++;
+                                return true;
                             }
                         }
+                        return false;
                     }
-                    else
+
+                    var trackedExisting = await LoadTrackedTrackAsync(existing.Id, cancellationToken);
+                    if (trackedExisting == null) return false;
+                    await UpdateExistingTrackFromFileAsync(
+                        trackedExisting,
+                        file,
+                        newAssetPaths,
+                        coverUrlByHash,
+                        folderCoverCache,
+                        replacedCoverUrls,
+                        overwriteMetadata,
+                        cancellationToken);
+                    if (trackedExisting.MissingSince != null)
                     {
+                        trackedExisting.MissingSince = null;
+                        batchRestored++;
+                    }
+                    batchUpdated++;
+                    return true;
+                }
+
+                // New path: extract metadata and check if it is a moved/renamed disappeared track
+                var (metadata, sha256) = await ReadFileFactsAsync(file, cancellationToken);
+                var movedCandidate = FindMovedCandidate(
+                    disappearedCandidates,
+                    reclaimedIds,
+                    file,
+                    metadata,
+                    sha256);
+
+                if (movedCandidate != null)
+                {
+                    var movedTrack = await LoadTrackedTrackAsync(movedCandidate.Id, cancellationToken);
+                    if (movedTrack == null) return false;
+                    var wasMissing = movedTrack.MissingSince != null;
+                    await ApplyMetadataToTrackAsync(movedTrack, file, metadata, sha256, overwriteMetadata, cancellationToken);
+                    movedTrack.ExternalRelativePath = file.RelativePath;
+                    movedTrack.FilePath = BuildExternalTrackKey(file.RelativePath);
+                    movedTrack.ExternalFileModifiedAt = file.ModifiedAtUtc;
+                    movedTrack.MissingSince = null;
+                    movedTrack.UpdatedAt = DateTime.UtcNow;
+                    reclaimedIds.Add(movedTrack.Id);
+                    batchReclaimedIds.Add(movedTrack.Id);
+                    batchMoved++;
+                    if (wasMissing) batchRestored++;
+                    return true;
+                }
+
+                await CreateNewTrackFromFileAsync(file, metadata, sha256, newAssetPaths, coverUrlByHash, folderCoverCache, cancellationToken);
+                batchAdded++;
+                return true;
+            }
+
+            async Task CommitPendingBatchAsync()
+            {
+                if (pendingMutations == 0) return;
+
+                try
+                {
+                    await SaveBatchWithConcurrencyResolutionAsync(newAssetPaths, overwriteMetadata, cancellationToken);
+                    run.AddedTracks += batchAdded;
+                    run.UpdatedTracks += batchUpdated;
+                    run.MovedTracks += batchMoved;
+                    run.RestoredTracks += batchRestored;
+                    _context.ChangeTracker.Clear();
+                    await EnqueueUnreferencedReplacedCoversAsync(replacedCoverUrls, cancellationToken);
+                    await FlushRunProgressAsync(run, cancellationToken);
+                }
+                catch (DbUpdateException batchEx) when (batchFiles.Count > 1 && IsRowDataConstraintException(batchEx))
+                {
+                    _logger.LogWarning(
+                        batchEx,
+                        "Direct library sync batch commit failed for {BatchCount} file(s); retrying individually to isolate failing files",
+                        batchFiles.Count);
+                    _context.ChangeTracker.Clear();
+                    await CompensateUnreferencedAssetsAsync(newAssetPaths);
+                    newAssetPaths.Clear();
+                    coverUrlByHash.Clear();
+                    replacedCoverUrls.Clear();
+                    foreach (var reclaimedId in batchReclaimedIds)
+                        reclaimedIds.Remove(reclaimedId);
+
+                    foreach (var singleFile in batchFiles)
+                    {
+                        batchAdded = 0;
+                        batchUpdated = 0;
+                        batchMoved = 0;
+                        batchRestored = 0;
+                        batchReclaimedIds.Clear();
                         try
                         {
-                            var tracked = await LoadTrackedTrackAsync(existing.Id, cancellationToken);
-                            if (tracked != null)
+                            var mutated = await ProcessDiscoveredFileAsync(singleFile);
+                            if (mutated)
                             {
-                                await UpdateExistingTrackFromFileAsync(tracked, file, newAssetPaths, coverUrlByHash, folderCoverCache, overwriteMetadata, cancellationToken);
-                                if (tracked.MissingSince != null)
-                                {
-                                    tracked.MissingSince = null;
-                                    run.RestoredTracks++;
-                                }
-                                run.UpdatedTracks++;
-                                pendingMutations++;
+                                await SaveBatchWithConcurrencyResolutionAsync(newAssetPaths, overwriteMetadata, cancellationToken);
+                                run.AddedTracks += batchAdded;
+                                run.UpdatedTracks += batchUpdated;
+                                run.MovedTracks += batchMoved;
+                                run.RestoredTracks += batchRestored;
+                                _context.ChangeTracker.Clear();
+                                await EnqueueUnreferencedReplacedCoversAsync(replacedCoverUrls, cancellationToken);
                             }
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                         {
                             throw;
                         }
-                        catch (Exception ex)
+                        catch (Exception singleEx)
                         {
-                            RecordFileFailure(file, ex);
+                            _context.ChangeTracker.Clear();
+                            await CompensateUnreferencedAssetsAsync(newAssetPaths);
+                            newAssetPaths.Clear();
+                            coverUrlByHash.Clear();
+                            replacedCoverUrls.Clear();
+                            foreach (var reclaimedId in batchReclaimedIds)
+                                reclaimedIds.Remove(reclaimedId);
+                            RecordFileFailure(singleFile, singleEx);
                             _logger.LogWarning(
-                                ex,
-                                "Failed to update direct-library track for {RelativePath}",
-                                file.RelativePath);
+                                singleEx,
+                                "Failed to persist direct-library file {RelativePath}",
+                                singleFile.RelativePath);
                         }
+                    }
+
+                    await FlushRunProgressAsync(run, cancellationToken);
+                }
+                finally
+                {
+                    batchFiles.Clear();
+                    batchReclaimedIds.Clear();
+                    batchAdded = 0;
+                    batchUpdated = 0;
+                    batchMoved = 0;
+                    batchRestored = 0;
+                    pendingMutations = 0;
+                }
+            }
+
+            foreach (var file in discovered)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                try
+                {
+                    if (await ProcessDiscoveredFileAsync(file))
+                    {
+                        batchFiles.Add(file);
+                        pendingMutations++;
                     }
                 }
-                else
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    // New path: extract metadata and check if it is a moved/renamed disappeared track
-                    try
-                    {
-                        var (metadata, sha256) = await ReadFileFactsAsync(file, cancellationToken);
-                        var movedCandidate = FindMovedCandidate(
-                            disappearedCandidates,
-                            reclaimedIds,
-                            file,
-                            metadata,
-                            sha256);
-
-                        if (movedCandidate != null)
-                        {
-                            var movedTrack = await LoadTrackedTrackAsync(movedCandidate.Id, cancellationToken);
-                            if (movedTrack != null)
-                            {
-                                var wasMissing = movedTrack.MissingSince != null;
-                                await ApplyMetadataToTrackAsync(movedTrack, file, metadata, sha256, overwriteMetadata, cancellationToken);
-                                movedTrack.ExternalRelativePath = file.RelativePath;
-                                movedTrack.FilePath = BuildExternalTrackKey(file.RelativePath);
-                                movedTrack.ExternalFileModifiedAt = file.ModifiedAtUtc;
-                                movedTrack.MissingSince = null;
-                                movedTrack.UpdatedAt = DateTime.UtcNow;
-                                reclaimedIds.Add(movedTrack.Id);
-                                run.MovedTracks++;
-                                if (wasMissing) run.RestoredTracks++;
-                                pendingMutations++;
-                            }
-                        }
-                        else
-                        {
-                            await CreateNewTrackFromFileAsync(file, metadata, sha256, newAssetPaths, coverUrlByHash, folderCoverCache, cancellationToken);
-                            run.AddedTracks++;
-                            pendingMutations++;
-                        }
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        RecordFileFailure(file, ex);
-                        _logger.LogWarning(
-                            ex,
-                            "Failed to ingest direct-library file {RelativePath}",
-                            file.RelativePath);
-                    }
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    RecordFileFailure(file, ex);
+                    _logger.LogWarning(
+                        ex,
+                        "Failed to process direct-library file {RelativePath}",
+                        file.RelativePath);
                 }
 
                 if (pendingMutations >= CommitBatchSize)
                 {
-                    await SaveBatchWithConcurrencyResolutionAsync(newAssetPaths, overwriteMetadata, cancellationToken);
-                    _context.ChangeTracker.Clear();
-                    await FlushRunProgressAsync(run, cancellationToken);
-                    pendingMutations = 0;
+                    await CommitPendingBatchAsync();
                 }
             }
 
             if (pendingMutations > 0)
             {
-                await SaveBatchWithConcurrencyResolutionAsync(newAssetPaths, overwriteMetadata, cancellationToken);
-                _context.ChangeTracker.Clear();
-                await FlushRunProgressAsync(run, cancellationToken);
+                await CommitPendingBatchAsync();
             }
 
             var newlyMissingIds = disappearedCandidates
@@ -591,6 +672,7 @@ public sealed class DirectLibrarySyncService
                 FileNotFoundException or DirectoryNotFoundException => "扫描期间文件已移走或删除",
                 UnauthorizedAccessException => "文件无读取权限",
                 IOException => "文件读取或媒体资源保存失败",
+                DbUpdateException => "曲目索引写入失败",
                 _ => "无法解析文件标签或处理媒体资源"
             };
             failures.Add(new(file.RelativePath, reason));
@@ -903,12 +985,39 @@ public sealed class DirectLibrarySyncService
         }
     }
 
+    private async Task EnqueueUnreferencedReplacedCoversAsync(
+        HashSet<string> replacedCoverUrls,
+        CancellationToken cancellationToken)
+    {
+        if (replacedCoverUrls.Count == 0)
+            return;
+
+        var enqueuedAny = false;
+        foreach (var oldCoverUrl in replacedCoverUrls)
+        {
+            if (await _deletionQueue.TryEnqueueCoverIfUnreferencedAsync(
+                    oldCoverUrl,
+                    cancellationToken: cancellationToken))
+            {
+                enqueuedAny = true;
+            }
+        }
+
+        replacedCoverUrls.Clear();
+        if (enqueuedAny)
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+            _context.ChangeTracker.Clear();
+        }
+    }
+
     private async Task UpdateExistingTrackFromFileAsync(
         Track track,
         DiscoveredAudioFile file,
         List<string> newAssetPaths,
         Dictionary<string, string> coverUrlByHash,
         Dictionary<string, (byte[] Data, string ContentType)?> folderCoverCache,
+        HashSet<string> replacedCoverUrls,
         bool overwriteMetadata,
         CancellationToken cancellationToken)
     {
@@ -984,7 +1093,7 @@ public sealed class DirectLibrarySyncService
                 track.Album.CoverUrl = resolvedCoverUrl;
             }
             if (oldCoverUrl != null && !string.Equals(oldCoverUrl, resolvedCoverUrl, StringComparison.Ordinal))
-                await _deletionQueue.TryEnqueueCoverIfUnreferencedAsync(oldCoverUrl, excludingTrackId: track.Id, cancellationToken: cancellationToken);
+                replacedCoverUrls.Add(oldCoverUrl);
         }
 
         if (track.Album != null && track.Album.CoverUrl == null && track.CoverUrl != null)
@@ -1085,6 +1194,8 @@ public sealed class DirectLibrarySyncService
     private static readonly string[] FolderCoverBaseNames = ["cover", "folder", "front", "album"];
     private static readonly string[] FolderCoverExtensions = [".jpg", ".jpeg", ".png", ".webp"];
 
+    private const int MaxFolderCoverCacheEntries = 4;
+
     private static (byte[]? Data, string? ContentType) ResolveCoverData(
         DiscoveredAudioFile file,
         AudioMetadata metadata,
@@ -1104,6 +1215,10 @@ public sealed class DirectLibrarySyncService
 
         if (!folderCoverCache.TryGetValue(directory, out var folderCover))
         {
+            // Discovered files are sorted by relative path, so album directories are
+            // visited contiguously. Keep the raw-byte cache small to prevent OOM on large libraries.
+            if (folderCoverCache.Count >= MaxFolderCoverCacheEntries)
+                folderCoverCache.Clear();
             folderCover = TryReadFolderCover(directory);
             folderCoverCache[directory] = folderCover;
         }
@@ -1256,7 +1371,7 @@ public sealed class DirectLibrarySyncService
         string? name,
         CancellationToken cancellationToken)
     {
-        var normalized = name?.Trim();
+        var normalized = TruncateNullable(name, 512);
         if (string.IsNullOrEmpty(normalized)) return null;
 
         var local = _context.Artists.Local.FirstOrDefault(candidate =>
@@ -1280,7 +1395,7 @@ public sealed class DirectLibrarySyncService
         int? year,
         CancellationToken cancellationToken)
     {
-        var normalized = title?.Trim();
+        var normalized = TruncateNullable(title, 512);
         if (string.IsNullOrEmpty(normalized)) return null;
 
         var artistId = artist?.Id;
@@ -1309,16 +1424,45 @@ public sealed class DirectLibrarySyncService
         return album;
     }
 
+    private static bool IsRowDataConstraintException(DbUpdateException exception)
+    {
+        if (exception is DbUpdateConcurrencyException)
+            return false;
+
+        if (exception.InnerException is Npgsql.PostgresException pg)
+        {
+            var state = pg.SqlState ?? string.Empty;
+            // 22xxx: data exception (e.g. invalid UTF-8 / NUL byte / numeric overflow)
+            // 23xxx: integrity constraint violation (e.g. unique path conflict)
+            // 54000: program limit exceeded (e.g. B-tree index row size exceeded)
+            return state.StartsWith("22", StringComparison.Ordinal) ||
+                state.StartsWith("23", StringComparison.Ordinal) ||
+                string.Equals(state, "54000", StringComparison.Ordinal);
+        }
+
+        // Transient transport/connection failures must fail the sync run rather than
+        // being misclassified as per-file errors.
+        return exception.InnerException is not (Npgsql.NpgsqlException or TimeoutException or IOException);
+    }
+
     private static string BuildExternalTrackKey(string relativePath) =>
         $"external://{relativePath}";
 
-    private static string Truncate(string value, int maxLength) =>
-        value.Length <= maxLength ? value : value[..maxLength];
+    private static string Truncate(string value, int maxLength)
+    {
+        var sanitized = value.Contains('\0', StringComparison.Ordinal)
+            ? value.Replace("\0", string.Empty, StringComparison.Ordinal)
+            : value;
+        return sanitized.Length <= maxLength ? sanitized : sanitized[..maxLength];
+    }
 
     private static string? TruncateNullable(string? value, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
-        var trimmed = value.Trim();
+        var trimmed = (value.Contains('\0', StringComparison.Ordinal)
+            ? value.Replace("\0", string.Empty, StringComparison.Ordinal)
+            : value).Trim();
+        if (trimmed.Length == 0) return null;
         return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 

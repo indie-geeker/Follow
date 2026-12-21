@@ -255,6 +255,7 @@ public sealed class MusicImportFolderUploadService(
         var transferAcquired = false;
         var claimedLease = false;
         var completedPersisted = false;
+        string? writtenSourceObject = null;
         await fileLock.WaitAsync(cancellationToken);
         try
         {
@@ -274,8 +275,9 @@ public sealed class MusicImportFolderUploadService(
             deadline.CancelAfter(WriteDeadline);
             await using var source = new UploadPartReadStream(storage, parts, file.Length);
             AudioFilePolicy.TryGetCanonicalContentType(file.Item.OriginalFileName, out var contentType);
-            await storage.WriteObjectAsync(file.Item.SourceReference!, source, file.Length, contentType, deadline.Token);
-            var stored = await storage.GetObjectMetadataAsync(file.Item.SourceReference!, deadline.Token);
+            writtenSourceObject = file.Item.SourceReference!;
+            await storage.WriteObjectAsync(writtenSourceObject, source, file.Length, contentType, deadline.Token);
+            var stored = await storage.GetObjectMetadataAsync(writtenSourceObject, deadline.Token);
             if (stored == null || stored.Length != file.Length || string.IsNullOrEmpty(stored.ETag))
                 throw new IOException("合并后的文件校验失败。");
             await EnsureStillActiveAsync(userId, id, deadline.Token);
@@ -295,6 +297,11 @@ public sealed class MusicImportFolderUploadService(
         }
         catch
         {
+            if (!completedPersisted && writtenSourceObject != null)
+            {
+                var deletionQueue = new StorageDeletionQueue(context);
+                await deletionQueue.CompensateUploadAsync(storage, writtenSourceObject);
+            }
             // A lease bounds late writes after process loss. A retry waits for its expiry.
             if (claimedLease && !completedPersisted)
             {

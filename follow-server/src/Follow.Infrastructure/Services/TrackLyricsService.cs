@@ -13,6 +13,8 @@ using Microsoft.Extensions.Options;
 
 namespace Follow.Infrastructure.Services;
 
+public sealed record LyricsBackfillResult(int Matched, int Processed, int Remaining);
+
 public sealed class LyricsBackfillGate
 {
     internal SemaphoreSlim Semaphore { get; } = new(1);
@@ -60,7 +62,10 @@ public sealed class TrackLyricsService(
         await SaveAsync(track, null, null, false, token);
     }
 
-    public async Task<int> BackfillAsync(int limit, CancellationToken token)
+    public async Task<int> BackfillAsync(int limit, CancellationToken token) =>
+        (await BackfillBatchAsync(limit, token)).Matched;
+
+    public async Task<LyricsBackfillResult> BackfillBatchAsync(int limit, CancellationToken token)
     {
         if (!client.Enabled) throw new DomainConflictException("当前未启用 LRCLIB。");
         if (!await gate.Semaphore.WaitAsync(0, token))
@@ -68,10 +73,12 @@ public sealed class TrackLyricsService(
         try
         {
             var retryBefore = DateTime.UtcNow.AddDays(-Math.Clamp(options.Value.RetryNotFoundAfterDays, 1, 365));
-            var tracks = await db.Tracks.Include(row => row.Artist).Include(row => row.Album)
+            var eligibleQuery = db.Tracks
                 .Where(row => row.LyricsUrl == null && row.ArtistId != null && row.DurationSeconds > 0 &&
                     row.MissingSince == null && row.LyricsSource == null && !row.LyricsInstrumental &&
-                    (row.LyricsLastAttemptedAt == null || row.LyricsLastAttemptedAt < retryBefore))
+                    (row.LyricsLastAttemptedAt == null || row.LyricsLastAttemptedAt < retryBefore));
+            var totalEligible = await eligibleQuery.CountAsync(token);
+            var tracks = await eligibleQuery.Include(row => row.Artist).Include(row => row.Album)
                 .OrderBy(row => row.LyricsLastAttemptedAt == null ? 0 : 1).ThenBy(row => row.LyricsLastAttemptedAt)
                 .ThenBy(row => row.Id).Take(limit).ToListAsync(token);
             var matched = 0;
@@ -110,7 +117,7 @@ public sealed class TrackLyricsService(
                 if (sidecar == null && delayMs > 0 && index + 1 < tracks.Count)
                     await Task.Delay(delayMs, token);
             }
-            return matched;
+            return new LyricsBackfillResult(matched, tracks.Count, Math.Max(0, totalEligible - tracks.Count));
         }
         finally { gate.Semaphore.Release(); }
     }

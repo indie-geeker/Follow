@@ -540,4 +540,127 @@ void main() {
       expect(restored.metadataLocked, isTrue);
     },
   );
+
+  test(
+    'playNext with missing tracks aborts cleanly if queue is cleared mid-lookup',
+    () async {
+      final lookupCompleter = Completer<String?>();
+      final loadedTracks = <String>[];
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      late final AudioPlayerService service;
+      service = AudioPlayerService(
+        container.read(Provider((ref) => ref)),
+        tokenReader: () async => null,
+        tokenRefresher: () async => null,
+        localTrackPathResolver: (id) =>
+            id == 'missing-1' ? lookupCompleter.future : Future.value(null),
+        sourceLoader: (track, _) async {
+          loadedTracks.add(track.id);
+        },
+        playbackStarter: () async {},
+        seeker: (_) async {},
+        stopper: () async {},
+        playerDisposer: () async {},
+        historyWriter: (_) async {},
+      );
+      addTearDown(service.dispose);
+
+      const first = Track(id: 'ok-1', title: 'First');
+      final missing = Track(
+        id: 'missing-1',
+        title: 'Missing',
+        missingSince: DateTime.utc(2026, 1, 1),
+      );
+      const third = Track(id: 'ok-3', title: 'Third');
+      container.read(playQueueProvider.notifier).setQueue([
+        first,
+        missing,
+        third,
+      ]);
+      container.read(currentIndexProvider.notifier).setIndex(0);
+      container.read(currentTrackProvider.notifier).setTrack(first);
+
+      final pendingNext = service.playNext();
+      await service.clearQueue();
+      lookupCompleter.complete(null);
+      await pendingNext;
+      await _flush();
+
+      expect(loadedTracks, isEmpty);
+      expect(container.read(playQueueProvider), isEmpty);
+      expect(container.read(currentTrackProvider), isNull);
+    },
+  );
+
+  test(
+    'mid-playback 401 recovery works again after cooldown on long playback',
+    () async {
+      final stateController = StreamController<PlayerState>.broadcast();
+      addTearDown(stateController.close);
+
+      var now = DateTime.utc(2026, 1, 1, 12, 0, 0);
+      var refreshCount = 0;
+      var currentToken = 'token-1';
+      final loadedTokens = <String?>[];
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final service = AudioPlayerService(
+        container.read(Provider((ref) => ref)),
+        tokenReader: () async => AuthTokenPair(
+          accessToken: currentToken,
+          refreshToken: 'refresh-1',
+        ),
+        tokenRefresher: () async {
+          refreshCount++;
+          currentToken = 'token-${refreshCount + 1}';
+          return AuthTokenPair(
+            accessToken: currentToken,
+            refreshToken: 'refresh-${refreshCount + 1}',
+          );
+        },
+        localTrackPathResolver: (_) async => null,
+        remoteSourceSetter: (_, tokens, __) async {
+          loadedTokens.add(tokens?.accessToken);
+        },
+        playbackStarter: () async {},
+        seeker: (_) async {},
+        stopper: () async {},
+        playerDisposer: () async {},
+        historyWriter: (_) async {},
+        playerStateStream: stateController.stream,
+        playingReader: () => true,
+        positionReader: () => const Duration(minutes: 5),
+        clock: () => now,
+      );
+      addTearDown(service.dispose);
+
+      const track = Track(id: 'long-mix', title: 'Long Mix');
+      await service.playTrack(track);
+      await _flush();
+      expect(loadedTokens, ['token-1']);
+
+      // First token expiry at t=60m -> recovers to token-2.
+      now = now.add(const Duration(minutes: 60));
+      stateController.addError(
+        PlayerException(401, '401 Unauthorized', null),
+      );
+      await _flush();
+      expect(refreshCount, 1);
+      expect(loadedTokens, ['token-1', 'token-2']);
+
+      // Second token expiry at t=120m -> recovers to token-3 after cooldown.
+      now = now.add(const Duration(minutes: 60));
+      stateController.addError(
+        PlayerException(401, '401 Unauthorized', null),
+      );
+      await _flush();
+      expect(refreshCount, 2);
+      expect(loadedTokens, ['token-1', 'token-2', 'token-3']);
+      expect(container.read(playbackFailureProvider), isNull);
+    },
+  );
 }

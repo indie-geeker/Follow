@@ -36,6 +36,7 @@ services:
       MinioSettings__UseSSL: "false"
       # Trust the internal Docker web network so host Nginx (BT Panel) X-Forwarded-For/Proto
       # forwarded via the admin container preserves real client IPs for rate limiting & sessions.
+      ForwardedHeaders__ForwardLimit: "${FOLLOW_FORWARD_LIMIT:-2}"
       ForwardedHeaders__KnownNetworks__0: "${FOLLOW_TRUSTED_PROXY_NETWORK:-172.16.0.0/12}"
       Lyrics__LrcLib__Enabled: "${FOLLOW_LRCLIB_ENABLED:-false}"
       Lyrics__LrcLib__AutoFetch: "${FOLLOW_LRCLIB_AUTO_FETCH:-false}"

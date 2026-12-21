@@ -16,16 +16,13 @@ class TracksNotifier extends _$TracksNotifier {
 
   @override
   Future<List<Track>> build() async {
-    _generation++;
+    final generation = ++_generation;
     _currentPage = 1;
     _hasMore = true;
     _isLoadingMore = false;
     _hasLoadMoreError = false;
-    return _fetchTracks(page: 1);
-  }
-
-  Future<List<Track>> _fetchTracks({required int page}) async {
-    final response = await ref.read(apiServiceProvider).getTracks(page: page);
+    final response = await ref.read(apiServiceProvider).getTracks(page: 1);
+    if (!ref.mounted || generation != _generation) return response.tracks;
     _currentPage = response.page;
     _hasMore = response.page < response.totalPages;
     return response.tracks;
@@ -40,10 +37,14 @@ class TracksNotifier extends _$TracksNotifier {
     _hasLoadMoreError = false;
     try {
       final nextPage = _currentPage + 1;
-      final newTracks = await _fetchTracks(page: nextPage);
+      final response = await ref
+          .read(apiServiceProvider)
+          .getTracks(page: nextPage);
       if (!ref.mounted || generation != _generation) return;
+      _currentPage = response.page;
+      _hasMore = response.page < response.totalPages;
       final current = state.value ?? const <Track>[];
-      state = AsyncValue.data([...current, ...newTracks]);
+      state = AsyncValue.data([...current, ...response.tracks]);
     } catch (_) {
       if (!ref.mounted || generation != _generation) return;
       _hasLoadMoreError = true;
@@ -66,7 +67,13 @@ class TracksNotifier extends _$TracksNotifier {
     _isLoadingMore = false;
     _hasLoadMoreError = false;
     state = const AsyncValue.loading();
-    final result = await AsyncValue.guard(() => _fetchTracks(page: 1));
+    final result = await AsyncValue.guard(() async {
+      final response = await ref.read(apiServiceProvider).getTracks(page: 1);
+      if (!ref.mounted || generation != _generation) return response.tracks;
+      _currentPage = response.page;
+      _hasMore = response.page < response.totalPages;
+      return response.tracks;
+    });
     if (!ref.mounted || generation != _generation) return;
     state = result;
   }

@@ -175,18 +175,22 @@ public class TrackService : ITrackService
             if (batch.Count == 0)
                 break;
 
+            var batchIds = batch.Select(t => t.Id).ToHashSet();
+            var candidateCovers = new HashSet<string>(StringComparer.Ordinal);
             foreach (var track in batch)
             {
                 // ExternalLibrary source files are read-only and never queued for deletion.
                 _context.Tracks.Remove(track);
                 _deletionQueue.TryEnqueue(track.LyricsUrl);
+                if (!string.IsNullOrWhiteSpace(track.CoverUrl))
+                    candidateCovers.Add(track.CoverUrl);
             }
 
-            foreach (var track in batch)
+            foreach (var coverUrl in candidateCovers)
             {
                 await _deletionQueue.TryEnqueueCoverIfUnreferencedAsync(
-                    track.CoverUrl,
-                    excludingTrackId: track.Id,
+                    coverUrl,
+                    excludingTrackIds: batchIds,
                     cancellationToken: cancellationToken);
             }
 

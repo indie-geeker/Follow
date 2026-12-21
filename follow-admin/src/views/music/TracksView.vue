@@ -414,8 +414,16 @@ const backfillingLyrics = ref(false)
 async function backfillLyrics() {
   backfillingLyrics.value = true
   try {
-    const { data } = await api.post<{ matched: number }>('/api/admin/tracks/lyrics/backfill', undefined, { timeout: 120_000 })
-    ElMessage.success(`本批补全 ${data.matched} 首曲目`)
+    const { data } = await api.post<{ matched: number; processed?: number; remaining?: number }>('/api/admin/tracks/lyrics/backfill', undefined, { timeout: 120_000 })
+    const processed = data.processed ?? data.matched
+    const remaining = data.remaining ?? 0
+    if (processed === 0) {
+      ElMessage.info('当前没有待补全歌词的曲目')
+    } else if (remaining > 0) {
+      ElMessage.success(`本批扫描 ${processed} 首，匹配 ${data.matched} 首，剩余 ${remaining} 首可再次点击补全`)
+    } else {
+      ElMessage.success(`本批扫描 ${processed} 首，匹配 ${data.matched} 首，已全部处理完成`)
+    }
     await loadTracks()
   } catch (err) {
     ElMessage.error(getApiErrorMessage(err, '补全歌词失败'))

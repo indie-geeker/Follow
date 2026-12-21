@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -58,6 +60,72 @@ void main() {
     ]);
     expect(api.artistPages, [1, 2, 3]);
   });
+
+  test('stale loadMore completing after refresh does not corrupt _currentPage', () async {
+    final page2Completer = Completer<TrackListResponse>();
+    final api = _RaceTrackApi(page2Completer: page2Completer);
+    final container = ProviderContainer(
+      overrides: [apiServiceProvider.overrideWithValue(api)],
+    );
+    addTearDown(container.dispose);
+    final subscription = container.listen(tracksProvider, (_, __) {});
+    addTearDown(subscription.close);
+
+    expect((await container.read(tracksProvider.future)).map((t) => t.id), ['p1']);
+
+    // Start loadMore (page 2) which stays in flight.
+    final staleLoadMore = container.read(tracksProvider.notifier).loadMore();
+
+    // Refresh resets to page 1 while page 2 is still in flight.
+    await container.read(tracksProvider.notifier).refresh();
+
+    // Now the stale page 2 response arrives late.
+    page2Completer.complete(
+      TrackListResponse(
+        tracks: const [Track(id: 'stale-p2', title: 'Stale P2')],
+        totalCount: 3,
+        page: 2,
+        pageSize: 20,
+        totalPages: 3,
+      ),
+    );
+    await staleLoadMore;
+
+    // Next loadMore after refresh must request page 2 (not skip to page 3).
+    api.resolvePage2Immediately = true;
+    await container.read(tracksProvider.notifier).loadMore();
+    expect(api.requestedPages, [1, 2, 1, 2]);
+    expect(container.read(tracksProvider).value?.map((t) => t.id), ['p1', 'p2']);
+  });
+}
+
+class _RaceTrackApi extends ApiService {
+  _RaceTrackApi({required this.page2Completer}) : super(dio: Dio());
+
+  final Completer<TrackListResponse> page2Completer;
+  bool resolvePage2Immediately = false;
+  final requestedPages = <int>[];
+
+  @override
+  Future<TrackListResponse> getTracks({
+    int page = 1,
+    int pageSize = 20,
+    String? search,
+    String? artistId,
+    String? albumId,
+  }) async {
+    requestedPages.add(page);
+    if (page == 2 && !resolvePage2Immediately) {
+      return page2Completer.future;
+    }
+    return TrackListResponse(
+      tracks: [Track(id: 'p$page', title: 'Page $page')],
+      totalCount: 3,
+      page: page,
+      pageSize: pageSize,
+      totalPages: 3,
+    );
+  }
 }
 
 class _MultiPageCollectionTrackApi extends ApiService {
