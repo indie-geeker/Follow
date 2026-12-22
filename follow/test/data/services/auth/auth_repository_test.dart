@@ -34,20 +34,75 @@ void main() {
     },
   );
 
-  test('registration requests body tokens and identifies the device', () async {
-    final api = _FakeAuthApi();
-    final tokenStore = _MemoryTokenStore();
-    final repository = AuthRepository(
-      api: api,
-      tokenStore: tokenStore,
-      deviceName: 'Follow Mac',
-    );
+  test(
+    'deleteAccount confirms with server before clearing local tokens and account state',
+    () async {
+      final events = <String>[];
+      final api = _FakeAuthApi(events: events);
+      final tokenStore = _MemoryTokenStore(events: events)
+        ..tokens = const AuthTokenPair(
+          accessToken: 'access-token',
+          refreshToken: 'refresh-token',
+        );
+      final repository = AuthRepository(
+        api: api,
+        tokenStore: tokenStore,
+        deviceName: 'Follow Mac',
+        clearAccountState: () async => events.add('account-state-cleared'),
+      );
 
-    await repository.register('family', 'family@example.com', 'secret');
+      final result = await repository.deleteAccount('secret');
 
-    expect(api.registerRequest?.tokenTransport, 'body');
-    expect(api.registerRequest?.deviceName, 'Follow Mac');
-  });
+      expect(result, AccountDeletionResult.complete);
+      expect(api.deletedPassword, 'secret');
+      expect(events, [
+        'server-delete-account',
+        'tokens-cleared',
+        'account-state-cleared',
+      ]);
+    },
+  );
+
+  test(
+    'deleteAccount preserves local session when current password is invalid',
+    () async {
+      final events = <String>[];
+      final tokenStore = _MemoryTokenStore(events: events)
+        ..tokens = const AuthTokenPair(
+          accessToken: 'access-token',
+          refreshToken: 'refresh-token',
+        );
+      final api = _FakeAuthApi(
+        events: events,
+        deleteAccountError: DioException(
+          requestOptions: RequestOptions(path: '/api/auth/account'),
+          response: Response<dynamic>(
+            requestOptions: RequestOptions(path: '/api/auth/account'),
+            statusCode: 401,
+            data: {'errorCode': 'current_password_invalid'},
+          ),
+          type: DioExceptionType.badResponse,
+        ),
+      );
+      final repository = AuthRepository(
+        api: api,
+        tokenStore: tokenStore,
+        deviceName: 'Follow Mac',
+      );
+
+      await expectLater(
+        repository.deleteAccount('wrong'),
+        throwsA(
+          isA<AccountDeletionException>().having(
+            (e) => e.failure,
+            'failure',
+            AccountDeletionFailure.invalidPassword,
+          ),
+        ),
+      );
+      expect(tokenStore.tokens, isNotNull);
+    },
+  );
 
   test(
     'logout calls the server before clearing tokens and account state',
@@ -230,19 +285,22 @@ class _FakeAuthApi implements AuthApi {
     Object? logoutError,
     Future<void> Function()? beforeLogoutError,
     Object? currentUserError,
+    Object? deleteAccountError,
   }) : _events = events,
        _failLogout = failLogout,
        _logoutError = logoutError,
        _beforeLogoutError = beforeLogoutError,
-       _currentUserError = currentUserError;
+       _currentUserError = currentUserError,
+       _deleteAccountError = deleteAccountError;
 
   final List<String>? _events;
   final bool _failLogout;
   final Object? _logoutError;
   final Future<void> Function()? _beforeLogoutError;
   final Object? _currentUserError;
+  final Object? _deleteAccountError;
   LoginRequest? loginRequest;
-  RegisterRequest? registerRequest;
+  String? deletedPassword;
   int currentUserCalls = 0;
 
   static final user = User(
@@ -284,9 +342,10 @@ class _FakeAuthApi implements AuthApi {
   }
 
   @override
-  Future<AuthResponse> register(RegisterRequest request) async {
-    registerRequest = request;
-    return response;
+  Future<void> deleteAccount(String password) async {
+    _events?.add('server-delete-account');
+    deletedPassword = password;
+    if (_deleteAccountError case final error?) throw error;
   }
 }
 

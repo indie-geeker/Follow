@@ -17,6 +17,7 @@ import 'package:follow/data/models/user.dart';
 import 'package:follow/data/providers/auth_provider.dart';
 import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/download_provider.dart';
+import 'package:follow/features/settings/delete_account_dialog.dart';
 import 'package:follow/features/settings/session_management_sheet.dart';
 import 'package:follow/shared/widgets/section_header.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
@@ -235,6 +236,15 @@ class SettingsPage extends ConsumerWidget {
                             isDestructive: true,
                             onTap: () =>
                                 _confirmLogout(context, ref, l10n, isDark),
+                            isDark: isDark,
+                          ),
+                          _SettingsTile(
+                            icon: Icons.delete_forever_outlined,
+                            title: l10n.get('deleteAccount'),
+                            subtitle: l10n.get('deleteAccountSubtitle'),
+                            isDestructive: true,
+                            onTap: () =>
+                                _showDeleteAccountDialog(context, ref, l10n),
                             isDark: isDark,
                           ),
                         ] else if (authState is AuthStateError) ...[
@@ -782,6 +792,25 @@ class SettingsPage extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _showDeleteAccountDialog(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+  ) async {
+    final deleted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => DeleteAccountDialog(
+        onDelete: (password) async {
+          await ref.read(authProvider.notifier).deleteAccount(password);
+        },
+      ),
+    );
+    if (deleted == true && context.mounted) {
+      SnackBarHelper.showSuccess(context, l10n.get('accountDeleted'));
+    }
   }
 
   void _showSessions(BuildContext context, WidgetRef ref) {

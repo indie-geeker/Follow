@@ -224,6 +224,7 @@ class AuthInterceptor extends Interceptor {
     if (!_closed &&
         err.response?.statusCode == 401 &&
         !_isCredentialEndpoint(err.requestOptions) &&
+        !_isCurrentPasswordInvalidError(err) &&
         err.requestOptions.extra['_refreshedRetried'] != true) {
       final startEpoch = _currentEpoch();
       final currentTokens = await _tokenStore.readTokens();
@@ -289,8 +290,14 @@ class AuthInterceptor extends Interceptor {
         : parsedPath;
     return path == '/api/auth/config' ||
         path == '/api/auth/login' ||
-        path == '/api/auth/register' ||
+        path == '/api/auth/invitations/inspect' ||
+        path == '/api/auth/invitations/accept' ||
         path == '/api/auth/refresh';
+  }
+
+  bool _isCurrentPasswordInvalidError(DioException err) {
+    final data = err.response?.data;
+    return data is Map && data['errorCode'] == 'current_password_invalid';
   }
 
   Future<void> _retryAfterRefresh(
@@ -416,4 +423,39 @@ class AuthInterceptor extends Interceptor {
 
 bool _isAuthenticationRejection(int? statusCode) {
   return statusCode == 400 || statusCode == 401 || statusCode == 409;
+}
+
+class SameOriginRequestInterceptor extends Interceptor {
+  SameOriginRequestInterceptor(this.allowedOrigin);
+
+  final Uri allowedOrigin;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    options.followRedirects = false;
+    options.validateStatus = (status) =>
+        status != null && status >= 200 && status < 300;
+    if (!_hasSameOrigin(options.uri, allowedOrigin)) {
+      handler.reject(
+        DioException(
+          requestOptions: options,
+          type: DioExceptionType.cancel,
+          error: const FormatException('Cross-origin API request rejected.'),
+        ),
+      );
+      return;
+    }
+    handler.next(options);
+  }
+}
+
+bool _hasSameOrigin(Uri left, Uri right) {
+  int effectivePort(Uri uri) => uri.hasPort
+      ? uri.port
+      : uri.scheme.toLowerCase() == 'https'
+      ? 443
+      : 80;
+  return left.scheme.toLowerCase() == right.scheme.toLowerCase() &&
+      left.host.toLowerCase() == right.host.toLowerCase() &&
+      effectivePort(left) == effectivePort(right);
 }

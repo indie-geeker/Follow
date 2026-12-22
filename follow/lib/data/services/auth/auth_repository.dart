@@ -4,6 +4,22 @@ import 'package:follow/data/services/api/api_client.dart';
 import 'package:follow/data/services/api/api_service.dart';
 import 'package:follow/data/services/auth/secure_token_store.dart';
 
+enum AccountDeletionFailure {
+  invalidPassword,
+  lastAdministrator,
+  sessionExpired,
+  serverUnavailable,
+  unknown,
+}
+
+enum AccountDeletionResult { complete, localCleanupPending }
+
+class AccountDeletionException implements Exception {
+  const AccountDeletionException(this.failure);
+
+  final AccountDeletionFailure failure;
+}
+
 class AuthRepository {
   AuthRepository({
     required AuthApi api,
@@ -32,20 +48,27 @@ class AuthRepository {
         deviceName: _deviceName,
       ),
     );
-    return _storeAuthResponse(response);
+    return storeAuthResponse(response);
   }
 
-  Future<User> register(String username, String email, String password) async {
-    final response = await _api.register(
-      RegisterRequest(
-        username: username,
-        email: email,
-        password: password,
-        tokenTransport: 'body',
-        deviceName: _deviceName,
-      ),
-    );
-    return _storeAuthResponse(response);
+  Future<AccountDeletionResult> deleteAccount(String password) async {
+    try {
+      await _api.deleteAccount(password);
+    } on DioException catch (error) {
+      final failure = _mapAccountDeletionFailure(error);
+      if (failure == AccountDeletionFailure.sessionExpired) {
+        await clearLocalSession();
+      }
+      throw AccountDeletionException(failure);
+    } on Object {
+      throw const AccountDeletionException(AccountDeletionFailure.unknown);
+    }
+    try {
+      await clearLocalSession();
+      return AccountDeletionResult.complete;
+    } on Object {
+      return AccountDeletionResult.localCleanupPending;
+    }
   }
 
   Future<bool> logout() async {
@@ -89,7 +112,7 @@ class AuthRepository {
     }
   }
 
-  Future<User> _storeAuthResponse(AuthResponse response) async {
+  Future<User> storeAuthResponse(AuthResponse response) async {
     ApiClient.invalidateSessionEpoch();
     await _tokenStore.writeTokens(
       AuthTokenPair(
@@ -106,6 +129,26 @@ bool _isAuthenticationRejection(DioException error) {
   return switch (error.response?.statusCode) {
     400 || 401 || 409 => true,
     _ => false,
+  };
+}
+
+AccountDeletionFailure _mapAccountDeletionFailure(DioException error) {
+  final data = error.response?.data;
+  final errorCode = data is Map ? data['errorCode'] : null;
+  return switch (errorCode) {
+    'current_password_invalid' => AccountDeletionFailure.invalidPassword,
+    'last_admin' || 'environment_admin' =>
+      AccountDeletionFailure.lastAdministrator,
+    _ when error.response?.statusCode == 401 =>
+      AccountDeletionFailure.sessionExpired,
+    _
+        when error.response == null ||
+            error.type == DioExceptionType.connectionError ||
+            error.type == DioExceptionType.connectionTimeout ||
+            error.type == DioExceptionType.receiveTimeout ||
+            error.type == DioExceptionType.sendTimeout =>
+      AccountDeletionFailure.serverUnavailable,
+    _ => AccountDeletionFailure.unknown,
   };
 }
 

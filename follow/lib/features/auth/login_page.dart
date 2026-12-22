@@ -9,22 +9,12 @@ import 'package:follow/core/config/app_config.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/providers/auth_provider.dart';
-import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/services/auth/remembered_identifier_store.dart';
+import 'package:follow/features/auth/invitation_join_page.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-final registrationEnabledProvider = FutureProvider.autoDispose<bool>((
-  ref,
-) async {
-  try {
-    return await ref.watch(apiServiceProvider).isRegistrationEnabled();
-  } catch (_) {
-    return false;
-  }
-});
 
 @RoutePage()
 class LoginPage extends ConsumerStatefulWidget {
@@ -38,10 +28,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
     with TickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
   final _identifierController = TextEditingController();
-  final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  final _usernameController = TextEditingController();
-  bool _isLogin = true;
   bool _obscurePassword = true;
   bool _rememberIdentifier = false;
 
@@ -132,13 +119,15 @@ class _LoginPageState extends ConsumerState<LoginPage>
     if (!mounted || changed != true) return;
     _identifierController.clear();
     _passwordController.clear();
-    _usernameController.clear();
-    _emailController.clear();
     setState(() {
-      _isLogin = true;
       _rememberIdentifier = false;
     });
-    ref.invalidate(registrationEnabledProvider);
+  }
+
+  Future<void> _openInvitationJoin() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const InvitationJoinPage()),
+    );
   }
 
   void _initAnimations() {
@@ -228,9 +217,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
   @override
   void dispose() {
     _identifierController.dispose();
-    _emailController.dispose();
     _passwordController.dispose();
-    _usernameController.dispose();
     _logoController.dispose();
     _cardController.dispose();
     _shakeController.dispose();
@@ -317,9 +304,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
 
                 // Subtitle
                 Text(
-                  _isLogin
-                      ? l10n.get('welcomeBack')
-                      : l10n.get('createAccount'),
+                  l10n.get('welcomeBack'),
                   style: TextStyle(
                     fontSize: 15,
                     color: context.followTokens.textSecondary,
@@ -328,56 +313,19 @@ class _LoginPageState extends ConsumerState<LoginPage>
                 ),
                 const SizedBox(height: 36),
 
-                // Username (register only)
-                if (!_isLogin) ...[
-                  _buildShakeableTextField(
-                    controller: _usernameController,
-                    label: l10n.get('username'),
-                    icon: Icons.person_outline,
-                    textInputAction: TextInputAction.next,
-                    autofillHints: const [AutofillHints.newUsername],
-                    validator: (v) {
-                      if (!_isLogin &&
-                          (v == null ||
-                              v.trim().length < 3 ||
-                              v.trim().length > 32)) {
-                        return l10n.get('usernameLengthError');
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 20),
-                ],
-
-                if (_isLogin)
-                  _buildShakeableTextField(
-                    controller: _identifierController,
-                    label: l10n.get('loginIdentifier'),
-                    icon: Icons.person_outline,
-                    textInputAction: TextInputAction.next,
-                    autofillHints: const [
-                      AutofillHints.username,
-                      AutofillHints.email,
-                    ],
-                    validator: (v) => v == null || v.trim().isEmpty
-                        ? l10n.get('identifierRequiredError')
-                        : null,
-                  )
-                else
-                  _buildShakeableTextField(
-                    controller: _emailController,
-                    label: l10n.get('email'),
-                    icon: Icons.email_outlined,
-                    keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.next,
-                    autofillHints: const [AutofillHints.email],
-                    validator: (v) {
-                      if (v == null || !v.contains('@')) {
-                        return l10n.get('invalidEmailError');
-                      }
-                      return null;
-                    },
-                  ),
+                _buildShakeableTextField(
+                  controller: _identifierController,
+                  label: l10n.get('loginIdentifier'),
+                  icon: Icons.person_outline,
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [
+                    AutofillHints.username,
+                    AutofillHints.email,
+                  ],
+                  validator: (v) => v == null || v.trim().isEmpty
+                      ? l10n.get('identifierRequiredError')
+                      : null,
+                ),
                 const SizedBox(height: 20),
 
                 // Password
@@ -387,9 +335,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                   icon: Icons.lock_outline,
                   obscureText: _obscurePassword,
                   textInputAction: TextInputAction.done,
-                  autofillHints: _isLogin
-                      ? const [AutofillHints.password]
-                      : const [AutofillHints.newPassword],
+                  autofillHints: const [AutofillHints.password],
                   onFieldSubmitted: (_) {
                     if (!isLoading) _submit();
                   },
@@ -405,89 +351,71 @@ class _LoginPageState extends ConsumerState<LoginPage>
                     },
                   ),
                   validator: (v) {
-                    if (v == null || (_isLogin && v.length < 6)) {
+                    if (v == null || v.length < 6) {
                       return l10n.get('passwordMinError');
-                    }
-                    if (!_isLogin && (v.length < 6 || v.length > 128)) {
-                      return l10n.get('passwordLengthError');
-                    }
-                    if (!_isLogin && RegExp(r'\s').hasMatch(v)) {
-                      return l10n.get('passwordWhitespaceError');
                     }
                     return null;
                   },
                 ),
                 const SizedBox(height: 8),
 
-                // Remember account identifier checkbox (login only)
-                if (_isLogin)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () {
-                      setState(
-                        () => _rememberIdentifier = !_rememberIdentifier,
-                      );
-                    },
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 48),
-                      child: Row(
-                        children: [
-                          Checkbox(
-                            value: _rememberIdentifier,
-                            materialTapTargetSize: MaterialTapTargetSize.padded,
-                            onChanged: (value) {
-                              setState(
-                                () => _rememberIdentifier = value ?? false,
-                              );
-                            },
-                            side: BorderSide(
+                // Remember account identifier checkbox
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    setState(
+                      () => _rememberIdentifier = !_rememberIdentifier,
+                    );
+                  },
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Row(
+                      children: [
+                        Checkbox(
+                          value: _rememberIdentifier,
+                          materialTapTargetSize: MaterialTapTargetSize.padded,
+                          onChanged: (value) {
+                            setState(
+                              () => _rememberIdentifier = value ?? false,
+                            );
+                          },
+                          side: BorderSide(
+                            color: context.followTokens.textSecondary,
+                            width: 1.5,
+                          ),
+                          checkColor: context.followTokens.onBrandPrimary,
+                          activeColor: context.followTokens.brandPrimary,
+                        ),
+                        Expanded(
+                          child: Text(
+                            l10n.get('rememberIdentifier'),
+                            style: TextStyle(
                               color: context.followTokens.textSecondary,
-                              width: 1.5,
-                            ),
-                            checkColor: context.followTokens.onBrandPrimary,
-                            activeColor: context.followTokens.brandPrimary,
-                          ),
-                          Expanded(
-                            child: Text(
-                              l10n.get('rememberIdentifier'),
-                              style: TextStyle(
-                                color: context.followTokens.textSecondary,
-                                fontSize: 14,
-                              ),
+                              fontSize: 14,
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
+                ),
                 const SizedBox(height: 20),
 
                 // Login button
                 _buildGradientButton(
-                  label: _isLogin ? l10n.login : l10n.get('register'),
+                  label: l10n.login,
                   isLoading: isLoading,
                   onPressed: _submit,
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
 
-                // Toggle login/register
-                if (ref.watch(registrationEnabledProvider).asData?.value ==
-                    true)
-                  TextButton(
-                    onPressed: () {
-                      setState(() => _isLogin = !_isLogin);
-                    },
-                    child: Text(
-                      _isLogin
-                          ? l10n.get('noAccountRegister')
-                          : l10n.get('hasAccountLogin'),
-                      style: TextStyle(
-                        color: context.followTokens.textSecondary,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 24),
+                OutlinedButton.icon(
+                  key: const ValueKey('login-join-with-invitation'),
+                  onPressed: isLoading ? null : _openInvitationJoin,
+                  icon: const Icon(Icons.qr_code_2_rounded),
+                  label: Text(l10n.get('joinWithInvitation')),
+                ),
+                const SizedBox(height: 16),
 
                 TextButton.icon(
                   onPressed: isLoading ? null : () => _configureServer(l10n),
@@ -716,19 +644,9 @@ class _LoginPageState extends ConsumerState<LoginPage>
       return;
     }
 
-    if (_isLogin) {
-      await _saveRememberedIdentifier();
-      await ref
-          .read(authProvider.notifier)
-          .login(_identifierController.text.trim(), _passwordController.text);
-    } else {
-      await ref
-          .read(authProvider.notifier)
-          .register(
-            _usernameController.text.trim(),
-            _emailController.text.trim(),
-            _passwordController.text,
-          );
-    }
+    await _saveRememberedIdentifier();
+    await ref
+        .read(authProvider.notifier)
+        .login(_identifierController.text.trim(), _passwordController.text);
   }
 }

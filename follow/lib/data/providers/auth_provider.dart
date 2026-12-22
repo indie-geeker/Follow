@@ -106,16 +106,59 @@ class Auth extends _$Auth {
     }
   }
 
-  Future<void> register(String username, String email, String password) async {
+  Future<void> completeInvitationSignIn({
+    required String serverOrigin,
+    required AuthResponse authResponse,
+  }) async {
+    final origin = AppConfig.validateServerOrigin(serverOrigin);
     state = const AuthStateLoading();
-
     try {
-      final user = await _repository.register(username, email, password);
+      final prefs = await SharedPreferences.getInstance();
+      await bindLegacyDownloads(prefs);
+      if (origin != AppConfig.apiBaseUri) {
+        await ApiClient.switchServer(() async {
+          await _repository.clearLocalSession();
+          await RememberedIdentifierStore(prefs).clear();
+          if (!await prefs.setString(
+            AppConfig.serverOriginKey,
+            origin.toString(),
+          )) {
+            throw StateError('Failed to save server origin.');
+          }
+          AppConfig.setServerOrigin(origin.toString());
+        });
+        ref.invalidate(downloadPathProvider);
+        ref.invalidate(downloadedTracksProvider);
+        ref.invalidate(isTrackDownloadedProvider);
+        ref.invalidate(downloadedTracksServerMapProvider);
+      }
+      final user = await _repository.storeAuthResponse(authResponse);
       if (!ref.mounted) return;
       state = AuthStateAuthenticated(user);
     } catch (e) {
       if (!ref.mounted) return;
       state = AuthStateError(_parseError(e));
+      rethrow;
+    }
+  }
+
+  Future<AccountDeletionResult> deleteAccount(String password) async {
+    try {
+      final result = await _repository.deleteAccount(password);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await RememberedIdentifierStore(prefs).clear();
+      } catch (_) {}
+      if (ref.mounted) {
+        state = const AuthStateUnauthenticated();
+      }
+      return result;
+    } on AccountDeletionException catch (error) {
+      if (error.failure == AccountDeletionFailure.sessionExpired &&
+          ref.mounted) {
+        state = const AuthStateUnauthenticated();
+      }
+      rethrow;
     }
   }
 

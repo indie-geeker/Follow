@@ -9,11 +9,11 @@ import 'package:follow/data/services/api/api_client.dart';
 abstract interface class AuthApi {
   Future<AuthResponse> login(LoginRequest request);
 
-  Future<AuthResponse> register(RegisterRequest request);
-
   Future<User> getCurrentUser();
 
   Future<void> logout();
+
+  Future<void> deleteAccount(String password);
 }
 
 class ApiService implements AuthApi {
@@ -44,12 +44,8 @@ class ApiService implements AuthApi {
   }
 
   @override
-  Future<AuthResponse> register(RegisterRequest request) async {
-    final response = await _dio.post(
-      '/api/auth/register',
-      data: request.toJson(),
-    );
-    return AuthResponse.fromJson(_getData(response.data));
+  Future<void> deleteAccount(String password) async {
+    await _dio.delete('/api/auth/account', data: {'password': password});
   }
 
   @override

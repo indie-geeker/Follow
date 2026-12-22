@@ -10,8 +10,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _RecordingAuth extends Auth {
   final List<({String identifier, String password})> loginCalls = [];
-  final List<({String username, String email, String password})> registerCalls =
-      [];
 
   @override
   AuthState build() => const AuthStateUnauthenticated();
@@ -19,11 +17,6 @@ class _RecordingAuth extends Auth {
   @override
   Future<void> login(String identifier, String password) async {
     loginCalls.add((identifier: identifier, password: password));
-  }
-
-  @override
-  Future<void> register(String username, String email, String password) async {
-    registerCalls.add((username: username, email: email, password: password));
   }
 }
 
@@ -35,15 +28,11 @@ void main() {
   Future<_RecordingAuth> pumpLoginPage(
     WidgetTester tester, {
     Locale locale = const Locale('zh', 'CN'),
-    bool registrationEnabled = true,
   }) async {
     final recorder = _RecordingAuth();
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [
-          authProvider.overrideWith(() => recorder),
-          registrationEnabledProvider.overrideWith((_) => registrationEnabled),
-        ],
+        overrides: [authProvider.overrideWith(() => recorder)],
         child: MaterialApp(
           theme: AppTheme.light,
           locale: locale,
@@ -67,11 +56,12 @@ void main() {
   }
 
   group('LoginPage', () {
-    testWidgets('hides registration when disabled by the server', (
+    testWidgets('hides public registration and offers invitation join', (
       tester,
     ) async {
-      await pumpLoginPage(tester, registrationEnabled: false);
+      await pumpLoginPage(tester);
       expect(find.text('没有账号？注册'), findsNothing);
+      expect(find.text('使用邀请加入'), findsOneWidget);
     });
 
     testWidgets('validates empty fields before calling login', (tester) async {
@@ -101,38 +91,17 @@ void main() {
       expect(auth.loginCalls.single.password, 'secret123');
     });
 
-    testWidgets('switches between login and register forms with validation', (
-      tester,
-    ) async {
-      final auth = await pumpLoginPage(tester);
+    testWidgets('opens invitation join flow from login screen', (tester) async {
+      await pumpLoginPage(tester);
 
       expect(find.text('欢迎回来'), findsOneWidget);
       expect(find.text('记住账号'), findsOneWidget);
 
-      await tester.tap(find.text('没有账号？注册'));
-      await tester.pump();
-
-      expect(find.text('创建新账号'), findsOneWidget);
-      expect(find.text('记住账号'), findsNothing);
-      expect(find.byType(TextFormField), findsNWidgets(3));
-
-      await tester.tap(find.widgetWithText(ElevatedButton, '注册'));
-      await tester.pump();
-
-      expect(find.text('用户名必须为3-32个字符'), findsOneWidget);
-      expect(find.text('请输入有效邮箱'), findsOneWidget);
-      expect(find.text('密码必须为6-128个字符'), findsOneWidget);
-
-      final fields = find.byType(TextFormField);
-      await tester.enterText(fields.at(0), 'alice');
-      await tester.enterText(fields.at(1), 'alice@example.com');
-      await tester.enterText(fields.at(2), 'secret123');
-      await tester.tap(find.widgetWithText(ElevatedButton, '注册'));
+      await tester.tap(find.byKey(const ValueKey('login-join-with-invitation')));
       await tester.pumpAndSettle();
 
-      expect(auth.registerCalls, hasLength(1));
-      expect(auth.registerCalls.single.username, 'alice');
-      expect(auth.registerCalls.single.email, 'alice@example.com');
+      expect(find.byKey(const ValueKey('invitation-link-input')), findsOneWidget);
+      expect(find.byKey(const ValueKey('verify-invitation-button')), findsOneWidget);
     });
 
     testWidgets('renders full English localization when locale is en_US', (
@@ -145,7 +114,7 @@ void main() {
       expect(find.text('Password'), findsOneWidget);
       expect(find.text('Remember account'), findsOneWidget);
       expect(find.widgetWithText(ElevatedButton, 'Login'), findsOneWidget);
-      expect(find.text("Don't have an account? Register"), findsOneWidget);
+      expect(find.text('Join with invitation'), findsOneWidget);
 
       // Verify checkbox tap target is not crushed below 48x48
       final checkboxSize = tester.getSize(find.byType(Checkbox));

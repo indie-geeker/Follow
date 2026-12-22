@@ -1,9 +1,14 @@
+import 'dart:async';
+
+import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:follow/core/theme/app_theme.dart';
 import 'package:follow/core/theme/theme_provider.dart';
 import 'package:follow/core/l10n/l10n.dart';
+import 'package:follow/features/auth/invitation_join_page.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/auth_provider.dart';
@@ -20,6 +25,7 @@ class _FollowAppState extends ConsumerState<FollowApp>
     with WidgetsBindingObserver {
   late final AppRouter _appRouter;
   final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
+  StreamSubscription<Uri>? _appLinksSubscription;
 
   @override
   void initState() {
@@ -31,6 +37,41 @@ class _FollowAppState extends ConsumerState<FollowApp>
     ApiClient.onUnauthorized = () {
       ref.read(authProvider.notifier).sessionExpired();
     };
+    unawaited(_initAppLinks());
+  }
+
+  Future<void> _initAppLinks() async {
+    try {
+      final appLinks = AppLinks();
+      final initial = await appLinks.getInitialLink();
+      if (initial != null && mounted) {
+        _handleIncomingUri(initial);
+      }
+      _appLinksSubscription = appLinks.uriLinkStream.listen(
+        _handleIncomingUri,
+        onError: (_) {},
+      );
+    } on MissingPluginException {
+      // Headless unit tests do not register app_links platform channels.
+    } catch (_) {
+      // Ignore unsupported platform link channels.
+    }
+  }
+
+  void _handleIncomingUri(Uri uri) {
+    if (uri.scheme.toLowerCase() != 'follow' ||
+        uri.host.toLowerCase() != 'join') {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final navigator = _appRouter.navigatorKey.currentState;
+      if (!mounted || navigator == null) return;
+      navigator.push(
+        MaterialPageRoute<bool>(
+          builder: (_) => InvitationJoinPage(initialLink: uri.toString()),
+        ),
+      );
+    });
   }
 
   @override
@@ -42,6 +83,7 @@ class _FollowAppState extends ConsumerState<FollowApp>
 
   @override
   void dispose() {
+    _appLinksSubscription?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     ApiClient.onUnauthorized = null;
     _appRouter.dispose();
