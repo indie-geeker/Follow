@@ -4,6 +4,7 @@ using Follow.Core.Interfaces;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
 using Follow.Shared.DTOs;
+using Follow.Shared.Errors;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
@@ -16,6 +17,7 @@ public class AuthService : IAuthService
     private readonly IPasswordHasher _passwordHasher;
     private readonly IJwtService _jwtService;
     private readonly RefreshTokenProtector _refreshTokenProtector;
+    private readonly IInvitationService _invitationService;
     private readonly int _refreshTokenExpirationDays;
     private readonly IConfiguration _configuration;
 
@@ -24,13 +26,15 @@ public class AuthService : IAuthService
         IPasswordHasher passwordHasher,
         IJwtService jwtService,
         RefreshTokenProtector refreshTokenProtector,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IInvitationService invitationService)
     {
         _configuration = configuration;
         _context = context;
         _passwordHasher = passwordHasher;
         _jwtService = jwtService;
         _refreshTokenProtector = refreshTokenProtector;
+        _invitationService = invitationService;
         _refreshTokenExpirationDays = int.Parse(
             configuration.GetSection("JwtSettings")["RefreshTokenExpirationDays"] ?? "7");
     }
@@ -39,39 +43,97 @@ public class AuthService : IAuthService
     // to keep response timing consistent and reduce account enumeration side channels.
     private static readonly string DummyPasswordHash = new PasswordHasher().HashPassword("follow-dummy-timing-guard");
 
-    public async Task<AuthResponse> RegisterAsync(RegisterRequest request, string? userAgent = null, string? ipAddress = null)
+    public async Task<AuthResponse> AcceptInvitationAsync(
+        InvitationAcceptRequest request,
+        string? userAgent = null,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
     {
-        var credentials = UserCredentialPolicy.NormalizeAndValidate(
-            request.Username,
-            request.Email,
-            request.Password);
-
-        if (await _context.Users.AnyAsync(u => u.Email == credentials.Email))
-            throw new DomainConflictException("User with this email already exists");
-        if (await _context.Users.AnyAsync(u => u.Username == credentials.Username))
-            throw new DomainConflictException("Username already taken");
-
-        var user = new User
-        {
-            Username = credentials.Username,
-            Email = credentials.Email,
-            PasswordHash = _passwordHasher.HashPassword(credentials.Password),
-            Role = UserRole.Member
-        };
-
-        _context.Users.Add(user);
+        NormalizedUserCredentials credentials;
         try
         {
-            return await CreateSessionAsync(
+            credentials = UserCredentialPolicy.NormalizeAndValidate(
+                request.Username,
+                request.Email,
+                request.Password);
+        }
+        catch (Exception ex) when (ex is ArgumentException or DomainValidationException)
+        {
+            throw new ApiContractException(
+                400,
+                "account_details_invalid",
+                "用户名、邮箱或密码不符合要求");
+        }
+
+        await using var transaction = _context.Database.IsRelational()
+            ? await _context.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        try
+        {
+            var invitation = await _invitationService.GetAvailableAsync(
+                request.Token,
+                cancellationToken);
+            if (invitation.IntendedEmail != null &&
+                !string.Equals(
+                    invitation.IntendedEmail,
+                    credentials.Email,
+                    StringComparison.Ordinal))
+            {
+                throw new ApiContractException(
+                    400,
+                    "invitation_email_mismatch",
+                    "邮箱与邀请不匹配");
+            }
+
+            if (await _context.Users.AnyAsync(
+                    user => user.Email == credentials.Email || user.Username == credentials.Username,
+                    cancellationToken))
+            {
+                throw IdentityConflict();
+            }
+
+            var now = DateTime.UtcNow;
+            await _invitationService.MarkUsedAsync(invitation, now, cancellationToken);
+            var user = new User
+            {
+                Username = credentials.Username,
+                Email = credentials.Email,
+                PasswordHash = _passwordHasher.HashPassword(credentials.Password),
+                Role = invitation.Role
+            };
+            _context.Users.Add(user);
+            var (session, refreshToken) = AddSession(
                 user,
-                request.TokenTransport,
+                "body",
                 request.DeviceName,
                 userAgent,
                 ipAddress);
+            await _context.SaveChangesAsync(cancellationToken);
+            if (transaction != null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            return CreateAuthResponse(user, session, refreshToken);
         }
-        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        catch (DbUpdateException exception)
         {
-            throw new DomainConflictException("用户名或邮箱已被使用", ex);
+            if (transaction != null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            throw IdentityConflict(exception);
+        }
+        catch
+        {
+            if (transaction != null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            throw;
         }
     }
 
@@ -239,6 +301,95 @@ public class AuthService : IAuthService
         return CreateAuthResponse(session.User, session, issued.Token);
     }
 
+    public async Task DeleteAccountAsync(
+        Guid userId,
+        Guid sessionId,
+        DeleteAccountRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction = _context.Database.IsRelational()
+            ? await _context.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        try
+        {
+            if (transaction != null)
+            {
+                await AdminRoleInvariantLock.AcquireAsync(_context, cancellationToken);
+            }
+
+            var user = await _context.Users
+                .Include(candidate => candidate.Sessions)
+                .SingleOrDefaultAsync(candidate => candidate.Id == userId, cancellationToken);
+            var now = DateTime.UtcNow;
+            var activeSession = user?.Sessions.Any(session =>
+                session.Id == sessionId &&
+                session.RevokedAt == null &&
+                session.ExpiresAt > now) == true;
+            if (user == null || !activeSession)
+            {
+                throw new ApiContractException(
+                    401,
+                    "account_unauthorized",
+                    "无法验证当前账号会话");
+            }
+
+            if (string.IsNullOrEmpty(request.Password) ||
+                !_passwordHasher.VerifyPassword(request.Password, user.PasswordHash))
+            {
+                throw new ApiContractException(
+                    401,
+                    "current_password_invalid",
+                    "当前密码不正确");
+            }
+
+            if (user.Role == UserRole.Admin)
+            {
+                if (IsEnvironmentAdmin(user))
+                {
+                    throw new ApiContractException(
+                        409,
+                        "environment_admin",
+                        "不能删除部署环境配置的管理员账号");
+                }
+
+                var administratorCount = await _context.Users.CountAsync(
+                    candidate => candidate.Role == UserRole.Admin,
+                    cancellationToken);
+                if (administratorCount <= 1)
+                {
+                    throw new ApiContractException(
+                        409,
+                        "last_admin",
+                        "必须至少保留一个管理员账号");
+                }
+            }
+
+            foreach (var session in user.Sessions.Where(candidate => candidate.RevokedAt == null))
+            {
+                session.RevokedAt = now;
+                session.RevokedReason = "account-deleted";
+                session.Version++;
+            }
+
+            _context.Users.Remove(user);
+            await _context.SaveChangesAsync(cancellationToken);
+            if (transaction != null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+        }
+        catch
+        {
+            if (transaction != null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            throw;
+        }
+    }
+
     public async Task<bool> LogoutAsync(Guid userId, Guid sessionId) =>
         await RevokeSessionAsync(userId, sessionId);
 
@@ -363,6 +514,18 @@ public class AuthService : IAuthService
         string? userAgent,
         string? ipAddress)
     {
+        var (session, refreshToken) = AddSession(user, tokenTransport, deviceName, userAgent, ipAddress);
+        await _context.SaveChangesAsync();
+        return CreateAuthResponse(user, session, refreshToken);
+    }
+
+    private (UserSession Session, string RefreshToken) AddSession(
+        User user,
+        string tokenTransport,
+        string? deviceName,
+        string? userAgent,
+        string? ipAddress)
+    {
         var clientType = NormalizeTransport(tokenTransport);
         var now = DateTime.UtcNow;
         var session = new UserSession
@@ -380,8 +543,7 @@ public class AuthService : IAuthService
         var issued = _refreshTokenProtector.Issue(session.Id);
         session.RefreshTokenHash = issued.Hash;
         _context.UserSessions.Add(session);
-        await _context.SaveChangesAsync();
-        return CreateAuthResponse(user, session, issued.Token);
+        return (session, issued.Token);
     }
 
     private AuthResponse CreateAuthResponse(User user, UserSession session, string refreshToken)
@@ -425,6 +587,29 @@ public class AuthService : IAuthService
         if (string.IsNullOrWhiteSpace(value)) return null;
         var normalized = value.Trim();
         return normalized.Length <= maxLength ? normalized : normalized[..maxLength];
+    }
+
+    private bool IsEnvironmentAdmin(User user)
+    {
+        var admin = _configuration.GetSection(AdminAccountOptions.SectionName);
+        var adminUsername = UserCredentialPolicy.NormalizeLoginIdentifier(admin["Username"] ?? "");
+        var adminEmail = UserCredentialPolicy.NormalizeLoginIdentifier(admin["Email"] ?? "");
+        return (!string.IsNullOrEmpty(adminUsername) && user.Username == adminUsername) ||
+               (!string.IsNullOrEmpty(adminEmail) && user.Email == adminEmail);
+    }
+
+    private static ApiContractException IdentityConflict(Exception? innerException = null)
+    {
+        var exception = new ApiContractException(
+            409,
+            "identity_conflict",
+            "用户名或邮箱已被使用");
+        if (innerException != null)
+        {
+            exception.Data[nameof(innerException)] = innerException.GetType().Name;
+        }
+
+        return exception;
     }
 
     private void DetachTrackedSessions()

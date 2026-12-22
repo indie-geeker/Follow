@@ -217,7 +217,7 @@ public class MusicImportReviewServiceTests
         context.Remove(single.Items[1]);
         await context.SaveChangesAsync();
         var service = new MusicImportReviewService(context);
-        var actor = exact.Batch.RequestedByUserId;
+        var actor = exact.Batch.RequestedByUserId!.Value;
 
         await Assert.ThrowsAsync<DomainConflictException>(() => service.BulkDecideAsync(
             exact.Batch.Id, actor, new("createAllConflictFree", ApplyIfConflictFree: true)));
@@ -244,7 +244,7 @@ public class MusicImportReviewServiceTests
         await context.SaveChangesAsync();
 
         var result = await new MusicImportReviewService(context).BulkDecideAsync(
-            single.Batch.Id, single.Batch.RequestedByUserId, new("createAllConflictFree", ApplyIfConflictFree: true));
+            single.Batch.Id, single.Batch.RequestedByUserId!.Value, new("createAllConflictFree", ApplyIfConflictFree: true));
 
         Assert.True(result.LockedForApply);
         Assert.Equal(MusicImportBatchStatus.ReadyToApply, single.Batch.Status);
@@ -267,11 +267,11 @@ public class MusicImportReviewServiceTests
 
         await Assert.ThrowsAsync<DomainConflictException>(() => directService.SaveDecisionAsync(
             seeded.Group.Id,
-            seeded.Batch.RequestedByUserId,
+            seeded.Batch.RequestedByUserId!.Value,
             new MusicImportReviewDecisionRequest(seeded.Group.Version, "keepExistingTrack", seeded.Items.Select(i => i.Id).ToArray())));
         await Assert.ThrowsAsync<DomainConflictException>(() => directService.BulkDecideAsync(
             seeded.Batch.Id,
-            seeded.Batch.RequestedByUserId,
+            seeded.Batch.RequestedByUserId!.Value,
             new("createAllConflictFree")));
 
         var managedService = new MusicImportReviewService(context);
@@ -279,14 +279,14 @@ public class MusicImportReviewServiceTests
         await context.SaveChangesAsync();
         await Assert.ThrowsAsync<DomainValidationException>(() => managedService.SaveDecisionAsync(
             seeded.Group.Id,
-            seeded.Batch.RequestedByUserId,
+            seeded.Batch.RequestedByUserId!.Value,
             new MusicImportReviewDecisionRequest(seeded.Group.Version, "createTrack", [seeded.Items[0].Id])));
 
         seeded.Batch.Status = MusicImportBatchStatus.Cancelled;
         await context.SaveChangesAsync();
         await Assert.ThrowsAsync<DomainConflictException>(() => managedService.SaveDecisionAsync(
             seeded.Group.Id,
-            seeded.Batch.RequestedByUserId,
+            seeded.Batch.RequestedByUserId!.Value,
             new MusicImportReviewDecisionRequest(seeded.Group.Version, "keepExistingTrack", seeded.Items.Select(i => i.Id).ToArray())));
     }
 

@@ -23,17 +23,18 @@ namespace Follow.Api.Tests;
 public class AuthSessionServiceTests
 {
     [Fact]
-    public async Task Register_StoresOnlyRefreshTokenHash()
+    public async Task AcceptInvitation_StoresOnlyRefreshTokenHash()
     {
         await using var context = CreateContext();
         var service = CreateService(context);
 
-        var response = await service.RegisterAsync(new RegisterRequest(
+        var response = await RegisterViaInvitationAsync(
+            context,
+            service,
             "member",
             "member@example.com",
             "StrongPassword!2026",
-            "body",
-            "Family iPhone"));
+            "Family iPhone");
 
         var session = await context.UserSessions.SingleAsync();
         Assert.Equal(response.SessionId, session.Id);
@@ -50,8 +51,13 @@ public class AuthSessionServiceTests
         var service = CreateService(context);
         var longUserAgent = "  " + new string('A', 256) + new string('B', 44) + "  ";
 
-        var registered = await service.RegisterAsync(
-            new RegisterRequest("member", "member@example.com", "StrongPassword!2026", "body", "Web"),
+        var registered = await RegisterViaInvitationAsync(
+            context,
+            service,
+            "member",
+            "member@example.com",
+            "StrongPassword!2026",
+            "Web",
             longUserAgent);
 
         var session = await context.UserSessions.SingleAsync(item => item.Id == registered.SessionId);
@@ -68,8 +74,8 @@ public class AuthSessionServiceTests
     {
         await using var context = CreateContext();
         var service = CreateService(context);
-        await service.RegisterAsync(new RegisterRequest(
-            "member", "member@example.com", "StrongPassword!2026"));
+        await RegisterViaInvitationAsync(
+            context, service, "member", "member@example.com", "StrongPassword!2026");
 
         var phone = await service.LoginAsync(new LoginRequest(
             "member@example.com", "StrongPassword!2026", "body", "Phone"));
@@ -86,8 +92,8 @@ public class AuthSessionServiceTests
     {
         await using var context = CreateContext();
         var service = CreateService(context);
-        await service.RegisterAsync(new RegisterRequest(
-            "member.user", "member@example.com", "StrongPassword!2026"));
+        await RegisterViaInvitationAsync(
+            context, service, "member.user", "member@example.com", "StrongPassword!2026");
 
         var usernameLogin = await service.LoginAsync(new LoginRequest(
             "  Ｍember.User  ", "StrongPassword!2026"));
@@ -107,8 +113,8 @@ public class AuthSessionServiceTests
     {
         await using var context = CreateContext();
         var service = CreateService(context);
-        await service.RegisterAsync(new RegisterRequest(
-            "member", "member@example.com", "StrongPassword!2026"));
+        await RegisterViaInvitationAsync(
+            context, service, "member", "member@example.com", "StrongPassword!2026");
 
         var error = await Assert.ThrowsAsync<DomainUnauthorizedException>(() =>
             service.LoginAsync(new LoginRequest(identifier, password)));
@@ -121,8 +127,8 @@ public class AuthSessionServiceTests
     {
         await using var context = CreateContext();
         var service = CreateService(context);
-        var registered = await service.RegisterAsync(new RegisterRequest(
-            "member", "member@example.com", "StrongPassword!2026"));
+        var registered = await RegisterViaInvitationAsync(
+            context, service, "member", "member@example.com", "StrongPassword!2026");
 
         var refreshed = await service.RefreshTokenAsync(
             new RefreshTokenRequest(registered.RefreshToken));
@@ -141,8 +147,8 @@ public class AuthSessionServiceTests
     {
         await using var context = CreateContext();
         var service = CreateService(context);
-        var first = await service.RegisterAsync(new RegisterRequest(
-            "member", "member@example.com", "StrongPassword!2026"));
+        var first = await RegisterViaInvitationAsync(
+            context, service, "member", "member@example.com", "StrongPassword!2026");
         var second = await service.LoginAsync(new LoginRequest(
             "member@example.com", "StrongPassword!2026", "body", "Second"));
 
@@ -157,10 +163,10 @@ public class AuthSessionServiceTests
     {
         await using var context = CreateContext();
         var service = CreateService(context);
-        var first = await service.RegisterAsync(new RegisterRequest(
-            "first", "first@example.com", "StrongPassword!2026"));
-        var second = await service.RegisterAsync(new RegisterRequest(
-            "second", "second@example.com", "StrongPassword!2026"));
+        var first = await RegisterViaInvitationAsync(
+            context, service, "first", "first@example.com", "StrongPassword!2026");
+        var second = await RegisterViaInvitationAsync(
+            context, service, "second", "second@example.com", "StrongPassword!2026");
 
         Assert.False(await service.RevokeSessionAsync(first.User.Id, second.SessionId));
         Assert.True(await service.IsSessionActiveAsync(second.User.Id, second.SessionId));
@@ -177,8 +183,12 @@ public class AuthSessionServiceTests
         AuthResponse registered;
         await using (var seedContext = new FollowDbContext(seedOptions))
         {
-            registered = await CreateService(seedContext).RegisterAsync(new RegisterRequest(
-                "member", "member@example.com", "StrongPassword!2026"));
+            registered = await RegisterViaInvitationAsync(
+                seedContext,
+                CreateService(seedContext),
+                "member",
+                "member@example.com",
+                "StrongPassword!2026");
         }
 
         var interceptor = new CoordinatedSaveInterceptor(2);
@@ -210,8 +220,12 @@ public class AuthSessionServiceTests
         AuthResponse registered;
         await using (var seedContext = new FollowDbContext(seedOptions))
         {
-            registered = await CreateService(seedContext).RegisterAsync(new RegisterRequest(
-                "member", "member@example.com", "StrongPassword!2026"));
+            registered = await RegisterViaInvitationAsync(
+                seedContext,
+                CreateService(seedContext),
+                "member",
+                "member@example.com",
+                "StrongPassword!2026");
         }
 
         var interceptor = new CoordinatedSaveInterceptor(2);
@@ -243,18 +257,15 @@ public class AuthSessionServiceTests
         return new FollowDbContext(options);
     }
 
-    [Theory]
-    [InlineData(false, HttpStatusCode.Forbidden)]
-    [InlineData(true, HttpStatusCode.Created)]
-    public async Task RegistrationModeControlsAnonymousResponse(bool open, HttpStatusCode expected)
+    [Fact]
+    public async Task PublicRegistrationEndpoint_IsDisabledAndConfigReportsClosed()
     {
         await using var context = CreateContext();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
-        builder.Configuration["Auth:RegistrationMode"] = open ? "Open" : null;
+        builder.Services.AddSingleton<IInvitationService>(new InvitationService(context));
         builder.Services.AddSingleton<IAuthService>(CreateService(context));
         builder.Services.AddSingleton<AuthCookieManager>();
-        builder.Services.AddOptions<AuthOptions>().BindConfiguration("Auth");
         builder.Services.AddAuthorization();
         builder.Services.AddFollowRateLimiting(builder.Configuration);
         await using var app = builder.Build();
@@ -264,12 +275,16 @@ public class AuthSessionServiceTests
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
         var authConfig = await client.GetFromJsonAsync<AuthConfigDto>("/api/auth/config");
-        Assert.Equal(open, authConfig?.RegistrationEnabled);
-        using var response = await client.PostAsJsonAsync("/api/auth/register",
-            new RegisterRequest("family.member", "family@example.test", "family-password"));
+        Assert.False(authConfig?.RegistrationEnabled);
+        using var response = await client.PostAsJsonAsync("/api/auth/register", new
+        {
+            username = "family.member",
+            email = "family@example.test",
+            password = "family-password"
+        });
 
-        Assert.Equal(expected, response.StatusCode);
-        Assert.Equal(open ? 1 : 0, await context.Users.CountAsync());
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(0, await context.Users.CountAsync());
     }
 
     [Fact]
@@ -277,7 +292,8 @@ public class AuthSessionServiceTests
     {
         await using var context = CreateContext();
         var service = CreateService(context);
-        var initial = await service.RegisterAsync(new("family.member", "family@example.test", "first-password"));
+        var initial = await RegisterViaInvitationAsync(
+            context, service, "family.member", "family@example.test", "first-password");
         var other = await service.LoginAsync(new("family.member", "first-password"));
 
         await Assert.ThrowsAsync<DomainValidationException>(() => service.ChangePasswordAsync(
@@ -296,6 +312,36 @@ public class AuthSessionServiceTests
         Assert.Equal(initial.User.Id, (await service.LoginAsync(new("family.member", "third-password"))).User.Id);
     }
 
+    private static async Task<AuthResponse> RegisterViaInvitationAsync(
+        FollowDbContext context,
+        AuthService service,
+        string username,
+        string email,
+        string password,
+        string? deviceName = null,
+        string? userAgent = null)
+    {
+        var admin = await context.Users.FirstOrDefaultAsync(user => user.Role == UserRole.Admin);
+        if (admin == null)
+        {
+            admin = new User
+            {
+                Username = "seed.admin",
+                Email = "seed.admin@example.com",
+                PasswordHash = "hash",
+                Role = UserRole.Admin
+            };
+            context.Users.Add(admin);
+            await context.SaveChangesAsync();
+        }
+
+        var issued = await new InvitationService(context)
+            .IssueAsync(admin.Id, new InvitationIssueRequest());
+        return await service.AcceptInvitationAsync(
+            new InvitationAcceptRequest(issued.Token, username, email, password, deviceName),
+            userAgent);
+    }
+
     private static AuthService CreateService(FollowDbContext context)
     {
         var configuration = new ConfigurationBuilder()
@@ -310,7 +356,8 @@ public class AuthSessionServiceTests
             new TestPasswordHasher(),
             new TestJwtService(),
             new RefreshTokenProtector(),
-            configuration);
+            configuration,
+            new InvitationService(context));
     }
 
     private static async Task<object> CaptureRefresh(

@@ -8,7 +8,6 @@ namespace Follow.Core.Interfaces;
 /// </summary>
 public interface IAdminService
 {
-    Task<AdminUserDto> CreateUserAsync(CreateUserRequest request);
     Task<(List<AdminUserDto> Users, int TotalCount)> GetUsersAsync(int page = 1, int pageSize = 20, string? search = null, UserRole? role = null);
     Task<AdminUserDto?> GetUserByIdAsync(Guid id);
     Task<AdminUserDto?> UpdateUserRoleAsync(Guid id, UserRole role);

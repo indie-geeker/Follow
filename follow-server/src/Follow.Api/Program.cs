@@ -21,6 +21,11 @@ builder.WebHost.ConfigureFollowUploadLimits();
 builder.Services.AddFollowUploadLimits();
 
 // Add services to the container
+var instanceOptions = builder.Configuration
+    .GetSection(InstanceOptions.SectionName)
+    .Get<InstanceOptions>() ?? new InstanceOptions();
+var instanceSettings = instanceOptions.ToRuntimeSettings(builder.Environment.EnvironmentName);
+builder.Services.AddSingleton(instanceSettings);
 
 // Database
 var defaultConnection = GetRequiredConnectionString(builder.Configuration);
@@ -31,6 +36,7 @@ builder.Services.AddDbContext<FollowDbContext>(options =>
 builder.Services.AddTransient<GlobalExceptionHandler>();
 builder.Services.AddScoped<IPasswordHasher, PasswordHasher>();
 builder.Services.AddScoped<IJwtService, JwtService>();
+builder.Services.AddScoped<IInvitationService, InvitationService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddSingleton<RefreshTokenProtector>();
 builder.Services.AddSingleton<AuthCookieManager>();
@@ -245,12 +251,15 @@ if (app.Environment.IsDevelopment())
 
 app.UseFollowForwardedHeaders(builder.Configuration);
 app.UseMiddleware<GlobalExceptionHandler>();
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseEndpointRequestBodySizeLimits();
 app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
 
 // Map API endpoints
+app.MapInstanceEndpoints();
 app.MapAuthEndpoints();
 app.MapTrackEndpoints();
 app.MapTrackLyricsAdminEndpoints();

@@ -6,7 +6,7 @@ namespace Follow.Core.Entities;
 public class MusicImportBatch : BaseEntity
 {
     public MusicImportSourceKind SourceKind { get; set; } = MusicImportSourceKind.MountedDirectory;
-    public Guid RequestedByUserId { get; set; }
+    public Guid? RequestedByUserId { get; set; }
     public required string ClientRequestId { get; set; }
     public string RelativeDirectory { get; set; } = string.Empty;
     public bool AutoStart { get; set; }

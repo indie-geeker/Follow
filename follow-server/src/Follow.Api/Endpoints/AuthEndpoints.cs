@@ -4,8 +4,7 @@ using Follow.Api.RateLimiting;
 using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Shared.DTOs;
-using Follow.Infrastructure.Options;
-using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Follow.Api.Endpoints;
 
@@ -15,11 +14,13 @@ public static class AuthEndpoints
     {
         var group = app.MapGroup("/api/auth").WithTags("Authentication");
 
-        group.MapPost("/register", Register)
-            .RequireRateLimiting(RateLimitPolicies.Register)
+        group.MapPost("/invitations/inspect", InspectInvitation)
+            .RequireRateLimiting(RateLimitPolicies.InvitationInspect)
             .AllowAnonymous();
-        group.MapGet("/config", (IOptions<AuthOptions> options) =>
-                Results.Ok(new AuthConfigDto(options.Value.RegistrationEnabled)))
+        group.MapPost("/invitations/accept", AcceptInvitation)
+            .RequireRateLimiting(RateLimitPolicies.InvitationAccept)
+            .AllowAnonymous();
+        group.MapGet("/config", () => Results.Ok(new AuthConfigDto(false)))
             .AllowAnonymous();
         group.MapPost("/change-password", ChangePassword)
             .RequireRateLimiting(RateLimitPolicies.Login)
@@ -32,29 +33,35 @@ public static class AuthEndpoints
             .AllowAnonymous();
         group.MapPost("/logout", Logout).RequireAuthorization();
         group.MapPost("/logout-all", LogoutAll).RequireAuthorization();
+        group.MapDelete("/account", DeleteAccount).RequireAuthorization();
         group.MapGet("/sessions", GetSessions).RequireAuthorization();
         group.MapDelete("/sessions/{id:guid}", RevokeSession).RequireAuthorization();
         group.MapGet("/me", GetCurrentUser).RequireAuthorization();
     }
 
-    private static async Task<IResult> Register(
-        RegisterRequest request,
-        HttpContext context,
-        IAuthService authService,
-        AuthCookieManager cookieManager,
-        IOptions<AuthOptions> options)
+    private static async Task<IResult> InspectInvitation(
+        InvitationInspectRequest request,
+        [FromServices] IInvitationService invitationService,
+        CancellationToken cancellationToken)
     {
-        if (!options.Value.RegistrationEnabled)
-            return Results.Json(ApiResponse.Error(403, "此服务器仅允许管理员创建账号"), statusCode: 403);
+        var response = await invitationService.InspectAsync(request.Token, cancellationToken);
+        return Results.Ok(ApiResponse<InvitationInspectionDto>.Success(response));
+    }
 
-        var response = await authService.RegisterAsync(
+    private static async Task<IResult> AcceptInvitation(
+        InvitationAcceptRequest request,
+        HttpContext context,
+        [FromServices] IAuthService authService,
+        CancellationToken cancellationToken)
+    {
+        var response = await authService.AcceptInvitationAsync(
             request,
             context.Request.Headers.UserAgent.ToString(),
-            context.Connection.RemoteIpAddress?.ToString());
-        var publicResponse = cookieManager.Apply(context, request.TokenTransport, response);
+            context.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
         return Results.Created(
             $"/api/users/{response.User.Id}",
-            ApiResponse<AuthResponse>.Success(publicResponse, "注册成功"));
+            ApiResponse<AuthResponse>.Success(response, "注册成功"));
     }
 
     private static async Task<IResult> ChangePassword(
@@ -123,6 +130,26 @@ public static class AuthEndpoints
         await authService.LogoutAllAsync(userId);
         cookieManager.Clear(context);
         return Results.Ok(ApiResponse.Success("已退出所有设备"));
+    }
+
+    private static async Task<IResult> DeleteAccount(
+        [FromBody] DeleteAccountRequest request,
+        ClaimsPrincipal principal,
+        HttpContext context,
+        IAuthService authService,
+        AuthCookieManager cookieManager,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetIdentity(principal, out var userId, out var sessionId))
+            throw new DomainUnauthorizedException("无效的登录会话");
+
+        await authService.DeleteAccountAsync(
+            userId,
+            sessionId,
+            request,
+            cancellationToken);
+        cookieManager.Clear(context);
+        return Results.Ok(ApiResponse.Success("账号已删除"));
     }
 
     private static async Task<IResult> GetSessions(

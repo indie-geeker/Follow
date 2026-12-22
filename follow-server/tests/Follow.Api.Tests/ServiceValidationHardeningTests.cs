@@ -94,7 +94,7 @@ public sealed class ServiceValidationHardeningTests
         };
         context.Users.Add(admin);
         await context.SaveChangesAsync();
-        var service = new AdminService(context, new StubPasswordHasher());
+        var service = new AdminService(context);
 
         Assert.False(await service.DeleteUserAsync(Guid.NewGuid()));
         await Assert.ThrowsAsync<DomainConflictException>(() => service.DeleteUserAsync(admin.Id));

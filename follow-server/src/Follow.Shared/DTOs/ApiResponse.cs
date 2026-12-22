@@ -20,6 +20,11 @@ public record ApiResponse<T>
     /// Response data (null for errors)
     /// </summary>
     public T? Data { get; init; }
+
+    /// <summary>
+    /// Stable machine-readable error code. Null for successful responses.
+    /// </summary>
+    public string? ErrorCode { get; init; }
     
     /// <summary>
     /// Creates a success response
@@ -30,8 +35,8 @@ public record ApiResponse<T>
     /// <summary>
     /// Creates an error response
     /// </summary>
-    public static ApiResponse<T> Error(int code, string message)
-        => new() { Code = code, Message = message, Data = default };
+    public static ApiResponse<T> Error(int code, string message, string? errorCode = null)
+        => new() { Code = code, Message = message, ErrorCode = errorCode, Data = default };
 }
 
 /// <summary>
@@ -42,10 +47,11 @@ public record ApiResponse
     public int Code { get; init; }
     public string Message { get; init; } = string.Empty;
     public object? Data { get; init; }
+    public string? ErrorCode { get; init; }
     
     public static ApiResponse Success(string message = "Success")
         => new() { Code = 0, Message = message, Data = null };
     
-    public static ApiResponse Error(int code, string message)
-        => new() { Code = code, Message = message, Data = null };
+    public static ApiResponse Error(int code, string message, string? errorCode = null)
+        => new() { Code = code, Message = message, ErrorCode = errorCode, Data = null };
 }

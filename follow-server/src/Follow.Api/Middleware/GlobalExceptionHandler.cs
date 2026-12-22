@@ -1,5 +1,6 @@
 using Follow.Core.Exceptions;
 using Follow.Shared.DTOs;
+using Follow.Shared.Errors;
 
 namespace Follow.Api.Middleware;
 
@@ -34,7 +35,7 @@ public class GlobalExceptionHandler : IMiddleware
                 throw;
             }
 
-            if (ex is DomainValidationException or DomainConflictException or DomainNotFoundException or DomainUnauthorizedException or BadHttpRequestException or InvalidDataException)
+            if (ex is ApiContractException or DomainValidationException or DomainConflictException or DomainNotFoundException or DomainUnauthorizedException or BadHttpRequestException or InvalidDataException)
                 _logger.LogWarning("Request rejected: {Message}", ex.Message);
             else
                 _logger.LogError(ex, "An unhandled exception occurred.");
@@ -47,20 +48,25 @@ public class GlobalExceptionHandler : IMiddleware
     {
         context.Response.ContentType = "application/json";
 
-        var (statusCode, errorCode, message) = exception switch
+        var (statusCode, responseCode, errorCode, message) = exception switch
         {
-            DomainUnauthorizedException => (StatusCodes.Status401Unauthorized, 401, exception.Message),
-            DomainNotFoundException => (StatusCodes.Status404NotFound, 404, exception.Message),
-            DomainConflictException => (StatusCodes.Status409Conflict, 409, exception.Message),
-            DomainValidationException => (StatusCodes.Status400BadRequest, 400, exception.Message),
-            BadHttpRequestException badRequest => (badRequest.StatusCode, badRequest.StatusCode, SafeBadRequestMessage(badRequest.StatusCode)),
-            InvalidDataException => (StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest, "请求数据格式无效或超过大小限制"),
-            _ => (StatusCodes.Status500InternalServerError, 500, GenericServerErrorMessage)
+            ApiContractException contract => (
+                contract.StatusCode,
+                contract.StatusCode,
+                contract.ErrorCode,
+                contract.Message),
+            DomainUnauthorizedException => (StatusCodes.Status401Unauthorized, 401, (string?)null, exception.Message),
+            DomainNotFoundException => (StatusCodes.Status404NotFound, 404, (string?)null, exception.Message),
+            DomainConflictException => (StatusCodes.Status409Conflict, 409, (string?)null, exception.Message),
+            DomainValidationException => (StatusCodes.Status400BadRequest, 400, (string?)null, exception.Message),
+            BadHttpRequestException badRequest => (badRequest.StatusCode, badRequest.StatusCode, (string?)null, SafeBadRequestMessage(badRequest.StatusCode)),
+            InvalidDataException => (StatusCodes.Status400BadRequest, StatusCodes.Status400BadRequest, (string?)null, "请求数据格式无效或超过大小限制"),
+            _ => (StatusCodes.Status500InternalServerError, 500, (string?)null, GenericServerErrorMessage)
         };
 
         context.Response.StatusCode = statusCode;
 
-        var response = ApiResponse.Error(errorCode, message);
+        var response = ApiResponse.Error(responseCode, message, errorCode);
 
         await context.Response.WriteAsJsonAsync(response);
     }

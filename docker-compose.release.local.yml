@@ -20,6 +20,19 @@ services:
       JwtSettings__Audience: FollowMusicClient
       JwtSettings__AccessTokenExpirationMinutes: "60"
       JwtSettings__RefreshTokenExpirationDays: "7"
+      Instance__InstanceId: "${FOLLOW_INSTANCE_ID:?Set FOLLOW_INSTANCE_ID in .env}"
+      Instance__InstanceName: "${FOLLOW_INSTANCE_NAME:?Set FOLLOW_INSTANCE_NAME in .env}"
+      Instance__ProtocolVersion: "1"
+      Instance__MinimumClientVersion: "0.1.0"
+      Instance__ApiBasePath: /api
+      Instance__Capabilities__Invitations: "true"
+      Instance__Capabilities__AccountDeletion: "true"
+      Instance__Capabilities__RangeStreaming: "true"
+      Instance__Capabilities__Lyrics: "true"
+      Instance__Capabilities__OfflineDownloads: "true"
+      Instance__PrivacyPolicyUrl: "${FOLLOW_PRIVACY_POLICY_URL:?Set FOLLOW_PRIVACY_POLICY_URL in .env}"
+      Instance__TermsUrl: "${FOLLOW_TERMS_URL:?Set FOLLOW_TERMS_URL in .env}"
+      Instance__SupportUrl: "${FOLLOW_SUPPORT_URL:?Set FOLLOW_SUPPORT_URL in .env}"
       Auth__RegistrationMode: ${FOLLOW_AUTH_REGISTRATION_MODE:-AdminOnly}
       AdminAccount__Username: "${ADMIN_USERNAME:?Set ADMIN_USERNAME in .env}"
       AdminAccount__Email: "${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env}"

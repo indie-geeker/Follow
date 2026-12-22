@@ -16,7 +16,7 @@ public class TrackAudioRevision : BaseEntity
     public Guid? TrackId { get; set; }
     public Guid OriginalTrackId { get; set; }
     public Guid ReviewGroupId { get; set; }
-    public Guid ActingUserId { get; set; }
+    public Guid? ActingUserId { get; set; }
     public required string PreviousObjectPath { get; set; }
     public required string ReplacementObjectPath { get; set; }
     public byte[]? PreviousContentSha256 { get; set; }
@@ -55,6 +55,6 @@ public class TrackAudioRevision : BaseEntity
 
     public Track? Track { get; set; }
     public MusicImportReviewGroup ReviewGroup { get; set; } = null!;
-    public User ActingUser { get; set; } = null!;
+    public User? ActingUser { get; set; }
     public StorageDeletionJob? StorageDeletionJob { get; set; }
 }

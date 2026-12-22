@@ -20,6 +20,7 @@ public class FollowDbContext : DbContext
     public DbSet<Tag> Tags => Set<Tag>();
     public DbSet<TrackTag> TrackTags => Set<TrackTag>();
     public DbSet<UserSession> UserSessions => Set<UserSession>();
+    public DbSet<UserInvitation> UserInvitations => Set<UserInvitation>();
     public DbSet<StorageDeletionJob> StorageDeletionJobs => Set<StorageDeletionJob>();
     public DbSet<MusicImportBatch> MusicImportBatches => Set<MusicImportBatch>();
     public DbSet<MusicImportItem> MusicImportItems => Set<MusicImportItem>();
@@ -61,6 +62,21 @@ public class FollowDbContext : DbContext
             entity.HasIndex(e => e.ExpiresAt);
         });
 
+        modelBuilder.Entity<UserInvitation>(entity =>
+        {
+            entity.HasOne(e => e.CreatedByUser)
+                .WithMany()
+                .HasForeignKey(e => e.CreatedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.Property(e => e.TokenHash).HasMaxLength(32);
+            entity.Property(e => e.Role).HasConversion<string>().HasMaxLength(16);
+            entity.Property(e => e.IntendedEmail).HasMaxLength(320);
+            entity.Property(e => e.Version).IsConcurrencyToken();
+            entity.HasIndex(e => e.TokenHash).IsUnique();
+            entity.HasIndex(e => new { e.ExpiresAt, e.UsedAt, e.RevokedAt });
+        });
+
         modelBuilder.Entity<StorageDeletionJob>(entity =>
         {
             entity.Property(e => e.ObjectPath).HasMaxLength(1024);
@@ -73,7 +89,7 @@ public class FollowDbContext : DbContext
             entity.HasOne(e => e.RequestedByUser)
                 .WithMany()
                 .HasForeignKey(e => e.RequestedByUserId)
-                .OnDelete(DeleteBehavior.Restrict);
+                .OnDelete(DeleteBehavior.SetNull);
 
             entity.Property(e => e.ClientRequestId).HasMaxLength(64);
             entity.Property(e => e.SourceKind)
@@ -281,7 +297,7 @@ public class FollowDbContext : DbContext
             entity.HasOne(e => e.ActingUser)
                 .WithMany()
                 .HasForeignKey(e => e.ActingUserId)
-                .OnDelete(DeleteBehavior.Restrict);
+                .OnDelete(DeleteBehavior.SetNull);
 
             entity.HasOne(e => e.StorageDeletionJob)
                 .WithMany()

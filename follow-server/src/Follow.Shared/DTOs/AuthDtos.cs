@@ -1,14 +1,5 @@
 namespace Follow.Shared.DTOs;
 
-public record RegisterRequest(
-    string Username,
-    string Email,
-    string Password,
-    string TokenTransport = "body",
-    string? DeviceName = null);
-
-public record CreateUserRequest(string Username, string Email, string Password, string Role);
-
 public record LoginRequest(
     string Identifier,
     string Password,
@@ -18,6 +9,8 @@ public record LoginRequest(
 public record RefreshTokenRequest(
     string? RefreshToken = null,
     string TokenTransport = "body");
+
+public record DeleteAccountRequest(string Password);
 
 public record AuthResponse(
     string? AccessToken,

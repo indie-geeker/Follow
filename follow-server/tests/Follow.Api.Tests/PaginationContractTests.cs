@@ -69,7 +69,7 @@ public class PaginationContractTests
         await using var context = CreateContext();
         var trackService = ServiceFactory.CreateTrackService(context);
         var tagService = new TagService(context);
-        var adminService = new AdminService(context, new StubPasswordHasher());
+        var adminService = new AdminService(context);
         var userMusicService = new UserMusicService(context);
 
         await Assert.ThrowsAnyAsync<ArgumentException>(() => trackService.GetTracksAsync(0, 20));

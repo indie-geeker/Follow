@@ -1,9 +1,11 @@
+using System.Security.Claims;
 using Follow.Core.Entities;
 using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Shared.Constants;
 using Follow.Shared.DTOs;
 using Follow.Infrastructure.Services;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Follow.Api.Endpoints;
 
@@ -19,9 +21,9 @@ public static class AdminEndpoints
             .WithDescription("Get dashboard statistics");
 
         // User Management
-        group.MapPost("/users", CreateUser)
-            .WithName("AdminCreateUser")
-            .WithDescription("Create or invite a user with an initial password");
+        group.MapPost("/invitations", CreateInvitation)
+            .WithName("AdminCreateInvitation")
+            .WithDescription("Create a single-use invitation");
 
         group.MapPost("/users/{id:guid}/reset-password", async (
             Guid id, ResetPasswordRequest request, [Microsoft.AspNetCore.Mvc.FromServices] IAuthService authService) =>
@@ -59,21 +61,24 @@ public static class AdminEndpoints
         return Results.Ok(stats);
     }
 
-    private static async Task<IResult> CreateUser(CreateUserRequest request, IAdminService adminService)
+    private static async Task<IResult> CreateInvitation(
+        InvitationIssueRequest request,
+        ClaimsPrincipal principal,
+        [FromServices] IInvitationService invitationService,
+        CancellationToken cancellationToken)
     {
-        try
-        {
-            var user = await adminService.CreateUserAsync(request);
-            return Results.Created($"/api/admin/users/{user.Id}", user);
-        }
-        catch (DomainValidationException exception)
-        {
-            return Results.BadRequest(ApiResponse.Error(400, exception.Message));
-        }
-        catch (DomainConflictException exception)
-        {
-            return Results.Conflict(ApiResponse.Error(409, exception.Message));
-        }
+        if (!Guid.TryParse(
+                principal.FindFirstValue(ClaimTypes.NameIdentifier),
+                out var administratorId))
+            throw new DomainUnauthorizedException("无效的管理员身份");
+
+        var invitation = await invitationService.IssueAsync(
+            administratorId,
+            request,
+            cancellationToken);
+        return Results.Created(
+            $"/api/admin/invitations/{invitation.Id}",
+            ApiResponse<InvitationIssueResponse>.Success(invitation, "邀请已创建"));
     }
 
     private static async Task<IResult> GetUsers(

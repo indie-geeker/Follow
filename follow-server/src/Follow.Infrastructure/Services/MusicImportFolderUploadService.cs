@@ -348,8 +348,13 @@ public sealed class MusicImportFolderUploadService(
         var uploads = await context.MusicImportFolderUploads.AsNoTracking()
             .Where(x => x.CompletedAt == null && x.ClosedAt == null &&
                 (x.ExpiresAt <= now || x.Batch.Status == MusicImportBatchStatus.Cancelled || x.Batch.Status == MusicImportBatchStatus.CancelRequested))
-            .OrderBy(x => x.ExpiresAt).Take(20).Select(x => new { x.Id, x.Batch.RequestedByUserId }).ToArrayAsync(cancellationToken);
-        foreach (var upload in uploads) await CloseAsync(await LoadAsync(upload.RequestedByUserId, upload.Id, cancellationToken), cancellationToken);
+            .OrderBy(x => x.ExpiresAt).Take(20).Select(x => x.Id).ToArrayAsync(cancellationToken);
+        foreach (var uploadId in uploads)
+        {
+            var upload = await context.MusicImportFolderUploads.Include(x => x.Batch)
+                .SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken);
+            if (upload != null) await CloseAsync(upload, cancellationToken);
+        }
         var closed = await context.MusicImportFolderUploads.AsNoTracking()
             .Where(x => x.ClosedAt != null && x.Files.Any(file => file.CleanupQueuedAt == null))
             .OrderBy(x => x.ClosedAt).Take(20).Select(x => x.Id).ToArrayAsync(cancellationToken);

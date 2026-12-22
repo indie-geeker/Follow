@@ -23,7 +23,8 @@ public sealed class ExemptFromGlobalApiRateLimitMetadata
 
 public static class RateLimitPolicies
 {
-    public const string Register = "register";
+    public const string InvitationInspect = "invitation-inspect";
+    public const string InvitationAccept = "invitation-accept";
     public const string Login = "login";
     public const string Refresh = "refresh";
     public const string Api = "api";
@@ -103,10 +104,18 @@ public static class RateLimitConfiguration
 
             AddFixedWindowPolicy(
                 options,
-                RateLimitPolicies.Register,
+                RateLimitPolicies.InvitationInspect,
                 configuration,
-                "Register",
-                3,
+                "InvitationInspect",
+                10,
+                60,
+                RateLimitPartitionKey.ForIp);
+            AddFixedWindowPolicy(
+                options,
+                RateLimitPolicies.InvitationAccept,
+                configuration,
+                "InvitationAccept",
+                5,
                 3600,
                 RateLimitPartitionKey.ForIp);
             AddFixedWindowPolicy(

@@ -46,7 +46,7 @@ public sealed record MusicImportPhaseProgressDto(
 
 public sealed record MusicImportBatchDto(
     Guid Id,
-    Guid RequestedByUserId,
+    Guid? RequestedByUserId,
     string ClientRequestId,
     string RelativeDirectory,
     string SourceKind,

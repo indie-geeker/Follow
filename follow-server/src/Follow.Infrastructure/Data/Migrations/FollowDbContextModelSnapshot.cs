@@ -252,7 +252,7 @@ namespace Follow.Infrastructure.Data.Migrations
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
 
-                    b.Property<Guid>("RequestedByUserId")
+                    b.Property<Guid?>("RequestedByUserId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime?>("ScanCompletedAt")
@@ -1059,7 +1059,7 @@ namespace Follow.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<Guid>("ActingUserId")
+                    b.Property<Guid?>("ActingUserId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("CleanupStatus")
@@ -1280,6 +1280,60 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.ToTable("Users");
                 });
 
+            modelBuilder.Entity("Follow.Core.Entities.UserInvitation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("IntendedEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<byte[]>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("UsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("ExpiresAt", "UsedAt", "RevokedAt");
+
+                    b.ToTable("UserInvitations");
+                });
+
             modelBuilder.Entity("Follow.Core.Entities.UserSession", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1396,8 +1450,7 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.HasOne("Follow.Core.Entities.User", "RequestedByUser")
                         .WithMany()
                         .HasForeignKey("RequestedByUserId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("RequestedByUser");
                 });
@@ -1571,8 +1624,7 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.HasOne("Follow.Core.Entities.User", "ActingUser")
                         .WithMany()
                         .HasForeignKey("ActingUserId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("Follow.Core.Entities.MusicImportReviewGroup", "ReviewGroup")
                         .WithMany("AudioRevisions")
@@ -1616,6 +1668,16 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Navigation("Tag");
 
                     b.Navigation("Track");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.UserInvitation", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.User", "CreatedByUser")
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("CreatedByUser");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.UserSession", b =>

@@ -3,6 +3,7 @@ using Follow.Core.Interfaces;
 using Follow.Infrastructure.Data;
 using Follow.Infrastructure.Services;
 using Follow.Shared.DTOs;
+using Follow.Shared.Errors;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
@@ -11,12 +12,14 @@ namespace Follow.Api.Tests;
 public class UserAccountServiceTests
 {
     [Fact]
-    public async Task PublicRegistration_AlwaysCreatesNormalizedMember()
+    public async Task InvitationAcceptance_CreatesNormalizedMember()
     {
         await using var context = CreateContext();
         var service = CreateAuthService(context);
+        var token = await IssueInvitationAsync(context, "Member");
 
-        var response = await service.RegisterAsync(new RegisterRequest(
+        var response = await service.AcceptInvitationAsync(new InvitationAcceptRequest(
+            token,
             "  Ｍember.User  ",
             "  MEMBER@Example.com ",
             "StrongPassword!2026"));
@@ -24,81 +27,97 @@ public class UserAccountServiceTests
         Assert.Equal("member.user", response.User.Username);
         Assert.Equal("member@example.com", response.User.Email);
         Assert.Equal(nameof(UserRole.Member), response.User.Role);
-        Assert.Equal(nameof(UserRole.Member), (await context.Users.SingleAsync()).Role.ToString());
+        var created = await context.Users.SingleAsync(u => u.Email == "member@example.com");
+        Assert.Equal(UserRole.Member, created.Role);
     }
 
     [Fact]
-    public async Task PublicRegistration_AcceptsPasswordWithoutCharacterMix()
+    public async Task InvitationAcceptance_AcceptsPasswordWithoutCharacterMix()
     {
         await using var context = CreateContext();
         var service = CreateAuthService(context);
+        var token = await IssueInvitationAsync(context, "Member");
 
-        var response = await service.RegisterAsync(
-            new RegisterRequest("member", "member@example.com", "password"));
+        var response = await service.AcceptInvitationAsync(
+            new InvitationAcceptRequest(token, "member", "member@example.com", "password"));
 
         Assert.Equal("member", response.User.Username);
-        Assert.Equal("hashed:password", (await context.Users.SingleAsync()).PasswordHash);
+        var created = await context.Users.SingleAsync(u => u.Email == "member@example.com");
+        Assert.Equal("hashed:password", created.PasswordHash);
     }
 
     [Fact]
-    public async Task PublicRegistration_RejectsTooShortPassword()
+    public async Task InvitationAcceptance_RejectsTooShortPassword()
     {
         await using var context = CreateContext();
         var service = CreateAuthService(context);
+        var token = await IssueInvitationAsync(context, "Member");
 
-        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.RegisterAsync(
-            new RegisterRequest("member", "member@example.com", "short")));
+        var error = await Assert.ThrowsAsync<ApiContractException>(() => service.AcceptInvitationAsync(
+            new InvitationAcceptRequest(token, "member", "member@example.com", "short")));
+        Assert.Equal("account_details_invalid", error.ErrorCode);
     }
 
     [Fact]
-    public async Task AdminCreateUser_CreatesRequestedRoleWithNormalizedCredentials()
+    public async Task InvitationAcceptance_CreatesRequestedAdminRoleWithNormalizedCredentials()
     {
         await using var context = CreateContext();
-        var service = new AdminService(context, new TestPasswordHasher());
+        var service = CreateAuthService(context);
+        var token = await IssueInvitationAsync(context, "Admin");
 
-        var user = await service.CreateUserAsync(new CreateUserRequest(
+        var response = await service.AcceptInvitationAsync(new InvitationAcceptRequest(
+            token,
             "  Invited.User ",
             " INVITED@Example.com ",
-            "StrongPassword!2026",
-            "Admin"));
+            "StrongPassword!2026"));
 
-        Assert.Equal("invited.user", user.Username);
-        Assert.Equal("invited@example.com", user.Email);
-        Assert.Equal(nameof(UserRole.Admin), user.Role);
+        Assert.Equal("invited.user", response.User.Username);
+        Assert.Equal("invited@example.com", response.User.Email);
+        Assert.Equal(nameof(UserRole.Admin), response.User.Role);
     }
 
     [Fact]
-    public async Task AdminCreateUser_RejectsCanonicalDuplicate()
+    public async Task InvitationAcceptance_RejectsCanonicalDuplicate()
     {
         await using var context = CreateContext();
-        var service = new AdminService(context, new TestPasswordHasher());
+        var service = CreateAuthService(context);
+        var firstToken = await IssueInvitationAsync(context, "Member");
+        var secondToken = await IssueInvitationAsync(context, "Member");
 
-        await service.CreateUserAsync(new CreateUserRequest(
+        await service.AcceptInvitationAsync(new InvitationAcceptRequest(
+            firstToken,
             "member.user",
             "member@example.com",
-            "StrongPassword!2026",
-            "Member"));
+            "StrongPassword!2026"));
 
-        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => service.CreateUserAsync(
-            new CreateUserRequest(
+        var error = await Assert.ThrowsAsync<ApiContractException>(() => service.AcceptInvitationAsync(
+            new InvitationAcceptRequest(
+                secondToken,
                 " MEMBER.USER ",
                 "another@example.com",
-                "AnotherStrong!2026",
-                "Member")));
+                "AnotherStrong!2026")));
+        Assert.Equal("identity_conflict", error.ErrorCode);
     }
 
     [Fact]
-    public async Task AdminCreateUser_RejectsNumericRoleValues()
+    public async Task InvitationIssue_RejectsNumericRoleValues()
     {
         await using var context = CreateContext();
-        var service = new AdminService(context, new TestPasswordHasher());
+        var admin = new User
+        {
+            Username = "seedadmin",
+            Email = "seedadmin@example.com",
+            PasswordHash = "hash",
+            Role = UserRole.Admin
+        };
+        context.Users.Add(admin);
+        await context.SaveChangesAsync();
+        var invitations = new InvitationService(context);
 
-        await Assert.ThrowsAnyAsync<ArgumentException>(() => service.CreateUserAsync(
-            new CreateUserRequest(
-                "member",
-                "member@example.com",
-                "StrongPassword!2026",
-                "0")));
+        var error = await Assert.ThrowsAsync<ApiContractException>(() => invitations.IssueAsync(
+            admin.Id,
+            new InvitationIssueRequest(Role: "0")));
+        Assert.Equal("invitation_role_invalid", error.ErrorCode);
     }
 
     [Fact]
@@ -114,7 +133,7 @@ public class UserAccountServiceTests
         };
         context.Users.Add(admin);
         await context.SaveChangesAsync();
-        var service = new AdminService(context, new TestPasswordHasher());
+        var service = new AdminService(context);
 
         await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.UpdateUserRoleAsync(admin.Id, UserRole.Member));
@@ -143,7 +162,7 @@ public class UserAccountServiceTests
         });
         context.Users.Add(user);
         await context.SaveChangesAsync();
-        var service = new AdminService(context, new TestPasswordHasher());
+        var service = new AdminService(context);
 
         await service.UpdateUserRoleAsync(user.Id, UserRole.Admin);
 
@@ -154,7 +173,7 @@ public class UserAccountServiceTests
     }
 
     [Fact]
-    public async Task DeleteUser_RejectsUserReferencedByImportBatchesOrAudioRevisions()
+    public async Task DeleteUser_NullifiesImportBatchAndAudioRevisionAuditReferences()
     {
         await using var context = CreateContext();
         var userWithBatch = new User
@@ -201,14 +220,14 @@ public class UserAccountServiceTests
         context.AddRange(userWithBatch, userWithRevision, track, batch, group, revision);
         await context.SaveChangesAsync();
 
-        var service = new AdminService(context, new TestPasswordHasher());
+        var service = new AdminService(context);
 
-        await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
-            service.DeleteUserAsync(userWithBatch.Id));
-        await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
-            service.DeleteUserAsync(userWithRevision.Id));
+        Assert.True(await service.DeleteUserAsync(userWithBatch.Id));
+        Assert.True(await service.DeleteUserAsync(userWithRevision.Id));
 
-        Assert.Equal(2, await context.Users.CountAsync());
+        Assert.Empty(await context.Users.ToListAsync());
+        Assert.Null((await context.MusicImportBatches.SingleAsync()).RequestedByUserId);
+        Assert.Null((await context.TrackAudioRevisions.SingleAsync()).ActingUserId);
     }
 
     [Theory]
@@ -224,14 +243,13 @@ public class UserAccountServiceTests
     {
         await using var context = CreateContext();
         var service = CreateAuthService(context);
-        await service.RegisterAsync(
-            new RegisterRequest("ipuser", "ipuser@example.com", "StrongPassword!2026"),
+        var token = await IssueInvitationAsync(context, "Member");
+        var accepted = await service.AcceptInvitationAsync(
+            new InvitationAcceptRequest(token, "ipuser", "ipuser@example.com", "StrongPassword!2026"),
             "TestAgent/1.0",
             "203.0.113.42");
 
-        var user = await context.Users.SingleAsync();
-        var session = await context.UserSessions.SingleAsync();
-        var sessions = await service.GetSessionsAsync(user.Id, session.Id);
+        var sessions = await service.GetSessionsAsync(accepted.User.Id, accepted.SessionId);
 
         var dto = Assert.Single(sessions);
         Assert.Equal("203.0.113.42", dto.IpAddress);
@@ -265,7 +283,7 @@ public class UserAccountServiceTests
                 ["AdminAccount:Email"] = "root@example.com"
             })
             .Build();
-        var service = new AdminService(context, new TestPasswordHasher(), config);
+        var service = new AdminService(context, config);
 
         await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
             service.UpdateUserRoleAsync(envAdmin.Id, UserRole.Member));
@@ -286,6 +304,27 @@ public class UserAccountServiceTests
         return new FollowDbContext(options);
     }
 
+    private static async Task<string> IssueInvitationAsync(FollowDbContext context, string role)
+    {
+        var admin = await context.Users.FirstOrDefaultAsync(user => user.Role == UserRole.Admin);
+        if (admin == null)
+        {
+            admin = new User
+            {
+                Username = "seed.admin",
+                Email = "seed.admin@example.com",
+                PasswordHash = "hash",
+                Role = UserRole.Admin
+            };
+            context.Users.Add(admin);
+            await context.SaveChangesAsync();
+        }
+
+        var issued = await new InvitationService(context)
+            .IssueAsync(admin.Id, new InvitationIssueRequest(Role: role));
+        return issued.Token;
+    }
+
     private static AuthService CreateAuthService(FollowDbContext context)
     {
         var configuration = new ConfigurationBuilder()
@@ -300,7 +339,8 @@ public class UserAccountServiceTests
             new TestPasswordHasher(),
             new TestJwtService(),
             new RefreshTokenProtector(),
-            configuration);
+            configuration,
+            new InvitationService(context));
     }
 
     private sealed class TestPasswordHasher : IPasswordHasher
