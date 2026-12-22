@@ -1,0 +1,3 @@
+# Output from the release APK signing-certificate verification step.
+# Expected downloads.json form: SHA256:AA:BB:... (32 hexadecimal bytes).
+SHA256:<ANDROID_SIGNING_CERTIFICATE_FINGERPRINT>

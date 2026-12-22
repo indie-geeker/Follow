@@ -14,6 +14,7 @@ import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/network/audio_quality.dart';
 import 'package:follow/data/providers/audio_quality_provider.dart';
+import 'package:follow/core/platform/offline_storage_platform.dart';
 import 'package:follow/core/platform/platform_capabilities.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/services/api/api_client.dart';
@@ -1090,6 +1091,17 @@ class DownloadManager extends _$DownloadManager {
     final downloadDir = Directory(downloadPath);
     if (!await downloadDir.exists()) {
       await downloadDir.create(recursive: true);
+    }
+    if (!hasCustomDir) {
+      try {
+        await const OfflineStoragePlatform().excludeFromBackup(
+          downloadDir.path,
+        );
+      } on MissingPluginException {
+        // Headless unit tests do not register the Apple offline storage channel.
+      } catch (e) {
+        debugPrint('Failed to exclude download directory from backup: $e');
+      }
     }
     if (_isSessionStale(sessionGeneration, origin)) return;
     debugPrint('Download directory: ${downloadDir.path}');

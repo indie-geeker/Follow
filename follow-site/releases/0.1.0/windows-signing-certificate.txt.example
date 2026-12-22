@@ -1,0 +1,7 @@
+# Record the subject, issuer, validity range, and SHA-256 fingerprint from the
+# certificate that actually signs the published MSIX. Never store a private key.
+Subject: <WINDOWS_SIGNING_CERTIFICATE_SUBJECT>
+Issuer: <WINDOWS_SIGNING_CERTIFICATE_ISSUER>
+Valid from: <UTC_TIMESTAMP>
+Valid until: <UTC_TIMESTAMP>
+SHA256:<WINDOWS_SIGNING_CERTIFICATE_FINGERPRINT>

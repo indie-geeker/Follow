@@ -35,7 +35,8 @@ val isReleaseBuildRequested = gradle.startParameter.taskNames.any { task ->
 
 if (isReleaseBuildRequested && !hasReleaseSigning) {
     throw GradleException(
-        "Android release signing is not configured. Provide android/key.properties " +
+        "Release signing configuration is missing. Copy " +
+            "android/key.properties.example to android/key.properties " +
             "(storeFile, storePassword, keyAlias, keyPassword) or set " +
             "FOLLOW_ANDROID_KEYSTORE_PATH, FOLLOW_ANDROID_KEYSTORE_PASSWORD, " +
             "FOLLOW_ANDROID_KEY_ALIAS, and FOLLOW_ANDROID_KEY_PASSWORD."
@@ -71,6 +72,12 @@ android {
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
+
+                if (isReleaseBuildRequested && !storeFile!!.isFile) {
+                    throw GradleException(
+                        "Release signing keystore does not exist: ${storeFile!!.absolutePath}"
+                    )
+                }
             }
         }
     }

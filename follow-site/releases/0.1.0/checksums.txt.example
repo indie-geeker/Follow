@@ -1,0 +1,4 @@
+# Generate this file from the exact signed artifacts staged for publication.
+# Do not replace these placeholders until both files have passed platform signature verification.
+<android-apk-sha256>  <android-apk-file-name>
+<windows-msix-sha256>  <windows-msix-file-name>

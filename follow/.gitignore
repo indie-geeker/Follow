@@ -81,6 +81,8 @@ app.*.map.json
 /android/local.properties
 /android/*.iml
 /android/key.properties
+/android/*.jks
+/android/*.keystore
 /android/app/google-services.json
 
 # ----------------
