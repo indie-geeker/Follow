@@ -132,80 +132,124 @@
 
     <el-dialog
       v-model="inviteDialogVisible"
-      title="创建邀请账号"
-      width="min(560px, calc(100vw - 32px))"
+      :title="inviteResult ? '一次性邀请已生成' : '邀请家庭成员'"
+      width="min(600px, calc(100vw - 32px))"
       append-to-body
       destroy-on-close
       :close-on-click-modal="false"
-      @closed="resetInviteForm"
+      @closed="resetInviteFlow"
     >
-      <div class="invite-brief">
-        <div class="invite-brief__icon">
-          <UserFilled />
-        </div>
-        <div>
-          <strong>为成员准备一个可立即登录的账号</strong>
-          <p>系统暂不发送邮件，请通过安全渠道交付邮箱和临时密码。</p>
-        </div>
-      </div>
+      <template v-if="inviteResult">
+        <div class="invitation-result">
+          <div class="result-heading">
+            <span class="result-kicker">ONE-TIME INVITATION</span>
+            <h3>交给家人的入场凭证</h3>
+            <p>扫码可直接在 Follow 中打开，也可以复制链接通过可信渠道发送。</p>
+          </div>
 
-      <el-form
-        ref="inviteFormRef"
-        :model="inviteForm"
-        :rules="inviteRules"
-        label-position="top"
-        class="invite-form"
-        @submit.prevent="createInvitedUser"
-      >
-        <div class="form-grid">
-          <el-form-item label="用户名" prop="username">
+          <div class="invitation-pass">
+            <div class="qr-frame" aria-label="Follow 邀请二维码">
+              <QrcodeVue
+                :value="invitationDeepLink"
+                :size="188"
+                level="M"
+                foreground="#17213b"
+                background="#ffffff"
+              />
+            </div>
+            <div class="pass-details">
+              <span class="pass-label">服务器</span>
+              <strong>{{ invitationOrigin }}</strong>
+              <span class="pass-label">邀请角色</span>
+              <strong>{{ inviteResult.role === 'Admin' ? '管理员' : '普通成员' }}</strong>
+              <span class="pass-label">有效期至</span>
+              <strong>{{ invitationExpiry }}</strong>
+              <span v-if="inviteResult.intendedEmail" class="email-chip">
+                限 {{ inviteResult.intendedEmail }} 使用
+              </span>
+            </div>
+          </div>
+
+          <div class="one-time-warning" role="status">
+            <WarningFilled />
+            <div>
+              <strong>此邀请密钥仅显示一次</strong>
+              <p>关闭窗口后将立即从页面内存中清除，无法再次查看。请先完成复制或扫码。</p>
+            </div>
+          </div>
+
+          <div class="copy-actions">
+            <el-button type="primary" :icon="CopyDocument" @click="copyInvitationText">
+              复制完整邀请
+            </el-button>
+            <el-button :icon="Link" @click="copyInvitationPageUrl">
+              复制网页邀请链接
+            </el-button>
+          </div>
+
+          <code class="redacted-link">{{ redactedInvitationDeepLink }}</code>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="invite-brief">
+          <div class="invite-brief__icon">
+            <UserFilled />
+          </div>
+          <div>
+            <strong>让家人自行设置账号与密码</strong>
+            <p>系统只生成短期、单次有效的邀请，家人将在自己的设备上设置密码。</p>
+          </div>
+        </div>
+
+        <el-form
+          ref="inviteFormRef"
+          :model="inviteForm"
+          :rules="inviteRules"
+          label-position="top"
+          class="invite-form"
+          @submit.prevent="issueInvitation"
+        >
+          <el-form-item label="指定邮箱（可选）" prop="intendedEmail">
             <el-input
-              v-model="inviteForm.username"
-              maxlength="32"
+              v-model="inviteForm.intendedEmail"
+              type="email"
               autocomplete="off"
-              placeholder="例如 family.member"
+              placeholder="family@example.com"
             />
+            <p class="field-hint">留空则任何拿到邀请的人都可以填写自己的邮箱。</p>
           </el-form-item>
 
-          <el-form-item label="角色" prop="role">
-            <el-radio-group v-model="inviteForm.role" class="role-selector">
-              <el-radio-button value="Member">普通成员</el-radio-button>
-              <el-radio-button value="Admin">管理员</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-        </div>
+          <div class="form-grid">
+            <el-form-item label="角色" prop="role">
+              <el-radio-group v-model="inviteForm.role" class="role-selector">
+                <el-radio-button value="Member">普通成员</el-radio-button>
+                <el-radio-button value="Admin">管理员</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
 
-        <el-form-item label="登录邮箱" prop="email">
-          <el-input
-            v-model="inviteForm.email"
-            type="email"
-            autocomplete="off"
-            placeholder="member@example.com"
-          />
-        </el-form-item>
-
-        <el-form-item label="临时密码" prop="password">
-          <el-input
-            v-model="inviteForm.password"
-            type="password"
-            show-password
-            autocomplete="new-password"
-            placeholder="6–128 个字符，不能包含空白字符"
-          >
-            <template #append>
-              <el-button :icon="Refresh" aria-label="重新生成临时密码" @click="refreshTemporaryPassword" />
-              <el-button :icon="CopyDocument" aria-label="复制临时密码" @click="copyTemporaryPassword" />
-            </template>
-          </el-input>
-          <p class="password-hint">创建后无法再次查看此密码，请先复制并安全交付给用户。</p>
-        </el-form-item>
-      </el-form>
+            <el-form-item label="有效期" prop="expiresInHours">
+              <el-select v-model="inviteForm.expiresInHours" class="expiry-select">
+                <el-option label="24 小时" :value="24" />
+                <el-option label="48 小时（推荐）" :value="48" />
+                <el-option label="72 小时" :value="72" />
+                <el-option label="7 天" :value="168" />
+              </el-select>
+            </el-form-item>
+          </div>
+        </el-form>
+      </template>
 
       <template #footer>
-        <el-button :disabled="inviteSubmitting" @click="inviteDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="inviteSubmitting" @click="createInvitedUser">
-          创建账号
-        </el-button>
+        <template v-if="inviteResult">
+          <el-button type="primary" @click="inviteDialogVisible = false">已安全交付，关闭</el-button>
+        </template>
+        <template v-else>
+          <el-button :disabled="inviteSubmitting" @click="inviteDialogVisible = false">取消</el-button>
+          <el-button type="primary" :loading="inviteSubmitting" @click="issueInvitation">
+            生成一次性邀请
+          </el-button>
+        </template>
       </template>
     </el-dialog>
   </div>
@@ -213,29 +257,36 @@
 
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, onBeforeUnmount } from 'vue'
-import { CopyDocument, Plus, Refresh, Search, UserFilled } from '@element-plus/icons-vue'
+import { CopyDocument, Link, Plus, Refresh, Search, UserFilled, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import api from '@/api'
+import QrcodeVue from 'qrcode.vue'
+import api, { invitations } from '@/api'
 import { createLatestRequestGate } from '@/utils/latestRequest'
 import AdminPagination from '@/components/AdminPagination.vue'
 import { useAuthStore } from '@/stores/auth'
+import type { InvitationIssueResult, InvitationRole } from '@/types/invitation'
 import type { AdminUser, AdminUserPageResponse } from '@/types/music'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { isConfirmDismissed } from '@/utils/confirm'
 import {
+  buildInvitationClipboardText,
+  buildInvitationDeepLink,
+  buildInvitationPageUrl,
+  formatInvitationExpiry,
+  normalizeInvitationOrigin,
+  redactInvitationUrl
+} from '@/utils/invitationLink'
+import {
   generateTemporaryPassword,
   normalizeEmail,
-  normalizeUsername,
   validateEmail,
-  validatePassword,
-  validateUsername
+  validatePassword
 } from '@/utils/userCredentials'
 
 interface InviteForm {
-  username: string
-  email: string
-  password: string
-  role: 'Admin' | 'Member'
+  intendedEmail: string
+  role: InvitationRole
+  expiresInHours: number
 }
 
 const authStore = useAuthStore()
@@ -278,11 +329,12 @@ async function submitReset() {
 }
 const inviteSubmitting = ref(false)
 const inviteFormRef = ref<FormInstance>()
+const inviteResult = ref<InvitationIssueResult | null>(null)
+const invitationOrigin = ref('')
 const inviteForm = reactive<InviteForm>({
-  username: '',
-  email: '',
-  password: '',
-  role: 'Member'
+  intendedEmail: '',
+  role: 'Member',
+  expiresInHours: 48
 })
 
 const hasActiveFilters = computed(() => Boolean(appliedSearch.value) || roleFilter.value !== 'all')
@@ -296,20 +348,29 @@ function isCurrentUser(user: AdminUser): boolean {
 }
 
 const inviteRules: FormRules<InviteForm> = {
-  username: [{
-    validator: (_rule, value: string, callback) => completeValidation(validateUsername(value), callback),
+  intendedEmail: [{
+    validator: (_rule, value: string, callback) => completeValidation(
+      value.trim() ? validateEmail(value) : null,
+      callback
+    ),
     trigger: ['blur', 'change']
   }],
-  email: [{
-    validator: (_rule, value: string, callback) => completeValidation(validateEmail(value), callback),
-    trigger: ['blur', 'change']
-  }],
-  password: [{
-    validator: (_rule, value: string, callback) => completeValidation(validatePassword(value), callback),
-    trigger: ['blur', 'change']
-  }],
-  role: [{ required: true, message: '请选择用户角色', trigger: 'change' }]
+  role: [{ required: true, message: '请选择用户角色', trigger: 'change' }],
+  expiresInHours: [{ required: true, message: '请选择邀请有效期', trigger: 'change' }]
 }
+
+const invitationDeepLink = computed(() => inviteResult.value
+  ? buildInvitationDeepLink(invitationOrigin.value, inviteResult.value.token)
+  : '')
+const invitationPageUrl = computed(() => inviteResult.value
+  ? buildInvitationPageUrl(invitationOrigin.value, inviteResult.value.token)
+  : '')
+const invitationExpiry = computed(() => inviteResult.value
+  ? formatInvitationExpiry(inviteResult.value.expiresAt)
+  : '')
+const redactedInvitationDeepLink = computed(() =>
+  redactInvitationUrl(invitationDeepLink.value)
+)
 
 async function loadUsers() {
   const token = usersRequestGate.begin()
@@ -372,26 +433,17 @@ async function toggleRole(user: AdminUser) {
 }
 
 function openInviteDialog() {
-  resetInviteForm()
-  inviteForm.password = generateTemporaryPassword()
+  resetInviteFlow()
   inviteDialogVisible.value = true
 }
 
-function resetInviteForm() {
-  inviteForm.username = ''
-  inviteForm.email = ''
-  inviteForm.password = ''
+function resetInviteFlow() {
+  inviteResult.value = null
+  invitationOrigin.value = ''
+  inviteForm.intendedEmail = ''
   inviteForm.role = 'Member'
+  inviteForm.expiresInHours = 48
   inviteFormRef.value?.clearValidate()
-}
-
-function refreshTemporaryPassword() {
-  inviteForm.password = generateTemporaryPassword()
-  inviteFormRef.value?.validateField('password')
-}
-
-function copyTemporaryPassword() {
-  return copyPassword(inviteForm.password)
 }
 
 async function copyPassword(password: string) {
@@ -405,7 +457,7 @@ async function copyPassword(password: string) {
   }
 }
 
-async function createInvitedUser() {
+async function issueInvitation() {
   if (!inviteFormRef.value || inviteSubmitting.value) return
 
   const isValid = await inviteFormRef.value.validate().catch(() => false)
@@ -413,25 +465,45 @@ async function createInvitedUser() {
 
   inviteSubmitting.value = true
   try {
-    const response = await api.post('/api/admin/users', {
-      username: normalizeUsername(inviteForm.username),
-      email: normalizeEmail(inviteForm.email),
-      password: inviteForm.password,
-      role: inviteForm.role
+    const origin = normalizeInvitationOrigin(window.location.origin)
+    const result = await invitations.issue({
+      intendedEmail: inviteForm.intendedEmail.trim()
+        ? normalizeEmail(inviteForm.intendedEmail)
+        : null,
+      role: inviteForm.role,
+      expiresInHours: inviteForm.expiresInHours
     })
-
-    if (response.data?.code && response.data.code !== 0) {
-      throw new Error(response.data.message || '创建用户失败')
-    }
-
-    ElMessage.success(`已创建 ${response.data.username} 的账号`)
-    inviteDialogVisible.value = false
-    pagination.page = 1
-    await loadUsers()
+    invitationOrigin.value = origin
+    inviteResult.value = result
+    ElMessage.success('一次性邀请已生成')
   } catch (error: unknown) {
-    ElMessage.error(getApiErrorMessage(error, '创建用户失败'))
+    ElMessage.error(getApiErrorMessage(error, '创建邀请失败'))
   } finally {
     inviteSubmitting.value = false
+  }
+}
+
+async function copyInvitationText() {
+  if (!inviteResult.value) return
+  const text = buildInvitationClipboardText({
+    origin: invitationOrigin.value,
+    token: inviteResult.value.token,
+    expiresAt: inviteResult.value.expiresAt
+  })
+  await copyToClipboard(text, '完整邀请已复制')
+}
+
+async function copyInvitationPageUrl() {
+  if (!inviteResult.value) return
+  await copyToClipboard(invitationPageUrl.value, '网页邀请链接已复制')
+}
+
+async function copyToClipboard(value: string, successMessage: string) {
+  try {
+    await navigator.clipboard.writeText(value)
+    ElMessage.success(successMessage)
+  } catch {
+    ElMessage.warning('复制失败，请检查浏览器剪贴板权限后重试')
   }
 }
 
@@ -519,7 +591,7 @@ onBeforeUnmount(() => {
 }
 
 .invite-brief p,
-.password-hint {
+.field-hint {
   margin: 0;
   color: var(--text-secondary);
   font-size: 12px;
@@ -545,9 +617,154 @@ onBeforeUnmount(() => {
   width: 100%;
 }
 
-.password-hint {
+.field-hint {
   width: 100%;
   margin-top: 7px;
+}
+
+.expiry-select {
+  width: 100%;
+}
+
+.invitation-result {
+  display: grid;
+  gap: 20px;
+}
+
+.result-heading {
+  text-align: center;
+}
+
+.result-kicker {
+  display: inline-block;
+  margin-bottom: 8px;
+  color: var(--text-accent);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+}
+
+.result-heading h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+
+.result-heading p {
+  max-width: 460px;
+  margin: 8px auto 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.invitation-pass {
+  display: grid;
+  grid-template-columns: 214px minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+  padding: 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-accent);
+  border-radius: 18px;
+}
+
+.qr-frame {
+  display: grid;
+  width: 212px;
+  height: 212px;
+  place-items: center;
+  background: #ffffff;
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(23, 33, 59, 0.12);
+}
+
+.pass-details {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pass-details strong {
+  margin-bottom: 10px;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pass-label {
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.email-chip {
+  justify-self: start;
+  max-width: 100%;
+  padding: 5px 10px;
+  overflow: hidden;
+  color: var(--text-accent);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(102, 126, 234, 0.14);
+  border-radius: 999px;
+}
+
+.one-time-warning {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 14px 16px;
+  color: var(--text-primary);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 12px;
+}
+
+.one-time-warning svg {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  color: #f59e0b;
+}
+
+.one-time-warning strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 13px;
+}
+
+.one-time-warning p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.copy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.redacted-link {
+  display: block;
+  padding: 10px 12px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--bg-surface);
+  border-radius: 10px;
 }
 
 @media (max-width: 640px) {
@@ -555,9 +772,14 @@ onBeforeUnmount(() => {
     width: 100%;
   }
 
-  .form-grid {
+  .form-grid,
+  .invitation-pass {
     grid-template-columns: 1fr;
-    gap: 0;
+    gap: 12px;
+  }
+
+  .qr-frame {
+    margin: 0 auto;
   }
 }
 

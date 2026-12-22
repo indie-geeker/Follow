@@ -94,3 +94,19 @@ test('large framework dependencies are split into cacheable vendor chunks', () =
   assert.match(config, /element-plus/)
   assert.match(config, /vue-vendor/)
 })
+
+test('user invitations use one-time QR and copy actions instead of admin account creation', () => {
+  const source = readSource('views/users/UsersView.vue')
+
+  assert.match(source, /import QrcodeVue from ['"]qrcode\.vue['"]/)
+  assert.match(source, /<QrcodeVue\b/)
+  assert.match(source, /invitations\.issue\(/)
+  assert.match(source, /intendedEmail/)
+  assert.match(source, /expiresInHours/)
+  assert.match(source, /copyInvitationText/)
+  assert.match(source, /copyInvitationPageUrl/)
+  assert.match(source, /此邀请密钥仅显示一次/)
+  assert.match(source, /inviteResult\.value\s*=\s*null/)
+  assert.doesNotMatch(source, /localStorage|sessionStorage/)
+  assert.doesNotMatch(source, /api\.post\(['"]\/api\/admin\/users['"]/)
+})

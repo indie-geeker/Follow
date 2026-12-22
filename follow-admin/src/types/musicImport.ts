@@ -257,7 +257,7 @@ export interface MusicImportReviewBatchState {
 
 export interface MusicImportBatchSummary {
   id: string
-  requestedByUserId: string
+  requestedByUserId: string | null
   clientRequestId: string
   relativeDirectory: string
   sourceKind: MusicImportSourceKind
