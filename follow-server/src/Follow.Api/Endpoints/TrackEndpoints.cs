@@ -22,7 +22,7 @@ public static class TrackEndpoints
         // Public endpoints (authenticated users)
         group.MapGet("/", GetTracks)
             .WithName("GetTracks")
-            .WithDescription("Get all tracks with pagination")
+            .WithDescription("Get tracks with pagination, filters and sorting")
             .RequireAuthorization();
 
         group.MapGet("/{id:guid}", GetTrackById)
@@ -126,19 +126,41 @@ public static class TrackEndpoints
         Guid? artistId = null,
         Guid? albumId = null,
         bool includeMissing = false,
-        bool onlyMissing = false)
+        bool onlyMissing = false,
+        bool favorite = false,
+        bool lossless = false,
+        Guid[]? tagIds = null,
+        string? sort = null,
+        CancellationToken cancellationToken = default)
     {
+        Guid? favoritedByUserId = null;
+        if (favorite)
+        {
+            // Favorites are personal, so the user always comes from the token.
+            if (!Guid.TryParse(principal.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId))
+                return Results.Unauthorized();
+            favoritedByUserId = userId;
+        }
+
         var isAdmin = principal.IsInRole(Roles.Admin);
         var filterOnlyMissing = onlyMissing && isAdmin;
         var allowMissing = (includeMissing || onlyMissing) && isAdmin;
         var (tracks, totalCount) = await trackService.GetTracksAsync(
-            page,
-            pageSize,
-            search,
-            artistId,
-            albumId,
-            allowMissing,
-            filterOnlyMissing);
+            new TrackQuery
+            {
+                Page = page,
+                PageSize = pageSize,
+                Search = search,
+                ArtistId = artistId,
+                AlbumId = albumId,
+                IncludeMissing = allowMissing,
+                OnlyMissing = filterOnlyMissing,
+                FavoritedByUserId = favoritedByUserId,
+                LosslessOnly = lossless,
+                TagIds = tagIds ?? [],
+                Sort = TrackQuery.ParseSort(sort)
+            },
+            cancellationToken);
         return Results.Ok(new
         {
             tracks,
@@ -173,9 +195,18 @@ public static class TrackEndpoints
         Guid id, ITrackService trackService, ITrackMediaResolver mediaResolver, CancellationToken cancellationToken)
     {
         var track = await trackService.GetTrackByIdAsync(id);
-        if (track is { ExternalLyrics: true, MissingSince: null } &&
-            await mediaResolver.ResolveAudioAsync(id, cancellationToken) is { } media)
-            track = track with { AudioVersion = media.AudioVersion };
+        if (track is { ExternalLyrics: true, MissingSince: null })
+        {
+            try
+            {
+                if (await mediaResolver.ResolveAudioAsync(id, cancellationToken) is { } media)
+                    track = track with { AudioVersion = media.AudioVersion };
+            }
+            catch (LibraryOfflineException)
+            {
+                // Indexed details stay readable while the music drive is offline.
+            }
+        }
         return track == null ? Results.NotFound() : Results.Ok(track);
     }
 
@@ -193,7 +224,20 @@ public static class TrackEndpoints
         if (quality != "original" && !AudioTranscodeCache.Profiles.ContainsKey(quality))
             return Results.BadRequest(new { error = "Unknown audio quality profile." });
 
-        var media = await mediaResolver.ResolveAudioAsync(id, cancellationToken);
+        TrackAudioMedia? media;
+        try
+        {
+            media = await mediaResolver.ResolveAudioAsync(id, cancellationToken);
+        }
+        catch (LibraryOfflineException ex)
+        {
+            // The header lets clients recognize this from HEAD probes, which carry no body.
+            context.Response.Headers["X-Follow-Error"] = LibraryOfflineException.ErrorCode;
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Json(
+                new { code = 503, message = ex.Message, errorCode = LibraryOfflineException.ErrorCode },
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
         if (media == null)
             return Results.NotFound();
 
@@ -221,7 +265,6 @@ public static class TrackEndpoints
                         return Results.File(cached.Stream, "audio/mp4", enableRangeProcessing: true,
                             entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{cached.ETag}\""));
                     }
-                    context.Response.Headers.AcceptRanges = "bytes";
                     context.Response.ContentType = "audio/mp4";
                     return Results.StatusCode(StatusCodes.Status200OK);
                 }

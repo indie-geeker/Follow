@@ -5,13 +5,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:follow/core/platform/window_background.dart';
 import 'package:follow/core/theme/app_theme.dart';
+import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/theme_provider.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/features/auth/invitation_join_page.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:follow/data/providers/audio_provider.dart';
+import 'package:follow/data/providers/album_provider.dart';
+import 'package:follow/data/providers/artist_provider.dart';
+import 'package:follow/data/providers/audio_quality_provider.dart';
 import 'package:follow/data/providers/auth_provider.dart';
+import 'package:follow/data/providers/connectivity_provider.dart';
+import 'package:follow/data/providers/download_provider.dart';
+import 'package:follow/data/providers/history_provider.dart';
+import 'package:follow/data/providers/lyrics_provider.dart';
+import 'package:follow/data/providers/playlist_provider.dart';
+import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/data/services/api/api_client.dart';
 
 class FollowApp extends ConsumerStatefulWidget {
@@ -78,6 +89,32 @@ class _FollowAppState extends ConsumerState<FollowApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       ref.read(authProvider.notifier).retryRestore();
+      unawaited(ref.read(serverOfflineProvider.notifier).retry());
+    }
+  }
+
+  /// Replaces what was shown from the cache, or failed, while offline.
+  void _refreshAfterReconnect() {
+    ref.read(authProvider.notifier).retryRestore();
+    ref.invalidate(favoritesProvider);
+    ref.invalidate(historyProvider);
+    ref.invalidate(playlistsProvider);
+    ref.invalidate(playlistDetailProvider);
+    ref.invalidate(albumsProvider);
+    ref.invalidate(artistsProvider);
+    ref.invalidate(albumProvider);
+    ref.invalidate(artistProvider);
+    ref.invalidate(albumTracksProvider);
+    ref.invalidate(artistTracksProvider);
+    ref.invalidate(availableAudioQualitiesProvider);
+    ref.invalidate(downloadedTracksServerMapProvider);
+    // Reloading a list that works would throw the user back to its start.
+    if (ref.exists(tracksProvider) && ref.read(tracksProvider).hasError) {
+      ref.invalidate(tracksProvider);
+    }
+    if (ref.exists(currentTrackLyricsProvider) &&
+        ref.read(currentTrackLyricsProvider).hasError) {
+      ref.invalidate(currentTrackLyricsProvider);
     }
   }
 
@@ -106,8 +143,19 @@ class _FollowAppState extends ConsumerState<FollowApp>
       });
     });
 
+    ref.listen<bool>(serverOfflineProvider, (previous, offline) {
+      if (previous == true && !offline) _refreshAfterReconnect();
+      if (ref.exists(audioPlayerServiceProvider)) {
+        ref
+            .read(audioPlayerServiceProvider)
+            .handleServerReachability(offline: offline);
+      }
+    });
+
     // Listen to auth state changes
     ref.listen<AuthState>(authProvider, (previous, next) {
+      // The player restores the last queue as soon as it exists.
+      if (next is AuthStateAuthenticated) ref.read(audioPlayerServiceProvider);
       // Navigate to login whenever the user becomes unauthenticated
       // This covers explicit logout, token expiration (401), etc.
       if (next is AuthStateUnauthenticated &&
@@ -133,6 +181,10 @@ class _FollowAppState extends ConsumerState<FollowApp>
         GlobalCupertinoLocalizations.delegate,
       ],
       routerConfig: _appRouter.config(),
+      builder: (context, child) => WindowBackground(
+        color: context.followTokens.background,
+        child: child ?? const SizedBox.shrink(),
+      ),
     );
   }
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/data/services/auth/auth_repository.dart';
 
 typedef DeleteAccount = Future<void> Function(String password);
@@ -38,37 +39,48 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
       if (mounted) Navigator.of(context).pop(true);
     } on AccountDeletionException catch (error) {
       if (!mounted) return;
-      setState(() => _error = _messageFor(error.failure));
+      final l10n = AppLocalizations.of(context);
+      setState(() => _error = _messageFor(l10n, error.failure));
     } on Object {
       if (!mounted) return;
-      setState(() => _error = _messageFor(AccountDeletionFailure.unknown));
+      final l10n = AppLocalizations.of(context);
+      setState(
+        () => _error = _messageFor(l10n, AccountDeletionFailure.unknown),
+      );
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
   }
 
-  String _messageFor(AccountDeletionFailure failure) {
+  String _messageFor(AppLocalizations l10n, AccountDeletionFailure failure) {
     return switch (failure) {
-      AccountDeletionFailure.invalidPassword => '当前密码不正确，请重新输入。',
-      AccountDeletionFailure.lastAdministrator =>
-        '这是服务器最后一个管理员账号。请先转移管理员权限；若不再使用该实例，请由服务器所有者关闭服务器。',
-      AccountDeletionFailure.sessionExpired =>
-        '登录已失效，服务器未确认删除账号。本机会话已退出，离线内容清理会在应用启动时继续。请重新登录后再删除账号。',
-      AccountDeletionFailure.serverUnavailable => '服务器未确认删除，本地账号和下载内容均已保留。',
-      AccountDeletionFailure.unknown => '删除未完成，本地账号和下载内容均已保留。',
+      AccountDeletionFailure.invalidPassword => l10n.get(
+        'deleteAccountInvalidPassword',
+      ),
+      AccountDeletionFailure.lastAdministrator => l10n.get(
+        'deleteAccountLastAdmin',
+      ),
+      AccountDeletionFailure.sessionExpired => l10n.get(
+        'deleteAccountSessionExpired',
+      ),
+      AccountDeletionFailure.serverUnavailable => l10n.get(
+        'deleteAccountServerUnavailable',
+      ),
+      AccountDeletionFailure.unknown => l10n.get('deleteAccountUnknownError'),
     };
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return AlertDialog(
-      title: const Text('删除账号'),
+      title: Text(l10n.get('deleteAccountTitle')),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('删除后，服务器账号、登录会话以及本设备上的离线音乐都将被永久清除。'),
+            Text(l10n.get('deleteAccountWarning')),
             const SizedBox(height: 16),
             TextField(
               key: const ValueKey('delete-account-password'),
@@ -76,9 +88,9 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
               obscureText: true,
               enabled: !_submitting,
               autofillHints: const [AutofillHints.password],
-              decoration: const InputDecoration(
-                labelText: '当前密码',
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                labelText: l10n.get('currentPassword'),
+                border: const OutlineInputBorder(),
               ),
               onChanged: (_) => setState(() => _error = null),
             ),
@@ -90,7 +102,7 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
               onChanged: _submitting
                   ? null
                   : (value) => setState(() => _confirmed = value ?? false),
-              title: const Text('我确认永久删除账号及本机离线内容'),
+              title: Text(l10n.get('deleteAccountConfirmCheckbox')),
               controlAffinity: ListTileControlAffinity.leading,
             ),
             if (_error case final error?) ...[
@@ -109,7 +121,7 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
           onPressed: _submitting
               ? null
               : () => Navigator.of(context).pop(false),
-          child: const Text('取消'),
+          child: Text(l10n.get('cancel')),
         ),
         FilledButton(
           key: const ValueKey('delete-account-submit'),
@@ -122,7 +134,7 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
                   dimension: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Text('永久删除'),
+              : Text(l10n.get('deleteAccountPermanentAction')),
         ),
       ],
     );

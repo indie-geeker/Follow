@@ -205,6 +205,7 @@ class _PlayerModeControlState extends ConsumerState<PlayerModeControl>
       child: PlayerControlButton(
         icon: icon,
         size: 24,
+        filled: false,
         tooltip: tooltip,
         isActive: mode != PlayMode.sequence,
         onPressed: _cycleMode,

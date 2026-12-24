@@ -50,6 +50,9 @@ void main() {
             )
           else
             playerPositionProvider.overrideWith((ref) => positionStream),
+          playerBufferedPositionProvider.overrideWithValue(
+            const AsyncData(Duration(seconds: 90)),
+          ),
           playerDurationProvider.overrideWithValue(
             const AsyncData(Duration(seconds: 180)),
           ),
@@ -92,6 +95,19 @@ void main() {
     await tester.pump();
 
     expect(audioService.nextCalls, 1);
+  });
+
+  testWidgets('shows how much of the song is buffered', (tester) async {
+    await pumpMiniPlayer(tester);
+
+    final fill = find.byKey(const ValueKey('player-buffered-fill'));
+    expect(tester.widget<FractionallySizedBox>(fill).widthFactor, 0.5);
+    final painted = find.descendant(
+      of: fill,
+      matching: find.byType(ColoredBox),
+    );
+    expect(tester.getSize(painted), const Size(160, 2));
+    expect(tester.getTopLeft(painted).dx, 0);
   });
 
   testWidgets('position ticks rebuild only the mini progress indicator', (

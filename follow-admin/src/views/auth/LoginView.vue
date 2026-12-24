@@ -46,6 +46,9 @@
       <p v-if="insecureOriginWarning" class="origin-warning" role="alert">
         {{ insecureOriginWarning }}
       </p>
+      <p v-else-if="sessionExpiredNotice" class="origin-warning" role="status">
+        {{ sessionExpiredNotice }}
+      </p>
 
       <el-form
         ref="formRef"
@@ -141,6 +144,10 @@ const insecureOriginWarning = computed(() => {
   }
   return ''
 })
+
+const sessionExpiredNotice = computed(() =>
+  route.query.reason === 'expired' ? '登录会话已过期或已下线，请重新登录。' : ''
+)
 
 function safeStorage(): Storage | null {
   try {

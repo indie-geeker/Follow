@@ -64,6 +64,13 @@ public sealed class LocalFileStreamResult : IResult
                     httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
                     return;
                 }
+                catch (UnauthorizedAccessException ex)
+                {
+                    var logger = httpContext.RequestServices.GetService<ILogger<LocalFileStreamResult>>();
+                    logger?.LogWarning(ex, "Permission denied reading direct-library audio file {FilePath}", _fullPath);
+                    httpContext.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    return;
+                }
             }
             else
             {
@@ -92,8 +99,13 @@ public sealed class LocalFileStreamResult : IResult
                 return;
             }
 
+            var effectiveRangeHeader = StorageObjectResult.MatchesIfRange(
+                httpContext.Request.Headers.IfRange,
+                formattedETag)
+                ? httpContext.Request.Headers.Range.ToString()
+                : string.Empty;
             var range = RangeRequestParser.Parse(
-                httpContext.Request.Headers.Range.ToString(),
+                effectiveRangeHeader,
                 fileLength);
             httpContext.Response.Headers.AcceptRanges = "bytes";
             httpContext.Response.ContentType = _contentType;

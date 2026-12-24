@@ -5,7 +5,10 @@ import 'dart:io';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:follow/core/cache/disk_cache.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/config/app_config.dart';
 import 'package:follow/data/providers/lyrics_provider.dart';
@@ -13,7 +16,9 @@ import 'package:follow/data/services/lyrics_service.dart';
 import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/network/audio_quality.dart';
+import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/audio_quality_provider.dart';
+import 'package:follow/core/platform/download_locations.dart';
 import 'package:follow/core/platform/offline_storage_platform.dart';
 import 'package:follow/core/platform/platform_capabilities.dart';
 import 'package:follow/data/models/track.dart';
@@ -27,9 +32,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 part 'download_provider.g.dart';
 
 const _downloadPathKey = 'custom_download_path';
+const _downloadBookmarkKey = 'custom_download_path_bookmark';
 const _downloadedMetadataKey = 'downloaded_tracks_metadata';
 const _pendingTasksKey = 'pending_download_tasks_metadata';
 const _legacyDownloadOriginKey = 'follow.downloads.legacyOrigin';
+const _pendingAccountPurgeOriginsKey =
+    'follow.downloads.pendingAccountPurgeOrigins.v1';
 
 Future<void> bindLegacyDownloads(SharedPreferences prefs) async {
   if (!prefs.containsKey(_legacyDownloadOriginKey)) {
@@ -40,30 +48,293 @@ Future<void> bindLegacyDownloads(SharedPreferences prefs) async {
   }
 }
 
-String? _downloadOriginNamespace(SharedPreferences prefs) {
-  final origin = AppConfig.apiBaseUri.origin;
+String? _downloadOriginNamespaceFor(SharedPreferences prefs, String origin) {
   final legacyOrigin = prefs.getString(_legacyDownloadOriginKey) ?? origin;
   return origin == legacyOrigin ? null : base64Url.encode(utf8.encode(origin));
 }
 
-String _originKey(SharedPreferences prefs, String key) {
-  final namespace = _downloadOriginNamespace(prefs);
+String? _downloadOriginNamespace(SharedPreferences prefs) =>
+    _downloadOriginNamespaceFor(prefs, AppConfig.apiBaseUri.origin);
+
+String _originKeyFor(SharedPreferences prefs, String key, String origin) {
+  final namespace = _downloadOriginNamespaceFor(prefs, origin);
   return namespace == null ? key : '$key.$namespace';
+}
+
+String _originKey(SharedPreferences prefs, String key) =>
+    _originKeyFor(prefs, key, AppConfig.apiBaseUri.origin);
+
+/// Runs any offline audio, lyrics, metadata, and image cache cleanup deferred
+/// from an account deletion (either immediately or on the next app startup).
+///
+/// Returns `true` when all pending origins are completely cleaned.
+Future<bool> runPendingOfflineDataPurge({
+  SharedPreferences? prefsOverride,
+  Future<String?> Function()? documentsDirProvider,
+  Future<void> Function()? clearImageCaches,
+}) async {
+  final prefs = prefsOverride ?? await SharedPreferences.getInstance();
+  final pendingOrigins = List<String>.from(
+    prefs.getStringList(_pendingAccountPurgeOriginsKey) ?? const <String>[],
+  );
+  if (pendingOrigins.isEmpty) return true;
+
+  String? documentsDirPath;
+  if (!kIsWeb) {
+    if (documentsDirProvider != null) {
+      documentsDirPath = await documentsDirProvider();
+    } else {
+      try {
+        documentsDirPath = (await getApplicationDocumentsDirectory()).path;
+      } on MissingPluginException {
+        documentsDirPath = null;
+      } on PlatformException {
+        documentsDirPath = null;
+      } catch (_) {
+        documentsDirPath = null;
+      }
+    }
+  }
+
+  final customPath = prefs.getString(_downloadPathKey);
+  final remainingOrigins = <String>[];
+
+  for (final origin in pendingOrigins) {
+    var originComplete = true;
+    final metadataKey = _originKeyFor(prefs, _downloadedMetadataKey, origin);
+    final pendingKey = _originKeyFor(prefs, _pendingTasksKey, origin);
+    final namespace = _downloadOriginNamespaceFor(prefs, origin);
+
+    Map<String, dynamic> metadataMap = {};
+    final rawMetadata = prefs.getString(metadataKey);
+    if (rawMetadata != null) {
+      try {
+        final decoded = jsonDecode(rawMetadata);
+        if (decoded is Map<String, dynamic>) {
+          metadataMap = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {
+        metadataMap = {};
+      }
+    }
+
+    if (!kIsWeb) {
+      final survivingMetadata = <String, dynamic>{};
+      for (final entry in metadataMap.entries) {
+        final trackId = entry.key;
+        final value = entry.value;
+        var entryDeleted = true;
+        if (value is Map<String, dynamic>) {
+          final resolvedPath = await resolveStoredDownloadPath(
+            value,
+            documentsDirPath ?? '',
+          );
+          if (resolvedPath != null) {
+            final file = File(resolvedPath);
+            if (await file.exists()) {
+              try {
+                await file.delete();
+              } catch (e) {
+                debugPrint('Failed to delete offline track $resolvedPath: $e');
+                if (await file.exists()) {
+                  entryDeleted = false;
+                  originComplete = false;
+                }
+              }
+            }
+            // Delete any lyrics stored beside the audio file's directory.
+            final siblingLyrics = resolveDownloadedLyricsFilePath(
+              file.parent.path,
+              trackId,
+            );
+            if (siblingLyrics != null) {
+              final lyricsFile = File(siblingLyrics);
+              if (await lyricsFile.exists()) {
+                try {
+                  await lyricsFile.delete();
+                } catch (_) {
+                  if (await lyricsFile.exists()) {
+                    originComplete = false;
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (!entryDeleted) {
+          survivingMetadata[trackId] = value;
+        }
+      }
+
+      // Clean app-managed Documents/music directory for this origin.
+      if (documentsDirPath != null && documentsDirPath.isNotEmpty) {
+        final musicRoot = Directory('$documentsDirPath/music');
+        if (namespace != null) {
+          final nsDir = Directory('${musicRoot.path}/$namespace');
+          if (await nsDir.exists()) {
+            try {
+              await nsDir.delete(recursive: true);
+            } catch (e) {
+              debugPrint('Failed to purge namespace dir ${nsDir.path}: $e');
+              if (await nsDir.exists()) originComplete = false;
+            }
+          }
+        } else if (await musicRoot.exists()) {
+          // Legacy/default origin lives directly in Documents/music; preserve
+          // other server namespace subdirectories while clearing root files & lyrics.
+          try {
+            await for (final entity in musicRoot.list()) {
+              if (entity is File) {
+                try {
+                  await entity.delete();
+                } catch (_) {
+                  if (await entity.exists()) originComplete = false;
+                }
+              }
+            }
+          } catch (_) {
+            originComplete = false;
+          }
+          final lyricsDir = Directory('${musicRoot.path}/lyrics');
+          if (await lyricsDir.exists()) {
+            try {
+              await lyricsDir.delete(recursive: true);
+            } catch (_) {
+              if (await lyricsDir.exists()) originComplete = false;
+            }
+          }
+        }
+      }
+
+      // Clean tracked lyrics/namespace directory inside custom download path
+      // without deleting unrelated user files in a shared custom folder.
+      if (customPath != null && customPath.isNotEmpty) {
+        final targetDirPath = namespace == null
+            ? customPath
+            : '$customPath/$namespace';
+        for (final trackId in metadataMap.keys) {
+          final lyricsPath = resolveDownloadedLyricsFilePath(
+            targetDirPath,
+            trackId,
+          );
+          if (lyricsPath != null) {
+            final lyricsFile = File(lyricsPath);
+            if (await lyricsFile.exists()) {
+              try {
+                await lyricsFile.delete();
+              } catch (_) {
+                if (await lyricsFile.exists()) originComplete = false;
+              }
+            }
+          }
+        }
+        if (namespace != null) {
+          final nsLyricsDir = Directory('$targetDirPath/lyrics');
+          if (await nsLyricsDir.exists()) {
+            try {
+              await nsLyricsDir.delete(recursive: true);
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (survivingMetadata.isEmpty && originComplete) {
+        await prefs.remove(metadataKey);
+      } else {
+        await prefs.setString(metadataKey, jsonEncode(survivingMetadata));
+      }
+    } else {
+      await prefs.remove(metadataKey);
+    }
+
+    await prefs.remove(pendingKey);
+    if (!originComplete) {
+      remainingOrigins.add(origin);
+    }
+  }
+
+  try {
+    if (clearImageCaches != null) {
+      await clearImageCaches();
+    } else {
+      try {
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+      } catch (_) {}
+      try {
+        await DiskCache.instance.clear(includePinned: true);
+      } catch (_) {}
+    }
+  } catch (e) {
+    debugPrint('Failed to clear image caches during account purge: $e');
+  }
+
+  if (remainingOrigins.isEmpty) {
+    await prefs.remove(_pendingAccountPurgeOriginsKey);
+    return true;
+  }
+  await prefs.setStringList(_pendingAccountPurgeOriginsKey, remainingOrigins);
+  return false;
 }
 
 bool isDownloadedAudioOutdated(String? localVersion, String? serverVersion) =>
     serverVersion != null && localVersion != serverVersion;
 
+String? _decodedMetadataSource;
+Map<String, dynamic> _decodedMetadata = const {};
+
+/// The download records of the current server, for reading only.
+///
+/// Every visible track row asks for its record, so the decoded form is kept
+/// until the stored text changes.
+Map<String, dynamic> _downloadedMetadata(SharedPreferences prefs) {
+  final source = prefs.getString(_originKey(prefs, _downloadedMetadataKey));
+  if (source == null) return const {};
+  if (source != _decodedMetadataSource) {
+    final decoded = jsonDecode(source);
+    _decodedMetadata = decoded is Map<String, dynamic> ? decoded : const {};
+    _decodedMetadataSource = source;
+  }
+  return _decodedMetadata;
+}
+
+typedef _FolderListing = ({
+  String path,
+  DateTime readAt,
+  Future<List<File>> files,
+});
+_FolderListing? _folderListing;
+const _folderListingAge = Duration(seconds: 2);
+
+/// Files in the download folder. A screen of track rows looks for its files at
+/// the same moment, so these lookups share one listing. Callers must check that
+/// a match still exists.
+Future<List<File>> _listDownloadFolder(String path) {
+  final now = DateTime.now();
+  final listing = _folderListing;
+  if (listing != null &&
+      listing.path == path &&
+      now.difference(listing.readAt) < _folderListingAge) {
+    return listing.files;
+  }
+  Future<List<File>> read() async {
+    final directory = Directory(path);
+    if (!await directory.exists()) return const [];
+    return [
+      await for (final entity in directory.list())
+        if (entity is File) entity,
+    ];
+  }
+
+  final files = read();
+  _folderListing = (path: path, readAt: now, files: files);
+  return files;
+}
+
 Future<Map<String, dynamic>?> _readDownloadedEntry(String trackId) async {
   try {
     final prefs = await SharedPreferences.getInstance();
-    final saved =
-        jsonDecode(
-              prefs.getString(_originKey(prefs, _downloadedMetadataKey)) ??
-                  '{}',
-            )
-            as Map;
-    return saved[trackId] as Map<String, dynamic>?;
+    return _downloadedMetadata(prefs)[trackId] as Map<String, dynamic>?;
   } catch (_) {
     return null;
   }
@@ -131,6 +402,29 @@ Future<LyricsPayload?> readDownloadedLyricsFromDirectory(
   return null;
 }
 
+/// Restores security-scoped folder access on macOS for a previously chosen
+/// custom download directory.
+Future<void> restoreCustomDownloadBookmark({
+  SharedPreferences? prefsOverride,
+}) async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) return;
+  try {
+    final prefs = prefsOverride ?? await SharedPreferences.getInstance();
+    final bookmark = prefs.getString(_downloadBookmarkKey);
+    if (bookmark == null || bookmark.isEmpty) return;
+    final resolved = await const OfflineStoragePlatform()
+        .resolveDirectoryBookmark(bookmark);
+    if (resolved == null) return;
+    await prefs.setString(_downloadPathKey, resolved.path);
+    if (resolved.refreshedBookmark != null &&
+        resolved.refreshedBookmark!.isNotEmpty) {
+      await prefs.setString(_downloadBookmarkKey, resolved.refreshedBookmark!);
+    }
+  } catch (e) {
+    debugPrint('Failed to restore macOS custom download folder bookmark: $e');
+  }
+}
+
 Future<LyricsPayload?> readDownloadedLyrics(String id) async {
   final entry = await _readDownloadedEntry(id);
   if (entry == null) return null;
@@ -138,6 +432,24 @@ Future<LyricsPayload?> readDownloadedLyrics(String id) async {
   if (!kIsWeb && _isSafeLyricsTrackId(id)) {
     try {
       final prefs = await SharedPreferences.getInstance();
+      // Prefer the lyrics file stored alongside the track's actual audio file
+      // directory so switching the custom download folder never orphans lyrics.
+      String documentsDirPath = '';
+      try {
+        documentsDirPath = (await getApplicationDocumentsDirectory()).path;
+      } catch (_) {}
+      final storedAudioPath = await resolveStoredDownloadPath(
+        entry,
+        documentsDirPath,
+      );
+      if (storedAudioPath != null) {
+        final fromAudioDir = await readDownloadedLyricsFromDirectory(
+          File(storedAudioPath).parent.path,
+          id,
+        );
+        if (fromAudioDir != null) return fromAudioDir;
+      }
+
       final downloadDirPath = await _resolveDownloadDirectoryPath(prefs);
       final fromFile = await readDownloadedLyricsFromDirectory(
         downloadDirPath,
@@ -191,20 +503,8 @@ Future<Map<String, Track>> downloadedTracksServerMap(Ref ref) async {
 }
 
 Future<AudioQuality> readDownloadedAudioQuality(String id) async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    final saved =
-        jsonDecode(
-              prefs.getString(_originKey(prefs, _downloadedMetadataKey)) ??
-                  '{}',
-            )
-            as Map;
-    return AudioQuality.parse(
-      (saved[id] as Map?)?['downloadedQuality'] as String?,
-    );
-  } catch (_) {
-    return AudioQuality.original;
-  }
+  final entry = await _readDownloadedEntry(id);
+  return AudioQuality.parse(entry?['downloadedQuality'] as String?);
 }
 
 const List<String> supportedAudioExtensions = [
@@ -368,46 +668,30 @@ Future<String?> resolveDownloadedTrackPath(String trackId) async {
   try {
     final prefs = await SharedPreferences.getInstance();
     final documentsDirPath = (await getApplicationDocumentsDirectory()).path;
-    final existingData = prefs.getString(
-      _originKey(prefs, _downloadedMetadataKey),
-    );
-    Map<String, dynamic>? metadataEntry;
-    if (existingData != null) {
-      final decoded = jsonDecode(existingData);
-      if (decoded is Map<String, dynamic>) {
-        final entry = decoded[trackId];
-        if (entry is Map<String, dynamic>) {
-          metadataEntry = entry;
-          final resolved = await resolveStoredDownloadPath(
-            entry,
-            documentsDirPath,
-          );
-          if (resolved != null) {
-            return resolved;
-          }
-        }
-      }
+    final metadataEntry = _downloadedMetadata(prefs)[trackId];
+    if (metadataEntry is Map<String, dynamic>) {
+      final resolved = await resolveStoredDownloadPath(
+        metadataEntry,
+        documentsDirPath,
+      );
+      if (resolved != null) return resolved;
     }
 
     final downloadPath = await _resolveDownloadDirectoryPath(prefs);
-    final downloadDir = Directory(downloadPath);
-    if (!await downloadDir.exists()) return null;
-
-    final expectedVersion = metadataEntry?['audioVersion'] as String?;
-    await for (final entity in downloadDir.list()) {
-      if (entity is! File) continue;
+    final expectedVersion = metadataEntry is Map<String, dynamic>
+        ? metadataEntry['audioVersion'] as String?
+        : null;
+    for (final entity in await _listDownloadFolder(downloadPath)) {
       final fileName = entity.path.split(Platform.pathSeparator).last;
       final ext = _extractAudioExtension(fileName);
       if (ext == null) continue;
       final stem = fileName.substring(0, fileName.length - ext.length);
-      if (stem == trackId) {
-        return entity.path;
-      }
-      if (expectedVersion != null &&
-          expectedVersion.isNotEmpty &&
-          stem == '$trackId.$expectedVersion') {
-        return entity.path;
-      }
+      final matches =
+          stem == trackId ||
+          (expectedVersion != null &&
+              expectedVersion.isNotEmpty &&
+              stem == '$trackId.$expectedVersion');
+      if (matches && await entity.exists()) return entity.path;
     }
   } on MissingPluginException {
     return null;
@@ -417,6 +701,74 @@ Future<String?> resolveDownloadedTrackPath(String trackId) async {
     debugPrint('Failed to resolve downloaded path for $trackId: $e');
   }
   return null;
+}
+
+/// Batch-resolves which track IDs from [trackIds] currently have a local
+/// downloaded audio file on disk, reading preferences and listing the download
+/// directory at most once instead of once per track.
+Future<Set<String>> resolveDownloadedTrackIds(Iterable<String> trackIds) async {
+  final targetIds = trackIds.toSet();
+  if (kIsWeb || targetIds.isEmpty) return const <String>{};
+
+  final found = <String>{};
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final documentsDirPath = (await getApplicationDocumentsDirectory()).path;
+    final metadataMap = _downloadedMetadata(prefs);
+
+    final unresolved = <String>{};
+    for (final trackId in targetIds) {
+      final entry = metadataMap[trackId];
+      if (entry is Map<String, dynamic>) {
+        final resolved = await resolveStoredDownloadPath(
+          entry,
+          documentsDirPath,
+        );
+        if (resolved != null) {
+          found.add(trackId);
+          continue;
+        }
+      }
+      unresolved.add(trackId);
+    }
+
+    if (unresolved.isEmpty) return found;
+
+    final downloadPath = await _resolveDownloadDirectoryPath(prefs);
+    final downloadDir = Directory(downloadPath);
+    if (!await downloadDir.exists()) return found;
+
+    final expectedStems = <String, String>{};
+    for (final trackId in unresolved) {
+      expectedStems[trackId] = trackId;
+      final entry = metadataMap[trackId];
+      if (entry is Map<String, dynamic>) {
+        final version = entry['audioVersion'] as String?;
+        if (version != null && version.isNotEmpty) {
+          expectedStems['$trackId.$version'] = trackId;
+        }
+      }
+    }
+
+    await for (final entity in downloadDir.list()) {
+      if (entity is! File) continue;
+      final fileName = entity.path.split(Platform.pathSeparator).last;
+      final ext = _extractAudioExtension(fileName);
+      if (ext == null) continue;
+      final stem = fileName.substring(0, fileName.length - ext.length);
+      final matchedId = expectedStems[stem];
+      if (matchedId != null) {
+        found.add(matchedId);
+      }
+    }
+  } on MissingPluginException {
+    return found;
+  } on PlatformException {
+    return found;
+  } catch (e) {
+    debugPrint('Failed to batch-resolve downloaded track IDs: $e');
+  }
+  return found;
 }
 
 /// Download task state
@@ -903,6 +1255,7 @@ class DownloadManager extends _$DownloadManager {
       await _removePendingTaskMetadata(taskId);
       ref.invalidate(downloadedTracksProvider);
       ref.invalidate(isTrackDownloadedProvider(taskId));
+      _storeCover(taskInfo.coverUrl);
     }
 
     if (!ref.mounted || sessionGeneration != _sessionGeneration) return;
@@ -916,6 +1269,17 @@ class DownloadManager extends _$DownloadManager {
             : (state[taskId]?.progress ?? taskInfo.progress),
       ),
     };
+  }
+
+  /// Fetches the artwork along with the song, which may never have been shown.
+  void _storeCover(String? coverUrl) {
+    final uri = resolveCoverUri(coverUrl);
+    if (kIsWeb || uri == null) return;
+    unawaited(
+      CachedNetworkImageProvider.defaultCacheManager
+          .getSingleFile(uri.toString())
+          .then<void>((_) {}, onError: (Object _) {}),
+    );
   }
 
   Map<String, dynamic> _readMetadata(SharedPreferences prefs, String key) {
@@ -1240,6 +1604,18 @@ class DownloadManager extends _$DownloadManager {
   }
 
   Future<void> deleteDownloadedTrack(String trackId) async {
+    try {
+      final audioService = ref.read(audioPlayerServiceProvider);
+      final activeRep = audioService.audioRepresentation.value;
+      if (activeRep != null &&
+          activeRep.offline &&
+          activeRep.trackId == trackId) {
+        await audioService.stop();
+      }
+    } catch (_) {
+      // Best effort: audio service may be uninitialized in headless tests.
+    }
+
     final localPath = await resolveDownloadedTrackPath(trackId);
     if (localPath != null) {
       final file = File(localPath);
@@ -1335,6 +1711,37 @@ class DownloadManager extends _$DownloadManager {
     } finally {
       _clearingForLogout = false;
     }
+  }
+
+  /// Records a durable pending-purge marker for the active server origin,
+  /// cancels active downloads, and purges all offline tracks, lyrics,
+  /// metadata, and cached artwork for this origin.
+  Future<bool> purgeOfflineDataForAccountDeletion() async {
+    final origin = AppConfig.apiBaseUri.origin;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await bindLegacyDownloads(prefs);
+      final pending = List<String>.from(
+        prefs.getStringList(_pendingAccountPurgeOriginsKey) ?? const <String>[],
+      );
+      if (!pending.contains(origin)) {
+        pending.add(origin);
+        await prefs.setStringList(_pendingAccountPurgeOriginsKey, pending);
+      }
+    } catch (e) {
+      debugPrint('Failed to persist pending offline purge marker: $e');
+      await clearForLogout();
+      return false;
+    }
+
+    await clearForLogout();
+    final completed = await runPendingOfflineDataPurge();
+    if (ref.mounted) {
+      ref.invalidate(downloadedTracksProvider);
+      ref.invalidate(isTrackDownloadedProvider);
+      ref.invalidate(downloadedTracksServerMapProvider);
+    }
+    return completed;
   }
 }
 
@@ -1491,12 +1898,13 @@ class DownloadPath extends _$DownloadPath {
     }
 
     try {
-      final result = await FilePicker.platform.getDirectoryPath(
+      final directory = await FilePicker.pickDirectory(
         dialogTitle: '选择下载文件夹',
       );
-      if (result != null) {
-        await setDownloadPath(result);
-        return result;
+      if (directory != null) {
+        final path = directory.toFilePath();
+        await setDownloadPath(path);
+        return path;
       }
     } on MissingPluginException {
       return null;
@@ -1510,14 +1918,44 @@ class DownloadPath extends _$DownloadPath {
   Future<void> setDownloadPath(String path) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_downloadPathKey, path);
+    final bookmark = await const OfflineStoragePlatform()
+        .createDirectoryBookmark(path);
+    if (bookmark != null && bookmark.isNotEmpty) {
+      await prefs.setString(_downloadBookmarkKey, bookmark);
+    } else {
+      await prefs.remove(_downloadBookmarkKey);
+    }
     state = AsyncValue.data(await _resolveDownloadDirectoryPath(prefs));
     ref.invalidate(downloadedTracksProvider);
+  }
+
+  /// Switches to one of the app's own folders after checking that it is
+  /// writable. Returns `false` and keeps the current path when it is not.
+  Future<bool> selectLocation(DownloadLocation location) async {
+    if (location.kind == DownloadLocationKind.appStorage) {
+      await resetToDefault();
+      return true;
+    }
+    try {
+      final directory = Directory(location.path);
+      await directory.create(recursive: true);
+      final probe = File('${directory.path}/.follow_write_test');
+      await probe.writeAsString('');
+      await probe.delete();
+    } on FileSystemException catch (e) {
+      debugPrint('Download location is not writable: $e');
+      return false;
+    }
+    await setDownloadPath(location.path);
+    return true;
   }
 
   /// Reset to default path
   Future<void> resetToDefault() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_downloadPathKey);
+    await prefs.remove(_downloadBookmarkKey);
+    await const OfflineStoragePlatform().releaseDirectoryBookmark();
     final defaultPath = await _resolveDownloadDirectoryPath(prefs);
     state = AsyncValue.data(defaultPath);
     ref.invalidate(downloadedTracksProvider);

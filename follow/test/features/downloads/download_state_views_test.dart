@@ -92,20 +92,49 @@ void main() {
   );
 
   testWidgets(
-    'downloads page wires refresh button and pull-to-refresh on downloaded tab',
+    'downloads page has no refresh button and keeps pull-to-refresh',
     (tester) async {
       final downloaded = _FakeDownloadedTracks(() async => const []);
       await _pumpDownloads(tester, downloaded);
 
-      await tester.tap(find.byTooltip('刷新'));
-      await tester.pump();
-      expect(downloaded.refreshCount, 1);
+      expect(find.byTooltip('刷新'), findsNothing);
+      expect(find.byIcon(Icons.refresh_rounded), findsNothing);
 
       await tester.tap(find.text('已下载'));
       await tester.pumpAndSettle();
       expect(find.byType(RefreshIndicator), findsOneWidget);
+      await tester.fling(find.byType(AppStateView), const Offset(0, 300), 1000);
+      await tester.pumpAndSettle();
+      expect(downloaded.refreshCount, 1);
     },
   );
+
+  for (final size in const [Size(390, 844), Size(360, 640), Size(1280, 800)]) {
+    testWidgets('both empty states sit in the middle of the tab at $size', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+      await _pumpDownloads(tester, _FakeDownloadedTracks(() async => const []));
+
+      for (final tab in ['下载中', '已下载']) {
+        await tester.tap(find.text(tab));
+        await tester.pumpAndSettle();
+        final area = tester.getRect(find.byType(TabBarView));
+        final content = tester.getRect(
+          find
+              .descendant(
+                of: find.byType(AppStateView),
+                matching: find.byType(Column),
+              )
+              .first,
+        );
+        expect(content.center.dx, closeTo(area.center.dx, 0.5), reason: tab);
+        expect(content.center.dy, closeTo(area.center.dy, 0.5), reason: tab);
+      }
+    });
+  }
 }
 
 class _FakeDownloadManager extends DownloadManager {

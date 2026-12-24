@@ -144,6 +144,9 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Property<bool>("FullRescan")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("IgnoredDetailsJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<int>("IgnoredFiles")
                         .HasColumnType("integer");
 
@@ -158,6 +161,12 @@ namespace Follow.Infrastructure.Data.Migrations
 
                     b.Property<bool>("OverwriteMetadata")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("PendingMissingPathsJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("PendingMissingTracks")
+                        .HasColumnType("integer");
 
                     b.Property<Guid?>("RequestedByUserId")
                         .HasColumnType("uuid");
@@ -891,6 +900,9 @@ namespace Follow.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<bool?>("AlbumArtistTagged")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid?>("AlbumId")
                         .HasColumnType("uuid");
 
@@ -927,6 +939,11 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.Property<byte[]>("ContentSha256")
                         .HasMaxLength(32)
                         .HasColumnType("bytea");
+
+                    b.Property<string>("CoverSource")
+                        .IsConcurrencyToken()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.Property<string>("CoverUrl")
                         .HasColumnType("text");
@@ -971,6 +988,10 @@ namespace Follow.Infrastructure.Data.Migrations
                         .HasColumnType("bytea");
 
                     b.Property<string>("FingerprintVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("FolderCoverSignature")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 

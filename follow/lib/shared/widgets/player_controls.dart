@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
+import 'package:follow/core/theme/follow_theme_tokens.dart';
+import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/shared/widgets/play_queue_sheet.dart';
 import 'package:follow/data/models/track.dart';
@@ -9,11 +11,7 @@ class LikeButton extends ConsumerWidget {
   final Track track;
   final double size;
 
-  const LikeButton({
-    required this.track,
-    this.size = 24.0,
-    super.key,
-  });
+  const LikeButton({required this.track, this.size = 24.0, super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -26,18 +24,24 @@ class LikeButton extends ConsumerWidget {
       icon: isFavoriteAsync.when(
         data: (isFav) => Icon(
           isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-          color: isFav ? Colors.red : null,
+          color: isFav ? context.followTokens.error : null,
           size: size,
         ),
         loading: () => SizedBox(
-          width: size * 0.6, 
-          height: size * 0.6, 
+          width: size * 0.6,
+          height: size * 0.6,
           child: const CircularProgressIndicator(strokeWidth: 2),
         ),
         error: (_, __) => Icon(Icons.favorite_border_rounded, size: size),
       ),
-      onPressed: () {
-        ref.read(isFavoriteProvider(track.id).notifier).toggle();
+      onPressed: () async {
+        try {
+          await ref.read(isFavoriteProvider(track.id).notifier).toggle();
+        } catch (_) {
+          if (context.mounted) {
+            SnackBarHelper.showError(context, l10n.get('operationFailed'));
+          }
+        }
       },
     );
   }
@@ -78,6 +82,14 @@ class PlayPauseButton extends ConsumerWidget {
             color: color,
           );
 
+    void handleTap() {
+      if (isPlaying || isBuffering) {
+        audioService.pause();
+      } else {
+        audioService.play();
+      }
+    }
+
     if (backgroundColor != null) {
       return Container(
         width: size * 1.5,
@@ -89,15 +101,7 @@ class PlayPauseButton extends ConsumerWidget {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            onTap: isBuffering
-                ? null
-                : () {
-                    if (isPlaying) {
-                      audioService.pause();
-                    } else {
-                      audioService.play();
-                    }
-                  },
+            onTap: handleTap,
             customBorder: const CircleBorder(),
             child: Center(child: content),
           ),
@@ -105,28 +109,14 @@ class PlayPauseButton extends ConsumerWidget {
       );
     }
 
-    return IconButton(
-      icon: content,
-      onPressed: isBuffering
-          ? null
-          : () {
-              if (isPlaying) {
-                audioService.pause();
-              } else {
-                audioService.play();
-              }
-            },
-    );
+    return IconButton(icon: content, onPressed: handleTap);
   }
 }
 
 class PlayModeButton extends ConsumerWidget {
   final double size;
 
-  const PlayModeButton({
-    this.size = 24.0,
-    super.key,
-  });
+  const PlayModeButton({this.size = 24.0, super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -161,10 +151,7 @@ class PlayModeButton extends ConsumerWidget {
 class PlaylistButton extends ConsumerWidget {
   final double size;
 
-  const PlaylistButton({
-    this.size = 24.0,
-    super.key,
-  });
+  const PlaylistButton({this.size = 24.0, super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

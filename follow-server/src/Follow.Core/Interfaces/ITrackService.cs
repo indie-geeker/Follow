@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Models;
 using Follow.Shared.DTOs;
 
 namespace Follow.Core.Interfaces;
@@ -9,16 +10,11 @@ namespace Follow.Core.Interfaces;
 public interface ITrackService
 {
     /// <summary>
-    /// Get all tracks with pagination
+    /// Get one page of tracks matching the given filters
     /// </summary>
     Task<(List<TrackDto> Tracks, int TotalCount)> GetTracksAsync(
-        int page = 1,
-        int pageSize = 20,
-        string? search = null,
-        Guid? artistId = null,
-        Guid? albumId = null,
-        bool includeMissing = false,
-        bool onlyMissing = false);
+        TrackQuery request,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Get multiple tracks by IDs (bounded batch lookup)
@@ -37,7 +33,7 @@ public interface ITrackService
     /// <summary>
     /// Permanently remove all missing direct-library track index records
     /// </summary>
-    Task<int> PurgeMissingDirectTracksAsync(
+    Task<MissingTrackPurgeResultDto> PurgeMissingDirectTracksAsync(
         CancellationToken cancellationToken = default);
 
     /// <summary>

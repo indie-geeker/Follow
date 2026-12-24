@@ -21,9 +21,17 @@ public static class AdminEndpoints
             .WithDescription("Get dashboard statistics");
 
         // User Management
+        group.MapGet("/invitations", ListInvitations)
+            .WithName("AdminListInvitations")
+            .WithDescription("List recent invitations");
+
         group.MapPost("/invitations", CreateInvitation)
             .WithName("AdminCreateInvitation")
             .WithDescription("Create a single-use invitation");
+
+        group.MapPost("/invitations/{id:guid}/revoke", RevokeInvitation)
+            .WithName("AdminRevokeInvitation")
+            .WithDescription("Revoke an unused invitation");
 
         group.MapPost("/users/{id:guid}/reset-password", async (
             Guid id, ResetPasswordRequest request, [Microsoft.AspNetCore.Mvc.FromServices] IAuthService authService) =>
@@ -59,6 +67,26 @@ public static class AdminEndpoints
     {
         var stats = await adminService.GetDashboardStatsAsync();
         return Results.Ok(stats);
+    }
+
+    private static async Task<IResult> ListInvitations(
+        [FromServices] IInvitationService invitationService,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var invitations = await invitationService.ListAsync(limit, cancellationToken);
+        return Results.Ok(ApiResponse<IReadOnlyList<InvitationListItemDto>>.Success(invitations));
+    }
+
+    private static async Task<IResult> RevokeInvitation(
+        Guid id,
+        [FromServices] IInvitationService invitationService,
+        CancellationToken cancellationToken = default)
+    {
+        var revoked = await invitationService.RevokeAsync(id, cancellationToken);
+        return revoked
+            ? Results.Ok(ApiResponse.Success("邀请已撤销"))
+            : Results.NotFound(ApiResponse.Error(404, "邀请不存在"));
     }
 
     private static async Task<IResult> CreateInvitation(
@@ -150,8 +178,17 @@ public static class AdminEndpoints
     private static async Task<IResult> RunTrackMetadataBackfill(
         TrackMetadataBackfillRequest request,
         TrackMetadataBackfillService backfillService,
+        HttpContext httpContext,
         CancellationToken cancellationToken)
     {
+        var librarySettings = httpContext.RequestServices.GetService<Follow.Infrastructure.Options.LibraryRuntimeSettings>();
+        if (librarySettings?.IsDirectMode == true)
+        {
+            return Results.Conflict(ApiResponse.Error(
+                409,
+                "直读音乐目录模式请使用「直读曲库同步」功能同步封面与歌词。"));
+        }
+
         try
         {
             var response = await backfillService.RunAsync(request, cancellationToken);

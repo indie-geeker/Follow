@@ -116,6 +116,12 @@ router.beforeEach(async (to) => {
   const capabilities = useCapabilitiesStore()
   if (to.meta.requiresAuth) {
     await capabilities.load()
+    if (!authStore.isAuthenticated) {
+      return {
+        path: '/login',
+        query: { redirect: to.fullPath }
+      }
+    }
     const isImport = to.meta.activeMenu === '/tracks/imports'
     if (!capabilities.loaded && (isImport || to.name === 'LibrarySync')) return { name: 'Dashboard' }
     if (capabilities.direct && isImport) return { name: 'LibrarySync' }

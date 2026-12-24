@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:auto_route/auto_route.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,9 +9,13 @@ import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/config/app_config.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
+import 'package:follow/data/models/server_instance.dart';
 import 'package:follow/data/providers/auth_provider.dart';
 import 'package:follow/data/services/auth/remembered_identifier_store.dart';
+import 'package:follow/data/services/server/server_origin_policy.dart';
+import 'package:follow/data/services/server/server_profile_store.dart';
 import 'package:follow/features/auth/invitation_join_page.dart';
+import 'package:follow/features/server/server_address_dialog.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
@@ -31,6 +36,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
   final _passwordController = TextEditingController();
   bool _obscurePassword = true;
   bool _rememberIdentifier = false;
+  ServerInstance? _serverProfile;
 
   // Animation controllers
   late AnimationController _logoController;
@@ -47,80 +53,34 @@ class _LoginPageState extends ConsumerState<LoginPage>
     super.initState();
     _initAnimations();
     _loadRememberedIdentifier();
+    _loadServerProfile();
   }
 
-  Future<void> _configureServer(AppLocalizations l10n) async {
-    final auth = ref.read(authProvider.notifier);
-    var address = AppConfig.apiBaseUrl;
-    var busy = false;
-    String? error;
-    final changed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialog) => StatefulBuilder(
-        builder: (context, update) {
-          return PopScope(
-            canPop: !busy,
-            child: AlertDialog(
-              title: Text(l10n.get('serverAddress')),
-              content: TextFormField(
-                initialValue: address,
-                enabled: !busy,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  hintText: 'https://music.example.com',
-                  errorText: error,
-                  errorMaxLines: 3,
-                ),
-                onChanged: (value) => address = value,
-              ),
-              actions: [
-                TextButton(
-                  onPressed: busy ? null : () => Navigator.pop(dialog),
-                  child: Text(l10n.get('cancel')),
-                ),
-                FilledButton(
-                  onPressed: busy
-                      ? null
-                      : () async {
-                          try {
-                            AppConfig.validateServerOrigin(address);
-                          } on StateError {
-                            update(
-                              () => error = l10n.get('invalidServerAddress'),
-                            );
-                            return;
-                          }
-                          update(() {
-                            busy = true;
-                            error = null;
-                          });
-                          try {
-                            final switched = await auth.changeServer(address);
-                            if (dialog.mounted) Navigator.pop(dialog, switched);
-                          } catch (_) {
-                            if (dialog.mounted) {
-                              update(() {
-                                busy = false;
-                                error = l10n.get('saveServerFailed');
-                              });
-                            }
-                          }
-                        },
-                  child: Text(l10n.get('save')),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-    if (!mounted || changed != true) return;
+  Future<void> _loadServerProfile() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final policy = ServerOriginPolicy(
+        isDebug: kDebugMode,
+        isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+      );
+      final profile = await ServerProfileStore(prefs, originPolicy: policy).load();
+      if (!mounted) return;
+      if (profile != null && profile.origin == AppConfig.apiBaseUri) {
+        setState(() => _serverProfile = profile);
+      } else {
+        setState(() => _serverProfile = null);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _configureServer() async {
+    final server = await showServerAddressDialog(context);
+    if (!mounted || server == null) return;
     _identifierController.clear();
     _passwordController.clear();
     setState(() {
       _rememberIdentifier = false;
+      _serverProfile = server;
     });
   }
 
@@ -243,8 +203,10 @@ class _LoginPageState extends ConsumerState<LoginPage>
     final isLoading = authState is AuthStateLoading;
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: context.followTokens.background,
+      resizeToAvoidBottomInset: false,
       body: AuroraBackground(
+        avoidKeyboard: true,
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
@@ -418,10 +380,21 @@ class _LoginPageState extends ConsumerState<LoginPage>
                 const SizedBox(height: 16),
 
                 TextButton.icon(
-                  onPressed: isLoading ? null : () => _configureServer(l10n),
+                  onPressed: isLoading ? null : _configureServer,
                   icon: const Icon(Icons.dns_outlined),
                   label: Text(l10n.get('serverAddress')),
                 ),
+                Text(
+                  _serverProfile != null
+                      ? '${_serverProfile!.name} · ${AppConfig.apiBaseUrl}'
+                      : AppConfig.apiBaseUrl,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: context.followTokens.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 8),
 
                 // Footer
                 Text(
@@ -561,13 +534,13 @@ class _LoginPageState extends ConsumerState<LoginPage>
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.red.shade400),
+          borderSide: BorderSide(color: context.followTokens.error),
         ),
         focusedErrorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.red.shade400, width: 2),
+          borderSide: BorderSide(color: context.followTokens.error, width: 2),
         ),
-        errorStyle: TextStyle(color: Colors.red.shade300),
+        errorStyle: TextStyle(color: context.followTokens.error),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 16,

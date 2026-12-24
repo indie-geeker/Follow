@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
-import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/download_provider.dart';
 import 'package:follow/router/player_navigation.dart';
+import 'package:follow/shared/widgets/surfaces/app_sheet.dart';
 import 'package:follow/shared/widgets/track_options_sheet.dart';
 import 'package:follow/shared/widgets/track_tile.dart';
 
@@ -33,16 +33,16 @@ class SmartTrackTile extends ConsumerWidget {
       currentTrackProvider.select((t) => t?.id == track.id),
     );
     final isFavorite = ref.watch(isFavoriteProvider(track.id)).value ?? false;
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final isDownloaded =
+        track.isDownloaded ||
+        (ref.watch(isTrackDownloadedProvider(track.id)).value ?? false);
 
     return TrackTile(
       track: track,
       isPlaying: isPlaying,
       isFavorite: isFavorite,
-      onTap:
-          track.missingSince != null &&
-              ref.watch(isTrackDownloadedProvider(track.id)).value != true
+      isDownloaded: isDownloaded,
+      onTap: track.missingSince != null && !isDownloaded
           ? null
           : () async {
               final index = playlist.indexOf(track);
@@ -76,12 +76,8 @@ class SmartTrackTile extends ConsumerWidget {
         }
       },
       onMorePressed: () {
-        showModalBottomSheet(
-          context: context,
-          backgroundColor: isDark ? context.followTokens.surface : null,
-          shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
+        showAppSheet<void>(
+          context,
           builder: (context) => TrackOptionsSheet(
             track: track,
             onRemove: onRemoveFromList,

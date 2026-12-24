@@ -29,7 +29,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            isFavoriteProvider.overrideWith(_FakeIsFavorite.new),
+            isFavoriteProvider.overrideWith2((_) => _FakeIsFavorite()),
             isTrackDownloadedProvider(missingTrack.id)
                 .overrideWithValue(const AsyncData(false)),
             downloadManagerProvider.overrideWith(_NoopDownloadManager.new),
@@ -65,7 +65,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            isFavoriteProvider.overrideWith(_FakeIsFavorite.new),
+            isFavoriteProvider.overrideWith2((_) => _FakeIsFavorite()),
             isTrackDownloadedProvider(downloadedMissingTrack.id)
                 .overrideWithValue(const AsyncData(true)),
             downloadManagerProvider.overrideWith(_NoopDownloadManager.new),

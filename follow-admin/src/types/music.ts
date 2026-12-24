@@ -62,6 +62,8 @@ export interface TrackEditForm {
   lyricsUrl: string
   tagIds: string[]
   metadataLocked?: boolean
+  externalLyrics?: boolean
+  lyricsInstrumental?: boolean
 }
 
 export interface SessionInfo {

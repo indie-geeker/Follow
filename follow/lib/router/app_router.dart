@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/shared/widgets/mini_player.dart';
+import 'package:follow/shared/widgets/offline_banner.dart';
 import 'package:follow/shared/widgets/desktop_player_bar.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/services/api/api_client.dart';
@@ -11,6 +12,7 @@ import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/data/providers/playlist_provider.dart';
 import 'package:follow/features/home/views/playlist_view.dart';
 import 'package:follow/features/player/lyrics_overlay.dart';
+import 'package:follow/router/app_page_route.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/router/player_navigation.dart';
 
@@ -30,7 +32,11 @@ part 'app_router.gr.dart';
 @AutoRouterConfig(replaceInRouteName: 'Page|Screen,Route')
 class AppRouter extends RootStackRouter {
   @override
-  RouteType get defaultRouteType => const RouteType.adaptive();
+  RouteType get defaultRouteType => _pageRouteType;
+
+  static final _pageRouteType = RouteType.custom(
+    customRouteBuilder: buildAppPageRoute,
+  );
 
   @override
   List<AutoRoute> get routes => [
@@ -105,57 +111,85 @@ class _MainShellPageState extends ConsumerState<MainShellPage> {
     final width = MediaQuery.of(context).size.width;
     final isDesktop = usesDesktopNavigation(width);
 
-    if (isDesktop) {
-      return _DesktopShell();
-    } else {
-      return _MobileShell();
-    }
+    return AutoTabsRouter(
+      // Fading a tab in would show its glass panels half transparent.
+      duration: Duration.zero,
+      routes: [
+        for (final destination in mobileNavigationDestinations)
+          _routeForDestination(destination),
+      ],
+      builder: (context, child) {
+        final tabsRouter = AutoTabsRouter.of(context);
+        if (isDesktop) {
+          return _DesktopShell(tabsRouter: tabsRouter, child: child);
+        }
+        return _MobileShell(tabsRouter: tabsRouter, child: child);
+      },
+    );
   }
+}
+
+/// Hides the soft keyboard from nested scaffolds, which would otherwise
+/// subtract its full height even though the shell already ends above it.
+class _IgnoreKeyboardInsets extends StatelessWidget {
+  const _IgnoreKeyboardInsets({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.removeViewInsets(
+    context: context,
+    removeBottom: true,
+    child: child,
+  );
 }
 
 // ============ Mobile Layout (Bottom Navigation) ============
 
 class _MobileShell extends ConsumerWidget {
+  const _MobileShell({required this.tabsRouter, required this.child});
+
+  final TabsRouter tabsRouter;
+  final Widget child;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final tokens = context.followTokens;
     final currentTrack = ref.watch(currentTrackProvider);
 
-    return AutoTabsScaffold(
-      routes: [
-        for (final destination in mobileNavigationDestinations)
-          _routeForDestination(destination),
-      ],
-      bottomNavigationBuilder: (context, tabsRouter) {
-        return SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (currentTrack != null)
-                MiniPlayer(
-                  onTap: () => context.router.push(const PlayerRoute()),
-                ),
-              NavigationBar(
-                height: tokens.minimumTapTarget + tokens.spacing[4],
-                selectedIndex: tabsRouter.activeIndex,
-                onDestinationSelected: tabsRouter.setActiveIndex,
-                destinations: [
-                  for (final destination in mobileNavigationDestinations)
-                    NavigationDestination(
-                      icon: Icon(_iconForDestination(destination)),
-                      selectedIcon: Icon(
-                        _selectedIconForDestination(destination),
-                      ),
-                      label: _labelForDestination(destination, l10n),
+    return Scaffold(
+      // Text fields live in dialogs or on their own routes. Ignoring the
+      // keyboard here keeps the shell still while a route above it closes.
+      resizeToAvoidBottomInset: false,
+      body: _IgnoreKeyboardInsets(child: child),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        maintainBottomViewPadding: true,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const OfflineBanner(),
+            if (currentTrack != null)
+              MiniPlayer(onTap: () => context.router.push(const PlayerRoute())),
+            NavigationBar(
+              height: tokens.minimumTapTarget + tokens.spacing[4],
+              selectedIndex: tabsRouter.activeIndex,
+              onDestinationSelected: tabsRouter.setActiveIndex,
+              destinations: [
+                for (final destination in mobileNavigationDestinations)
+                  NavigationDestination(
+                    icon: Icon(_iconForDestination(destination)),
+                    selectedIcon: Icon(
+                      _selectedIconForDestination(destination),
                     ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
+                    label: _labelForDestination(destination, l10n),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -163,6 +197,11 @@ class _MobileShell extends ConsumerWidget {
 // ============ Desktop Layout (Sidebar Navigation) ============
 
 class _DesktopShell extends ConsumerWidget {
+  const _DesktopShell({required this.tabsRouter, required this.child});
+
+  final TabsRouter tabsRouter;
+  final Widget child;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
@@ -172,102 +211,88 @@ class _DesktopShell extends ConsumerWidget {
     final width = MediaQuery.of(context).size.width;
     final isExpanded = width >= 1200;
 
-    return AutoTabsRouter(
-      routes: [
-        for (final destination in mobileNavigationDestinations)
-          _routeForDestination(destination),
-      ],
-      builder: (context, child) {
-        final tabsRouter = AutoTabsRouter.of(context);
-
-        return Scaffold(
-          body: Row(
-            children: [
-              // Sidebar
-              NavigationRail(
-                extended: isExpanded,
-                minWidth: tokens.minimumTapTarget + tokens.spacing[4],
-                minExtendedWidth: 200,
-                selectedIndex: tabsRouter.activeIndex,
-                onDestinationSelected: (index) {
-                  // Hide lyrics overlay when navigating
-                  ref.read(lyricsOverlayVisibleProvider.notifier).hide();
-                  tabsRouter.setActiveIndex(index);
-                },
-                leading: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.music_note,
-                        color: theme.colorScheme.primary,
-                        size: 32,
-                      ),
-                      if (isExpanded) ...[
-                        const SizedBox(width: 8),
-                        Text(
-                          'Follow',
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ],
+    return Scaffold(
+      resizeToAvoidBottomInset: false,
+      body: Row(
+        children: [
+          // Sidebar
+          NavigationRail(
+            extended: isExpanded,
+            minWidth: tokens.minimumTapTarget + tokens.spacing[4],
+            minExtendedWidth: 200,
+            selectedIndex: tabsRouter.activeIndex,
+            onDestinationSelected: (index) {
+              // Hide lyrics overlay when navigating
+              ref.read(lyricsOverlayVisibleProvider.notifier).hide();
+              tabsRouter.setActiveIndex(index);
+            },
+            leading: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.music_note,
+                    color: theme.colorScheme.primary,
+                    size: 32,
                   ),
-                ),
-                destinations: [
-                  for (final destination in mobileNavigationDestinations)
-                    NavigationRailDestination(
-                      icon: Icon(_iconForDestination(destination)),
-                      selectedIcon: Icon(
-                        _selectedIconForDestination(destination),
+                  if (isExpanded) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      'Follow',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
                       ),
-                      label: Text(_labelForDestination(destination, l10n)),
-                    ),
-                ],
-              ),
-              // Vertical divider
-              VerticalDivider(
-                width: 1,
-                thickness: 1,
-                color: theme.colorScheme.outlineVariant,
-              ),
-              // Main content
-              Expanded(
-                child: Stack(
-                  children: [
-                    Column(
-                      children: [
-                        Expanded(child: child),
-                        // Bottom player bar for desktop
-                        if (currentTrack != null)
-                          DesktopPlayerBar(currentTrack: currentTrack),
-                      ],
-                    ),
-                    // Lyrics overlay
-                    Consumer(
-                      builder: (context, ref, _) {
-                        final showOverlay = ref.watch(
-                          lyricsOverlayVisibleProvider,
-                        );
-                        if (!showOverlay) return const SizedBox.shrink();
-                        return LyricsOverlay(
-                          onClose: () {
-                            ref
-                                .read(lyricsOverlayVisibleProvider.notifier)
-                                .hide();
-                          },
-                        );
-                      },
                     ),
                   ],
-                ),
+                ],
               ),
+            ),
+            destinations: [
+              for (final destination in mobileNavigationDestinations)
+                NavigationRailDestination(
+                  icon: Icon(_iconForDestination(destination)),
+                  selectedIcon: Icon(_selectedIconForDestination(destination)),
+                  label: Text(_labelForDestination(destination, l10n)),
+                ),
             ],
           ),
-        );
-      },
+          // Vertical divider
+          VerticalDivider(
+            width: 1,
+            thickness: 1,
+            color: theme.colorScheme.outlineVariant,
+          ),
+          // Main content
+          Expanded(
+            child: Stack(
+              children: [
+                Column(
+                  children: [
+                    Expanded(child: _IgnoreKeyboardInsets(child: child)),
+                    const OfflineBanner(),
+                    // Bottom player bar for desktop
+                    if (currentTrack != null)
+                      DesktopPlayerBar(currentTrack: currentTrack),
+                  ],
+                ),
+                // Lyrics overlay
+                Consumer(
+                  builder: (context, ref, _) {
+                    final showOverlay = ref.watch(lyricsOverlayVisibleProvider);
+                    if (!showOverlay) return const SizedBox.shrink();
+                    return LyricsOverlay(
+                      onClose: () {
+                        ref.read(lyricsOverlayVisibleProvider.notifier).hide();
+                      },
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -326,13 +351,39 @@ class PlaylistDetailPage extends ConsumerWidget {
     final playlistName = ref.watch(
       playlistDetailProvider(id).select((value) => value.value?.name),
     );
+    final currentTrack = ref.watch(currentTrackProvider);
+    final isDesktop = usesDesktopNavigation(MediaQuery.sizeOf(context).width);
+    final showDesktopLyrics =
+        isDesktop && ref.watch(lyricsOverlayVisibleProvider);
+
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(title: Text(playlistName ?? l10n.playlists)),
-      body: PlaylistView(
-        playlistId: id,
-        onDeleted: () {
-          if (context.mounted) context.router.maybePop();
-        },
+      bottomNavigationBar: currentTrack == null
+          ? null
+          : isDesktop
+          ? DesktopPlayerBar(currentTrack: currentTrack)
+          : SafeArea(
+              top: false,
+              maintainBottomViewPadding: true,
+              child: MiniPlayer(
+                onTap: () => context.router.push(const PlayerRoute()),
+              ),
+            ),
+      body: Stack(
+        children: [
+          PlaylistView(
+            playlistId: id,
+            onDeleted: () {
+              if (context.mounted) context.router.maybePop();
+            },
+          ),
+          if (showDesktopLyrics)
+            LyricsOverlay(
+              onClose: () =>
+                  ref.read(lyricsOverlayVisibleProvider.notifier).hide(),
+            ),
+        ],
       ),
     );
   }

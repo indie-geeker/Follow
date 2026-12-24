@@ -34,6 +34,7 @@ public sealed class AudioTranscodeCache(
     public static IReadOnlyDictionary<string, int> Profiles { get; } =
         new Dictionary<string, int>(StringComparer.Ordinal) { ["high"] = 256, ["medium"] = 192, ["low"] = 128 };
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _trimGate = new(1, 1);
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _slots = new(Math.Clamp(options.Value.MaxConcurrentJobs, 1, 8));
     private readonly CancellationTokenSource _stopping = new();
@@ -102,27 +103,22 @@ public sealed class AudioTranscodeCache(
         var path = Path.Combine(directory, key + ".m4a");
 
         Job job;
+        var shouldStart = false;
         lock (_lock)
         {
             if (TryOpen(path, key) is { } cached) return cached;
-            if (!_jobs.TryGetValue(path, out job!))
+            if (_jobs.TryGetValue(path, out job!) &&
+                (job.Completion.IsFaulted || job.Completion.IsCanceled))
+            {
+                RemoveJobLocked(path, job);
+                job = null!;
+            }
+            if (job == null)
             {
                 if (_jobs.Count >= 16) throw new IOException("Audio transcode queue is full.");
                 job = new Job();
                 _jobs.Add(path, job);
-                job.Completion = GenerateAsync(media, source?.Length, source?.ETag, Profiles[quality], path, job.Cancellation.Token);
-                _ = job.Completion.ContinueWith(done =>
-                {
-                    _ = done.Exception;
-                    lock (_lock)
-                    {
-                        if (job.Waiters == 0)
-                        {
-                            CancelIdleTimerLocked(job);
-                            RemoveAndDisposeJobLocked(path, job);
-                        }
-                    }
-                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                shouldStart = true;
             }
             else
             {
@@ -131,9 +127,35 @@ public sealed class AudioTranscodeCache(
             job.Waiters++;
         }
 
+        if (shouldStart)
+        {
+            var startedJob = job;
+            var completion = Task.Run(
+                () => GenerateAsync(media, source?.Length, source?.ETag, Profiles[quality], path, startedJob.Cancellation.Token),
+                CancellationToken.None);
+            startedJob.CompletionSource.SetResult(completion);
+            _ = completion.ContinueWith(done =>
+            {
+                _ = done.Exception;
+                lock (_lock)
+                {
+                    if (done.IsFaulted || done.IsCanceled)
+                    {
+                        RemoveJobLocked(path, startedJob);
+                    }
+                    if (startedJob.Waiters == 0)
+                    {
+                        CancelIdleTimerLocked(startedJob);
+                        RemoveAndDisposeJobLocked(path, startedJob);
+                    }
+                }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
         try
         {
-            await job.Completion.WaitAsync(token);
+            var completionTask = await job.CompletionSource.Task.WaitAsync(token);
+            await completionTask.WaitAsync(token);
             lock (_lock)
                 return TryOpen(path, key) ?? throw new IOException("Transcode output is missing.");
         }
@@ -169,10 +191,11 @@ public sealed class AudioTranscodeCache(
     private async Task GenerateAsync(TrackAudioMedia media, long? sourceLength, string? sourceETag,
         int bitrate, string output, CancellationToken cancellationToken)
     {
+        using var queueWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+        await _slots.WaitAsync(queueWait.Token);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.Value.JobTimeoutSeconds, 5, 600)));
         var token = deadline.Token;
-        await _slots.WaitAsync(token);
         var prefix = Path.Combine(Path.GetDirectoryName(output)!, Guid.NewGuid().ToString("N"));
         var tempOutput = prefix + ".tmp";
         var tempInput = prefix + ".source";
@@ -218,11 +241,20 @@ public sealed class AudioTranscodeCache(
             if (!info.Exists || info.Length == 0 || info.Length > options.Value.MaxCacheBytes)
                 throw new IOException("Transcode output exceeds cache limits or is empty.");
             token.ThrowIfCancellationRequested();
-            lock (_lock)
+            await _trimGate.WaitAsync(token);
+            try
             {
                 token.ThrowIfCancellationRequested();
                 TrimCache(incomingBytes: info.Length);
-                File.Move(tempOutput, output, overwrite: true);
+                lock (_lock)
+                {
+                    token.ThrowIfCancellationRequested();
+                    File.Move(tempOutput, output, overwrite: true);
+                }
+            }
+            finally
+            {
+                _trimGate.Release();
             }
         }
         finally
@@ -252,6 +284,12 @@ public sealed class AudioTranscodeCache(
 
     internal void TrimCache(long incomingBytes)
     {
+        HashSet<string> activePaths;
+        lock (_lock)
+        {
+            activePaths = new HashSet<string>(_jobs.Keys, StringComparer.Ordinal);
+        }
+
         var files = new DirectoryInfo(_directory!).EnumerateFiles("*.m4a")
             .Where(file => file.Name.Length == 68 && file.Name[..64].All(Uri.IsHexDigit))
             .OrderBy(file => file.LastWriteTimeUtc).ToArray();
@@ -259,7 +297,7 @@ public sealed class AudioTranscodeCache(
         foreach (var file in files)
         {
             if (total <= options.Value.MaxCacheBytes) break;
-            if (_jobs.ContainsKey(file.FullName)) continue;
+            if (activePaths.Contains(file.FullName)) continue;
             var length = file.Length;
             try
             {
@@ -409,7 +447,7 @@ public sealed class AudioTranscodeCache(
             if (!process.HasExited)
             {
                 try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             }
             await process.WaitForExitAsync(CancellationToken.None);
             await Task.WhenAll(stdout, stderr);
@@ -437,12 +475,14 @@ public sealed class AudioTranscodeCache(
         base.Dispose();
         _stopping.Dispose();
         _slots.Dispose();
+        _trimGate.Dispose();
     }
 
     internal void RunMaintenancePass(bool cleanAllStaleTemps = false)
     {
         if (string.IsNullOrEmpty(_directory)) return;
-        lock (_lock)
+        _trimGate.Wait();
+        try
         {
             TrimCache(0);
             var cutoff = cleanAllStaleTemps ? DateTime.UtcNow : DateTime.UtcNow.AddHours(-1);
@@ -463,13 +503,21 @@ public sealed class AudioTranscodeCache(
                 }
             }
         }
+        finally
+        {
+            _trimGate.Release();
+        }
     }
 
     private sealed class Job
     {
         public CancellationTokenSource Cancellation { get; } = new();
         public CancellationTokenSource? IdleCancelCts { get; set; }
-        public Task Completion { get; set; } = Task.CompletedTask;
+        public TaskCompletionSource<Task> CompletionSource { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Completion => CompletionSource.Task.IsCompletedSuccessfully
+            ? CompletionSource.Task.Result
+            : CompletionSource.Task;
         public int Waiters { get; set; }
         public bool Disposed { get; set; }
     }

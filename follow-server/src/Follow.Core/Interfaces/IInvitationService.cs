@@ -22,4 +22,12 @@ public interface IInvitationService
         UserInvitation invitation,
         DateTime usedAt,
         CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<InvitationListItemDto>> ListAsync(
+        int limit = 50,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> RevokeAsync(
+        Guid invitationId,
+        CancellationToken cancellationToken = default);
 }

@@ -137,6 +137,94 @@ public sealed class InvitationService : IInvitationService
         invitation.Version++;
     }
 
+    public async Task<IReadOnlyList<InvitationListItemDto>> ListAsync(
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var bounded = Math.Clamp(limit, 1, 100);
+        var now = DateTime.UtcNow;
+        var rows = await _context.UserInvitations
+            .AsNoTracking()
+            .OrderByDescending(item => item.CreatedAt)
+            .ThenByDescending(item => item.Id)
+            .Take(bounded)
+            .Select(item => new
+            {
+                item.Id,
+                item.Role,
+                item.IntendedEmail,
+                item.CreatedAt,
+                item.ExpiresAt,
+                item.UsedAt,
+                item.RevokedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .Select(item => new InvitationListItemDto(
+                item.Id,
+                item.Role.ToString(),
+                item.IntendedEmail,
+                item.RevokedAt != null
+                    ? "revoked"
+                    : item.UsedAt != null
+                        ? "used"
+                        : item.ExpiresAt <= now
+                            ? "expired"
+                            : "pending",
+                item.CreatedAt,
+                item.ExpiresAt,
+                item.UsedAt,
+                item.RevokedAt))
+            .ToArray();
+    }
+
+    public async Task<bool> RevokeAsync(
+        Guid invitationId,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        if (_context.Database.IsRelational())
+        {
+            var updated = await _context.UserInvitations
+                .Where(item =>
+                    item.Id == invitationId &&
+                    item.UsedAt == null &&
+                    item.RevokedAt == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.RevokedAt, now)
+                    .SetProperty(item => item.UpdatedAt, now)
+                    .SetProperty(item => item.Version, item => item.Version + 1),
+                    cancellationToken);
+            if (updated == 1)
+                return true;
+
+            var existing = await _context.UserInvitations
+                .AsNoTracking()
+                .FirstOrDefaultAsync(item => item.Id == invitationId, cancellationToken);
+            if (existing == null)
+                return false;
+            if (existing.UsedAt != null)
+                throw Error(409, "invitation_used", "邀请已被使用，无法撤销");
+            return true;
+        }
+
+        var invitation = await _context.UserInvitations
+            .FirstOrDefaultAsync(item => item.Id == invitationId, cancellationToken);
+        if (invitation == null)
+            return false;
+        if (invitation.UsedAt != null)
+            throw Error(409, "invitation_used", "邀请已被使用，无法撤销");
+        if (invitation.RevokedAt != null)
+            return true;
+
+        invitation.RevokedAt = now;
+        invitation.UpdatedAt = now;
+        invitation.Version++;
+        await _context.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
     private static UserInvitation ValidateAvailability(UserInvitation? invitation, DateTime now)
     {
         if (invitation == null)

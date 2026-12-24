@@ -5,28 +5,71 @@ import 'package:auto_route/auto_route.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:follow/core/cache/cache_settings_provider.dart';
+import 'package:follow/core/cache/disk_cache.dart';
 import 'package:follow/core/config/app_config.dart';
 import 'package:follow/core/l10n/l10n.dart';
+import 'package:follow/core/platform/download_locations.dart';
 import 'package:follow/core/platform/platform_capabilities.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/theme_provider.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
+import 'package:follow/data/models/server_instance.dart';
 import 'package:follow/data/models/user.dart';
+import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/auth_provider.dart';
 import 'package:follow/data/providers/api_provider.dart';
+import 'package:follow/data/providers/connectivity_provider.dart';
 import 'package:follow/data/providers/download_provider.dart';
+import 'package:follow/data/services/auth/auth_repository.dart';
+import 'package:follow/data/services/server/server_origin_policy.dart';
+import 'package:follow/data/services/server/server_profile_store.dart';
+import 'package:follow/features/server/server_address_dialog.dart';
 import 'package:follow/features/settings/delete_account_dialog.dart';
 import 'package:follow/features/settings/session_management_sheet.dart';
 import 'package:follow/shared/widgets/section_header.dart';
+import 'package:follow/shared/widgets/surfaces/app_sheet.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-/// Overridable disk image cache clearer (defaults to DefaultCacheManager).
-final clearDiskImageCacheProvider = Provider<Future<void> Function()>(
-  (ref) =>
-      () => DefaultCacheManager().emptyCache(),
+/// Overridable disk cache clearer.
+final clearDiskCacheProvider = Provider<Future<void> Function()>(
+  (ref) => ref.watch(diskCacheProvider).clear,
 );
+
+/// Overridable disk cache measurement, in bytes.
+final diskCacheSizeProvider = Provider<Future<int> Function()>(
+  (ref) => ref.watch(diskCacheProvider).sizeInBytes,
+);
+
+/// Folders the user can choose between on Android; empty elsewhere.
+final downloadLocationsProvider =
+    FutureProvider.autoDispose<List<DownloadLocation>>(
+      (ref) => listDownloadLocations(),
+    );
+
+final selectedServerProfileProvider =
+    FutureProvider.autoDispose<ServerInstance?>((ref) async {
+      try {
+        final prefs =
+            ref.watch(sharedPreferencesProvider) ??
+            await SharedPreferences.getInstance();
+        final policy = ServerOriginPolicy(
+          isDebug: kDebugMode,
+          isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+        );
+        final profile = await ServerProfileStore(
+          prefs,
+          originPolicy: policy,
+        ).load();
+        if (profile != null && profile.origin == AppConfig.apiBaseUri) {
+          return profile;
+        }
+      } catch (_) {}
+      return null;
+    });
 
 @RoutePage()
 class SettingsPage extends ConsumerWidget {
@@ -35,8 +78,6 @@ class SettingsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final themeMode = ref.watch(appThemeModeProvider);
     final locale = ref.watch(appLocaleProvider);
     final authState = ref.watch(authProvider);
@@ -50,7 +91,7 @@ class SettingsPage extends ConsumerWidget {
         !kIsWeb && supportsNativeFolderBrowsing(defaultTargetPlatform);
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: context.followTokens.background,
       extendBodyBehindAppBar: true,
       body: AuroraBackground(
         child: SafeArea(
@@ -70,24 +111,14 @@ class SettingsPage extends ConsumerWidget {
 
                     // Appearance section
                     _SectionCard(
-                      isDark: isDark,
                       children: [
-                        _SectionHeader(
-                          title: l10n.get('appearance'),
-                          isDark: isDark,
-                        ),
+                        _SectionHeader(title: l10n.get('appearance')),
                         _SettingsTile(
                           icon: Icons.palette_outlined,
                           title: l10n.theme,
                           subtitle: _getThemeName(themeMode, l10n),
-                          onTap: () => _showThemeDialog(
-                            context,
-                            ref,
-                            themeMode,
-                            l10n,
-                            isDark,
-                          ),
-                          isDark: isDark,
+                          onTap: () =>
+                              _showThemeDialog(context, ref, themeMode, l10n),
                         ),
                         _SettingsTile(
                           icon: Icons.language_rounded,
@@ -96,8 +127,7 @@ class SettingsPage extends ConsumerWidget {
                               ? '中文'
                               : 'English',
                           onTap: () =>
-                              _showLanguageDialog(context, ref, locale, isDark),
-                          isDark: isDark,
+                              _showLanguageDialog(context, ref, locale),
                         ),
                       ],
                     ),
@@ -106,23 +136,21 @@ class SettingsPage extends ConsumerWidget {
 
                     if (qualities != null && qualities.length > 1) ...[
                       _SectionCard(
-                        isDark: isDark,
                         children: [
-                          _SectionHeader(
-                            title: l10n.get('audioQuality'),
-                            isDark: isDark,
-                          ),
+                          _SectionHeader(title: l10n.get('audioQuality')),
                           _SettingsTile(
                             icon: Icons.headphones_outlined,
                             title: l10n.get('streamAudioQuality'),
                             subtitle: audioQualityLabel(l10n, streamQuality),
-                            isDark: isDark,
                             onTap: () => _selectAudioQuality(
                               context,
                               qualities,
                               streamQuality,
                               ref.read(streamingAudioQualityProvider.notifier),
                               l10n.get('streamAudioQuality'),
+                              onSelected: (selected) => ref
+                                  .read(audioPlayerServiceProvider)
+                                  .switchAudioQuality(selected),
                             ),
                           ),
                           if (!kIsWeb)
@@ -133,7 +161,6 @@ class SettingsPage extends ConsumerWidget {
                                 l10n,
                                 downloadQuality,
                               ),
-                              isDark: isDark,
                               onTap: () => _selectAudioQuality(
                                 context,
                                 qualities,
@@ -149,12 +176,8 @@ class SettingsPage extends ConsumerWidget {
 
                     // Storage section
                     _SectionCard(
-                      isDark: isDark,
                       children: [
-                        _SectionHeader(
-                          title: l10n.get('storage'),
-                          isDark: isDark,
-                        ),
+                        _SectionHeader(title: l10n.get('storage')),
                         if (canBrowseDownloadFolder)
                           Consumer(
                             builder: (context, ref, _) {
@@ -173,28 +196,14 @@ class SettingsPage extends ConsumerWidget {
                                   context,
                                   ref,
                                   l10n,
-                                  isDark,
                                   downloadPathAsync.value,
                                 ),
-                                isDark: isDark,
                               );
                             },
                           )
                         else
-                          _SettingsTile(
-                            icon: Icons.smartphone_rounded,
-                            title: l10n.get('downloadLocation'),
-                            subtitle: l10n.get('inAppStorage'),
-                            showArrow: false,
-                            isDark: isDark,
-                          ),
-                        _SettingsTile(
-                          icon: Icons.cleaning_services_outlined,
-                          title: l10n.get('clearCache'),
-                          subtitle: l10n.get('clearCacheSubtitle'),
-                          onTap: () => _clearImageCache(context, ref, l10n),
-                          isDark: isDark,
-                        ),
+                          const _DownloadLocationTile(),
+                        const _CacheTiles(),
                       ],
                     ),
 
@@ -202,41 +211,42 @@ class SettingsPage extends ConsumerWidget {
 
                     // Account section
                     _SectionCard(
-                      isDark: isDark,
                       children: [
-                        _SectionHeader(
-                          title: l10n.get('account'),
-                          isDark: isDark,
-                        ),
+                        _SectionHeader(title: l10n.get('account')),
                         _SettingsTile(
                           icon: Icons.dns_outlined,
                           title: l10n.get('serverAddress'),
-                          subtitle: AppConfig.apiBaseUrl,
-                          showArrow: false,
-                          isDark: isDark,
+                          subtitle: (() {
+                            final profile = ref
+                                .watch(selectedServerProfileProvider)
+                                .value;
+                            return profile != null
+                                ? '${profile.name} · ${AppConfig.apiBaseUrl}'
+                                : AppConfig.apiBaseUrl;
+                          })(),
+                          onTap: () => _changeServer(context, ref, l10n),
                         ),
                         if (user != null) ...[
-                          _UserTile(user: user, isDark: isDark),
+                          _UserTile(user: user),
                           _SettingsTile(
                             icon: Icons.password_rounded,
                             title: l10n.get('changePassword'),
                             onTap: () => _changePassword(context, ref, l10n),
-                            isDark: isDark,
                           ),
                           _SettingsTile(
                             icon: Icons.devices_rounded,
                             title: l10n.get('loginDevices'),
                             subtitle: l10n.get('loginDevicesSubtitle'),
                             onTap: () => _showSessions(context, ref),
-                            isDark: isDark,
                           ),
                           _SettingsTile(
                             icon: Icons.logout_rounded,
                             title: l10n.logout,
                             isDestructive: true,
-                            onTap: () =>
-                                _confirmLogout(context, ref, l10n, isDark),
-                            isDark: isDark,
+                            // The normal way needs an answer from the server.
+                            onTap: () => ref.read(serverOfflineProvider)
+                                ? _confirmOfflineLogout(context, ref, l10n)
+                                : _confirmLogout(context, ref, l10n),
                           ),
                           _SettingsTile(
                             icon: Icons.delete_forever_outlined,
@@ -245,7 +255,6 @@ class SettingsPage extends ConsumerWidget {
                             isDestructive: true,
                             onTap: () =>
                                 _showDeleteAccountDialog(context, ref, l10n),
-                            isDark: isDark,
                           ),
                         ] else if (authState is AuthStateError) ...[
                           _SettingsTile(
@@ -254,26 +263,19 @@ class SettingsPage extends ConsumerWidget {
                             subtitle: authState.message,
                             onTap: () =>
                                 ref.read(authProvider.notifier).retryRestore(),
-                            isDark: isDark,
                           ),
                           _SettingsTile(
                             icon: Icons.logout_rounded,
                             title: l10n.get('logoutOrSwitchServer'),
                             isDestructive: true,
-                            onTap: () => _confirmOfflineLogout(
-                              context,
-                              ref,
-                              l10n,
-                              isDark,
-                            ),
-                            isDark: isDark,
+                            onTap: () =>
+                                _confirmOfflineLogout(context, ref, l10n),
                           ),
                         ] else
                           _SettingsTile(
                             icon: Icons.login_rounded,
                             title: l10n.login,
                             onTap: () => context.router.pushPath('/login'),
-                            isDark: isDark,
                           ),
                       ],
                     ),
@@ -282,19 +284,47 @@ class SettingsPage extends ConsumerWidget {
 
                     // About section
                     _SectionCard(
-                      isDark: isDark,
                       children: [
-                        _SectionHeader(
-                          title: l10n.get('about'),
-                          isDark: isDark,
-                        ),
+                        _SectionHeader(title: l10n.get('about')),
                         _SettingsTile(
                           icon: Icons.info_outline_rounded,
                           title: l10n.get('version'),
                           subtitle: AppConfig.appVersion,
                           showArrow: false,
-                          isDark: isDark,
                         ),
+                        if (ref.watch(selectedServerProfileProvider).value
+                            case final profile?) ...[
+                          _SettingsTile(
+                            icon: Icons.privacy_tip_outlined,
+                            title: l10n.get('privacyPolicy'),
+                            subtitle: profile.privacyPolicyUrl.toString(),
+                            onTap: () => _copyLink(
+                              context,
+                              profile.privacyPolicyUrl.toString(),
+                              l10n,
+                            ),
+                          ),
+                          _SettingsTile(
+                            icon: Icons.description_outlined,
+                            title: l10n.get('termsOfService'),
+                            subtitle: profile.termsUrl.toString(),
+                            onTap: () => _copyLink(
+                              context,
+                              profile.termsUrl.toString(),
+                              l10n,
+                            ),
+                          ),
+                          _SettingsTile(
+                            icon: Icons.support_agent_outlined,
+                            title: l10n.get('supportLink'),
+                            subtitle: profile.supportUrl.toString(),
+                            onTap: () => _copyLink(
+                              context,
+                              profile.supportUrl.toString(),
+                              l10n,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ],
@@ -305,22 +335,6 @@ class SettingsPage extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  Future<void> _clearImageCache(
-    BuildContext context,
-    WidgetRef ref,
-    AppLocalizations l10n,
-  ) async {
-    PaintingBinding.instance.imageCache.clear();
-    PaintingBinding.instance.imageCache.clearLiveImages();
-    try {
-      await ref.read(clearDiskImageCacheProvider)();
-    } catch (_) {
-      // Safe fallback when cache storage plugins are unavailable in headless tests.
-    }
-    if (!context.mounted) return;
-    SnackBarHelper.showSuccess(context, l10n.get('cacheCleared'));
   }
 
   String _getThemeName(ThemeMode mode, AppLocalizations l10n) {
@@ -355,251 +369,131 @@ class SettingsPage extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     AppLocalizations l10n,
-    bool isDark,
     String? currentPath,
   ) {
     if (kIsWeb || !supportsNativeFolderBrowsing(defaultTargetPlatform)) {
       return;
     }
 
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: isDark ? context.followTokens.surface : null,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 8,
-                ),
-                child: Column(
-                  children: [
-                    Text(
-                      l10n.get('downloadLocation'),
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: isDark
-                            ? Colors.white
-                            : Theme.of(context).colorScheme.onSurface,
-                      ),
-                    ),
-                    if (currentPath != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        currentPath,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark
-                              ? context.followTokens.textSecondary
-                              : Colors.grey.shade600,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              _DialogOption(
-                title: l10n.get('changeLocation'),
-                icon: Icons.folder_open_rounded,
-                selected: false,
-                isDark: isDark,
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  await ref
-                      .read(downloadPathProvider.notifier)
-                      .pickDownloadFolder();
-                },
-              ),
-              _DialogOption(
-                title: l10n.get('openFolder'),
-                icon: Icons.open_in_new_rounded,
-                selected: false,
-                isDark: isDark,
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  final opened = await ref
-                      .read(downloadPathProvider.notifier)
-                      .openDownloadFolder();
-                  if (opened || !context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(l10n.get('cannotOpenDownloadFolder')),
-                    ),
-                  );
-                },
-              ),
-              _DialogOption(
-                title: l10n.get('resetToDefault'),
-                icon: Icons.restore_rounded,
-                selected: false,
-                isDark: isDark,
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  await ref
-                      .read(downloadPathProvider.notifier)
-                      .resetToDefault();
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
+    showAppSheet<void>(
+      context,
+      builder: (sheet) => AppSheet(
+        title: l10n.get('downloadLocation'),
+        subtitle: currentPath,
+        children: [
+          AppSheetOption(
+            title: l10n.get('changeLocation'),
+            icon: Icons.folder_open_rounded,
+            onTap: () async {
+              Navigator.pop(sheet);
+              await ref
+                  .read(downloadPathProvider.notifier)
+                  .pickDownloadFolder();
+            },
           ),
-        ),
+          AppSheetOption(
+            title: l10n.get('openFolder'),
+            icon: Icons.open_in_new_rounded,
+            onTap: () async {
+              Navigator.pop(sheet);
+              final opened = await ref
+                  .read(downloadPathProvider.notifier)
+                  .openDownloadFolder();
+              if (opened || !context.mounted) return;
+              SnackBarHelper.showError(
+                context,
+                l10n.get('cannotOpenDownloadFolder'),
+              );
+            },
+          ),
+          AppSheetOption(
+            title: l10n.get('resetToDefault'),
+            icon: Icons.restore_rounded,
+            onTap: () async {
+              Navigator.pop(sheet);
+              await ref.read(downloadPathProvider.notifier).resetToDefault();
+            },
+          ),
+        ],
       ),
     );
   }
 
-  void _showThemeDialog(
+  Future<void> _showThemeDialog(
     BuildContext context,
     WidgetRef ref,
     ThemeMode current,
     AppLocalizations l10n,
-    bool isDark,
-  ) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: isDark ? context.followTokens.surface : null,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 8,
-                ),
-                child: Text(
-                  l10n.theme,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: isDark
-                        ? Colors.white
-                        : Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              _DialogOption(
-                title: l10n.get('system'),
-                icon: Icons.brightness_auto_rounded,
-                selected: current == ThemeMode.system,
-                isDark: isDark,
-                onTap: () {
-                  ref
-                      .read(appThemeModeProvider.notifier)
-                      .setThemeMode(ThemeMode.system);
-                  Navigator.pop(ctx);
-                },
-              ),
-              _DialogOption(
-                title: l10n.get('light'),
-                icon: Icons.light_mode_rounded,
-                selected: current == ThemeMode.light,
-                isDark: isDark,
-                onTap: () {
-                  ref
-                      .read(appThemeModeProvider.notifier)
-                      .setThemeMode(ThemeMode.light);
-                  Navigator.pop(ctx);
-                },
-              ),
-              _DialogOption(
-                title: l10n.get('dark'),
-                icon: Icons.dark_mode_rounded,
-                selected: current == ThemeMode.dark,
-                isDark: isDark,
-                onTap: () {
-                  ref
-                      .read(appThemeModeProvider.notifier)
-                      .setThemeMode(ThemeMode.dark);
-                  Navigator.pop(ctx);
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
-        ),
+  ) async {
+    final notifier = ref.read(appThemeModeProvider.notifier);
+    final selected = await showAppSheet<ThemeMode>(
+      context,
+      builder: (sheet) => AppSheet(
+        title: l10n.theme,
+        children: [
+          for (final (mode, icon) in const [
+            (ThemeMode.system, Icons.brightness_auto_rounded),
+            (ThemeMode.light, Icons.light_mode_rounded),
+            (ThemeMode.dark, Icons.dark_mode_rounded),
+          ])
+            AppSheetOption(
+              title: _getThemeName(mode, l10n),
+              icon: icon,
+              selected: mode == current,
+              onTap: () => Navigator.pop(sheet, mode),
+            ),
+        ],
       ),
     );
+    if (selected != null) notifier.setThemeMode(selected);
   }
 
-  void _showLanguageDialog(
+  Future<void> _showLanguageDialog(
     BuildContext context,
     WidgetRef ref,
     Locale current,
-    bool isDark,
-  ) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: isDark ? context.followTokens.surface : null,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 8,
-                ),
-                child: Text(
-                  '语言 / Language',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: isDark
-                        ? Colors.white
-                        : Theme.of(context).colorScheme.onSurface,
-                  ),
-                ),
-              ),
-              _DialogOption(
-                title: '中文',
-                icon: Icons.translate_rounded,
-                selected: current.languageCode == 'zh',
-                isDark: isDark,
-                onTap: () {
-                  ref
-                      .read(appLocaleProvider.notifier)
-                      .setLocale(const Locale('zh', 'CN'));
-                  Navigator.pop(ctx);
-                },
-              ),
-              _DialogOption(
-                title: 'English',
-                icon: Icons.translate_rounded,
-                selected: current.languageCode == 'en',
-                isDark: isDark,
-                onTap: () {
-                  ref
-                      .read(appLocaleProvider.notifier)
-                      .setLocale(const Locale('en', 'US'));
-                  Navigator.pop(ctx);
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
-        ),
+  ) async {
+    final notifier = ref.read(appLocaleProvider.notifier);
+    final selected = await showAppSheet<Locale>(
+      context,
+      builder: (sheet) => AppSheet(
+        title: '语言 / Language',
+        children: [
+          for (final (locale, name) in const [
+            (Locale('zh', 'CN'), '中文'),
+            (Locale('en', 'US'), 'English'),
+          ])
+            AppSheetOption(
+              title: name,
+              icon: Icons.translate_rounded,
+              selected: locale.languageCode == current.languageCode,
+              onTap: () => Navigator.pop(sheet, locale),
+            ),
+        ],
       ),
     );
+    if (selected != null) notifier.setLocale(selected);
+  }
+
+  Future<void> _changeServer(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+  ) async {
+    final server = await showServerAddressDialog(context);
+    if (server == null || !context.mounted) return;
+    ref.invalidate(selectedServerProfileProvider);
+    SnackBarHelper.showSuccess(context, l10n.get('serverUpdated'));
+  }
+
+  Future<void> _copyLink(
+    BuildContext context,
+    String url,
+    AppLocalizations l10n,
+  ) async {
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!context.mounted) return;
+    SnackBarHelper.showSuccess(context, l10n.get('copiedToClipboard'));
   }
 
   Future<void> _changePassword(
@@ -609,6 +503,9 @@ class SettingsPage extends ConsumerWidget {
   ) async {
     var current = '';
     var next = '';
+    var confirm = '';
+    var obscureCurrent = true;
+    var obscureNext = true;
     var busy = false;
     String? error;
     final api = ref.read(apiServiceProvider);
@@ -617,6 +514,21 @@ class SettingsPage extends ConsumerWidget {
       barrierDismissible: false,
       builder: (dialog) => StatefulBuilder(
         builder: (context, update) {
+          final hasWhitespace = RegExp(r'\s').hasMatch(next);
+          final mismatch = confirm.isNotEmpty && confirm != next;
+          final validationError = hasWhitespace
+              ? l10n.get('passwordWhitespaceError')
+              : mismatch
+              ? l10n.get('passwordsDoNotMatch')
+              : error;
+          final canSave =
+              !busy &&
+              current.isNotEmpty &&
+              next.length >= 6 &&
+              next.length <= 128 &&
+              !hasWhitespace &&
+              confirm == next;
+
           return PopScope(
             canPop: !busy,
             child: AlertDialog(
@@ -627,23 +539,56 @@ class SettingsPage extends ConsumerWidget {
                   children: [
                     Text(l10n.get('changePasswordHint')),
                     TextField(
-                      obscureText: true,
+                      obscureText: obscureCurrent,
                       enabled: !busy,
                       decoration: InputDecoration(
                         labelText: l10n.get('currentPassword'),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscureCurrent
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                          onPressed: () =>
+                              update(() => obscureCurrent = !obscureCurrent),
+                        ),
                       ),
-                      onChanged: (value) => update(() => current = value),
+                      onChanged: (value) => update(() {
+                        current = value;
+                        error = null;
+                      }),
                     ),
                     TextField(
-                      obscureText: true,
+                      obscureText: obscureNext,
                       enabled: !busy,
                       maxLength: 128,
                       decoration: InputDecoration(
                         labelText: l10n.get('newPassword'),
-                        errorText: error,
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscureNext
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                          onPressed: () =>
+                              update(() => obscureNext = !obscureNext),
+                        ),
                       ),
                       onChanged: (value) => update(() {
                         next = value;
+                        error = null;
+                      }),
+                    ),
+                    TextField(
+                      obscureText: obscureNext,
+                      enabled: !busy,
+                      maxLength: 128,
+                      decoration: InputDecoration(
+                        labelText: l10n.get('confirmPassword'),
+                        errorText: validationError,
+                      ),
+                      onChanged: (value) => update(() {
+                        confirm = value;
                         error = null;
                       }),
                     ),
@@ -656,7 +601,7 @@ class SettingsPage extends ConsumerWidget {
                   child: Text(l10n.get('cancel')),
                 ),
                 FilledButton(
-                  onPressed: busy || current.isEmpty || next.length < 6
+                  onPressed: !canSave
                       ? null
                       : () async {
                           update(() => busy = true);
@@ -693,54 +638,61 @@ class SettingsPage extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     AppLocalizations l10n,
-    bool isDark,
   ) {
+    var busy = false;
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: isDark ? context.followTokens.surface : null,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          l10n.get('confirmLogoutTitle'),
-          style: TextStyle(
-            color: isDark ? Colors.white : null,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        content: Text(
-          l10n.get('confirmLogoutContent'),
-          style: TextStyle(
-            color: isDark ? context.followTokens.textSecondary : null,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              l10n.get('cancel'),
-              style: TextStyle(
-                color: isDark ? context.followTokens.textSecondary : null,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => PopScope(
+          canPop: !busy,
+          child: AlertDialog(
+            title: Text(l10n.get('confirmLogoutTitle')),
+            content: Text(l10n.get('confirmLogoutContent')),
+            actions: [
+              TextButton(
+                onPressed: busy ? null : () => Navigator.pop(ctx),
+                child: Text(l10n.get('cancel')),
               ),
-            ),
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setDialogState(() => busy = true);
+                        final revoked = await ref
+                            .read(authProvider.notifier)
+                            .logout();
+                        if (!ctx.mounted) return;
+                        if (!revoked) {
+                          setDialogState(() => busy = false);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  l10n.get('logoutServerUnconfirmed'),
+                                ),
+                              ),
+                            );
+                          }
+                          return;
+                        }
+                        if (Navigator.of(ctx).canPop()) {
+                          Navigator.pop(ctx);
+                        }
+                      },
+                child: busy
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(
+                        l10n.get('logoutAction'),
+                        style: TextStyle(color: context.followTokens.error),
+                      ),
+              ),
+            ],
           ),
-          TextButton(
-            onPressed: () async {
-              final revoked = await ref.read(authProvider.notifier).logout();
-              if (!ctx.mounted) return;
-              if (!revoked) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(l10n.get('logoutServerUnconfirmed'))),
-                );
-                return;
-              }
-              Navigator.pop(ctx);
-            },
-            child: Text(
-              l10n.get('logoutAction'),
-              style: const TextStyle(color: Colors.red),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -749,35 +701,16 @@ class SettingsPage extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     AppLocalizations l10n,
-    bool isDark,
   ) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: isDark ? context.followTokens.surface : null,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          l10n.get('logoutOrSwitchServer'),
-          style: TextStyle(
-            color: isDark ? Colors.white : null,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        content: Text(
-          l10n.get('logoutOfflineConfirmContent'),
-          style: TextStyle(
-            color: isDark ? context.followTokens.textSecondary : null,
-          ),
-        ),
+        title: Text(l10n.get('logoutOrSwitchServer')),
+        content: Text(l10n.get('logoutOfflineConfirmContent')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text(
-              l10n.get('cancel'),
-              style: TextStyle(
-                color: isDark ? context.followTokens.textSecondary : null,
-              ),
-            ),
+            child: Text(l10n.get('cancel')),
           ),
           TextButton(
             onPressed: () async {
@@ -799,17 +732,27 @@ class SettingsPage extends ConsumerWidget {
     WidgetRef ref,
     AppLocalizations l10n,
   ) async {
+    AccountDeletionResult? deletionResult;
     final deleted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => DeleteAccountDialog(
         onDelete: (password) async {
-          await ref.read(authProvider.notifier).deleteAccount(password);
+          deletionResult = await ref
+              .read(authProvider.notifier)
+              .deleteAccount(password);
         },
       ),
     );
     if (deleted == true && context.mounted) {
-      SnackBarHelper.showSuccess(context, l10n.get('accountDeleted'));
+      if (deletionResult == AccountDeletionResult.localCleanupPending) {
+        SnackBarHelper.showInfo(
+          context,
+          l10n.get('accountDeletedCleanupPending'),
+        );
+      } else {
+        SnackBarHelper.showSuccess(context, l10n.get('accountDeleted'));
+      }
     }
   }
 
@@ -819,16 +762,22 @@ class SettingsPage extends ConsumerWidget {
       context: context,
       isScrollControlled: true,
       showDragHandle: false,
-      builder: (_) => SessionManagementSheet(
+      builder: (sheetContext) => SessionManagementSheet(
         loadSessions: api.getSessions,
         onRevoke: (session) async {
           await api.revokeSession(session.id);
           if (session.isCurrent) {
+            if (sheetContext.mounted && Navigator.of(sheetContext).canPop()) {
+              Navigator.of(sheetContext).pop();
+            }
             await ref.read(authProvider.notifier).sessionExpired();
           }
         },
         onLogoutAll: () async {
           await api.logoutAll();
+          if (sheetContext.mounted && Navigator.of(sheetContext).canPop()) {
+            Navigator.of(sheetContext).pop();
+          }
           await ref.read(authProvider.notifier).sessionExpired();
         },
       ),
@@ -838,9 +787,8 @@ class SettingsPage extends ConsumerWidget {
 
 class _SectionCard extends StatelessWidget {
   final List<Widget> children;
-  final bool isDark;
 
-  const _SectionCard({required this.children, required this.isDark});
+  const _SectionCard({required this.children});
 
   @override
   Widget build(BuildContext context) {
@@ -856,9 +804,8 @@ class _SectionCard extends StatelessWidget {
 
 class _SectionHeader extends StatelessWidget {
   final String title;
-  final bool isDark;
 
-  const _SectionHeader({required this.title, required this.isDark});
+  const _SectionHeader({required this.title});
 
   @override
   Widget build(BuildContext context) {
@@ -887,9 +834,7 @@ class _SectionHeader extends StatelessWidget {
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,
-              color: isDark
-                  ? context.followTokens.brandPrimary
-                  : Theme.of(context).colorScheme.primary,
+              color: context.followTokens.brandPrimary,
             ),
           ),
         ],
@@ -905,7 +850,6 @@ class _SettingsTile extends StatelessWidget {
   final VoidCallback? onTap;
   final bool isDestructive;
   final bool showArrow;
-  final bool isDark;
 
   const _SettingsTile({
     required this.icon,
@@ -914,37 +858,18 @@ class _SettingsTile extends StatelessWidget {
     this.onTap,
     this.isDestructive = false,
     this.showArrow = true,
-    required this.isDark,
   });
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.followTokens;
-    final color = isDestructive
-        ? tokens.error
-        : (isDark ? Colors.white : Theme.of(context).colorScheme.onSurface);
+    final color = isDestructive ? tokens.error : tokens.textPrimary;
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: isDestructive
-              ? tokens.error.withValues(alpha: 0.15)
-              : (isDark
-                    ? context.followTokens.brandPrimary.withValues(alpha: 0.2)
-                    : Theme.of(context).colorScheme.primaryContainer),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Icon(
-          icon,
-          color: isDestructive
-              ? tokens.error
-              : (isDark
-                    ? context.followTokens.brandPrimary
-                    : Theme.of(context).colorScheme.primary),
-          size: 20,
-        ),
+      leading: AppIconBadge(
+        icon: icon,
+        color: isDestructive ? tokens.error : null,
       ),
       title: Text(
         title,
@@ -954,9 +879,7 @@ class _SettingsTile extends StatelessWidget {
           ? Text(
               subtitle!,
               style: TextStyle(
-                color: isDark
-                    ? context.followTokens.textSecondary
-                    : Theme.of(context).colorScheme.onSurfaceVariant,
+                color: context.followTokens.textSecondary,
                 fontSize: 13,
               ),
             )
@@ -964,9 +887,7 @@ class _SettingsTile extends StatelessWidget {
       trailing: showArrow && onTap != null
           ? Icon(
               Icons.chevron_right_rounded,
-              color: isDark
-                  ? context.followTokens.textSecondary
-                  : Theme.of(context).colorScheme.onSurfaceVariant,
+              color: context.followTokens.textSecondary,
             )
           : null,
       onTap: onTap,
@@ -976,9 +897,8 @@ class _SettingsTile extends StatelessWidget {
 
 class _UserTile extends StatelessWidget {
   final User user;
-  final bool isDark;
 
-  const _UserTile({required this.user, required this.isDark});
+  const _UserTile({required this.user});
 
   @override
   Widget build(BuildContext context) {
@@ -1021,76 +941,17 @@ class _UserTile extends StatelessWidget {
       title: Text(
         user.username,
         style: TextStyle(
-          color: isDark
-              ? Colors.white
-              : Theme.of(context).colorScheme.onSurface,
+          color: context.followTokens.textPrimary,
           fontWeight: FontWeight.w600,
         ),
       ),
       subtitle: Text(
         user.email,
         style: TextStyle(
-          color: isDark
-              ? context.followTokens.textSecondary
-              : Theme.of(context).colorScheme.onSurfaceVariant,
+          color: context.followTokens.textSecondary,
           fontSize: 13,
         ),
       ),
-    );
-  }
-}
-
-class _DialogOption extends StatelessWidget {
-  final String title;
-  final IconData icon;
-  final bool selected;
-  final bool isDark;
-  final VoidCallback onTap;
-
-  const _DialogOption({
-    required this.title,
-    required this.icon,
-    required this.selected,
-    required this.isDark,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: selected
-              ? context.followTokens.brandPrimary.withValues(alpha: 0.2)
-              : (isDark ? context.followTokens.surface : Colors.grey.shade100),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Icon(
-          icon,
-          color: selected
-              ? context.followTokens.brandPrimary
-              : (isDark
-                    ? context.followTokens.textSecondary
-                    : Colors.grey.shade600),
-          size: 20,
-        ),
-      ),
-      title: Text(
-        title,
-        style: TextStyle(
-          color: selected
-              ? context.followTokens.brandPrimary
-              : (isDark
-                    ? Colors.white
-                    : Theme.of(context).colorScheme.onSurface),
-          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-        ),
-      ),
-      trailing: selected
-          ? Icon(Icons.check_rounded, color: context.followTokens.brandPrimary)
-          : null,
-      onTap: onTap,
     );
   }
 }
@@ -1100,24 +961,252 @@ Future<void> _selectAudioQuality(
   List<AudioQuality> profiles,
   AudioQuality current,
   AudioQualityPreference preference,
-  String title,
-) async {
-  final l10n = AppLocalizations.of(context);
-  final selected = await showDialog<AudioQuality>(
-    context: context,
-    builder: (context) => SimpleDialog(
-      title: Text(title),
-      children: [
-        for (final profile in profiles)
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop(profile),
-            child: ListTile(
-              title: Text(audioQualityLabel(l10n, profile)),
-              trailing: profile == current ? const Icon(Icons.check) : null,
-            ),
-          ),
-      ],
-    ),
+  String title, {
+  Future<bool> Function(AudioQuality selected)? onSelected,
+}) async {
+  final selected = await showAudioQualityPicker(
+    context,
+    title: title,
+    profiles: profiles,
+    current: current,
   );
-  if (selected != null) await preference.select(selected);
+  if (selected != null) {
+    await preference.select(selected);
+    if (onSelected != null && !await onSelected(selected) && context.mounted) {
+      SnackBarHelper.showError(
+        context,
+        AppLocalizations.of(context).get('audioQualitySwitchFailed'),
+      );
+    }
+  }
+}
+
+/// Chooses between the app's folders on phone storage and an SD card. Without
+/// an alternative, as on iOS, it only states where downloads are kept.
+class _DownloadLocationTile extends ConsumerWidget {
+  const _DownloadLocationTile();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final locations = ref.watch(downloadLocationsProvider).value ?? const [];
+    if (locations.length < 2) {
+      return _SettingsTile(
+        icon: Icons.smartphone_rounded,
+        title: l10n.get('downloadLocation'),
+        subtitle: l10n.get('inAppStorage'),
+        showArrow: false,
+      );
+    }
+
+    final path = ref.watch(downloadPathProvider).value;
+    final current = path == null
+        ? null
+        : locations.where((location) => location.contains(path)).firstOrNull;
+    return _SettingsTile(
+      icon: Icons.folder_outlined,
+      title: l10n.get('downloadLocation'),
+      subtitle: current == null ? path ?? '...' : _label(l10n, current.kind),
+      onTap: () => _choose(context, ref, l10n, locations, current),
+    );
+  }
+
+  String _label(AppLocalizations l10n, DownloadLocationKind kind) =>
+      l10n.get(switch (kind) {
+        DownloadLocationKind.appStorage => 'locationAppStorage',
+        DownloadLocationKind.sharedStorage => 'locationSharedStorage',
+        DownloadLocationKind.sdCard => 'locationSdCard',
+      });
+
+  Future<void> _choose(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+    List<DownloadLocation> locations,
+    DownloadLocation? current,
+  ) async {
+    final notifier = ref.read(downloadPathProvider.notifier);
+    final selected = await showAppSheet<DownloadLocation>(
+      context,
+      builder: (sheet) => AppSheet(
+        title: l10n.get('downloadLocation'),
+        subtitle: l10n.get('downloadLocationHint'),
+        children: [
+          for (final location in locations)
+            AppSheetOption(
+              icon: switch (location.kind) {
+                DownloadLocationKind.appStorage => Icons.lock_outline_rounded,
+                DownloadLocationKind.sharedStorage => Icons.smartphone_rounded,
+                DownloadLocationKind.sdCard => Icons.sd_card_outlined,
+              },
+              title: _label(l10n, location.kind),
+              subtitle: location.path,
+              selected: identical(location, current),
+              onTap: () => Navigator.pop(sheet, location),
+            ),
+        ],
+      ),
+    );
+    if (selected == null || identical(selected, current)) return;
+    final changed = await notifier.selectLocation(selected);
+    if (!context.mounted) return;
+    if (changed) {
+      SnackBarHelper.showSuccess(context, l10n.get('downloadLocationUpdated'));
+    } else {
+      SnackBarHelper.showError(
+        context,
+        l10n.get('downloadLocationUnavailable'),
+      );
+    }
+  }
+}
+
+class _CacheTiles extends ConsumerStatefulWidget {
+  const _CacheTiles();
+
+  @override
+  ConsumerState<_CacheTiles> createState() => _CacheTilesState();
+}
+
+class _CacheTilesState extends ConsumerState<_CacheTiles> {
+  int? _bytes;
+  bool _visible = false;
+  bool _clearing = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Tabs stay alive offstage with tickers off, so measure on every return.
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (visible && !_visible) _measure();
+    _visible = visible;
+  }
+
+  Future<void> _measure() async {
+    int? bytes;
+    try {
+      bytes = await ref.read(diskCacheSizeProvider)();
+    } catch (_) {
+      // Unknown size: the tile falls back to its plain description.
+    }
+    if (mounted) setState(() => _bytes = bytes);
+  }
+
+  static String _limitLabel(int megabytes) =>
+      megabytes < 1024 ? '$megabytes MB' : '${megabytes ~/ 1024} GB';
+
+  Future<void> _chooseLimit(int current) async {
+    final l10n = AppLocalizations.of(context);
+    final selected = await showAppSheet<int>(
+      context,
+      builder: (sheet) => AppSheet(
+        title: l10n.get('cacheLimit'),
+        subtitle: l10n.get('cacheLimitHint'),
+        children: [
+          for (final megabytes in cacheLimitOptions)
+            AppSheetOption(
+              icon: Icons.storage_rounded,
+              title: _limitLabel(megabytes),
+              selected: megabytes == current,
+              onTap: () => Navigator.pop(sheet, megabytes),
+            ),
+        ],
+      ),
+    );
+    if (selected == null || selected == current || !mounted) return;
+    try {
+      await ref.read(cacheLimitProvider.notifier).select(selected);
+    } catch (error) {
+      debugPrint('Failed to change the cache limit: $error');
+      if (mounted) {
+        SnackBarHelper.showError(context, l10n.get('operationFailed'));
+      }
+    }
+    await _measure();
+  }
+
+  Future<void> _clear() async {
+    if (_clearing) return;
+    setState(() => _clearing = true);
+    final l10n = AppLocalizations.of(context);
+    final before = _bytes ?? 0;
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    var cleared = true;
+    try {
+      await ref.read(clearDiskCacheProvider)();
+    } catch (error) {
+      debugPrint('Failed to clear the cache: $error');
+      cleared = false;
+    }
+    await _measure();
+    if (!mounted) return;
+    setState(() => _clearing = false);
+    if (!cleared) {
+      SnackBarHelper.showError(context, l10n.get('operationFailed'));
+      return;
+    }
+    final freed = before - (_bytes ?? before);
+    SnackBarHelper.showSuccess(
+      context,
+      freed > 0
+          ? l10n.format('cacheClearedSize', {'size': formatByteSize(freed)})
+          : l10n.get('cacheCleared'),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final bytes = _bytes;
+    final limit = ref.watch(cacheLimitProvider) ~/ DiskCache.megabyte;
+    return Column(
+      children: [
+        // The browser manages its own cache.
+        if (!kIsWeb) ...[
+          _SettingsTile(
+            icon: Icons.storage_rounded,
+            title: l10n.get('cacheLimit'),
+            subtitle: l10n.format('cacheLimitSubtitle', {
+              'size': _limitLabel(limit),
+            }),
+            onTap: () => _chooseLimit(limit),
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 4,
+            ),
+            secondary: const AppIconBadge(icon: Icons.queue_music_rounded),
+            title: Text(
+              l10n.get('preloadNextSong'),
+              style: TextStyle(
+                color: context.followTokens.textPrimary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            subtitle: Text(
+              l10n.get('preloadNextSongSubtitle'),
+              style: TextStyle(
+                color: context.followTokens.textSecondary,
+                fontSize: 13,
+              ),
+            ),
+            value: ref.watch(preloadNextSongProvider),
+            onChanged: ref.read(preloadNextSongProvider.notifier).set,
+          ),
+        ],
+        _SettingsTile(
+          icon: Icons.cleaning_services_outlined,
+          title: l10n.get('clearCache'),
+          subtitle: bytes == null
+              ? l10n.get('clearCacheSubtitle')
+              : l10n.format('cacheSizeSubtitle', {
+                  'size': formatByteSize(bytes),
+                }),
+          onTap: _clearing ? null : _clear,
+        ),
+      ],
+    );
+  }
 }

@@ -1,6 +1,7 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/api_provider.dart';
+import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/services/api/api_service.dart';
 
 part 'playlist_provider.g.dart';
@@ -13,8 +14,13 @@ class Playlists extends _$Playlists {
   }
 
   Future<void> create(String name) async {
-    await ref.read(apiServiceProvider).createPlaylist(name);
-    ref.invalidateSelf();
+    final link = ref.keepAlive();
+    try {
+      await ref.read(apiServiceProvider).createPlaylist(name);
+      if (ref.mounted) ref.invalidateSelf();
+    } finally {
+      link.close();
+    }
   }
 
   Future<void> addTrack(String playlistId, String trackId) =>
@@ -43,8 +49,12 @@ class Playlists extends _$Playlists {
   Future<void> reorder(String playlistId, List<String> trackIds) =>
       _mutate(playlistId, (api) => api.reorderPlaylist(playlistId, trackIds));
 
-  Future<void> delete(String playlistId) =>
-      _mutate(playlistId, (api) => api.deletePlaylist(playlistId));
+  Future<void> delete(String playlistId) => _mutate(playlistId, (api) async {
+    await api.deletePlaylist(playlistId);
+    if (ref.mounted && ref.read(currentPlaylistIdProvider) == playlistId) {
+      ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(null);
+    }
+  });
 
   Future<void> _mutate(
     String playlistId,

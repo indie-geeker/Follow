@@ -583,4 +583,104 @@ void main() {
       expect(harness.disposeCount, 1);
     },
   );
+
+  test(
+    'load failure stops previously loaded track and subsequent play retries current track',
+    () async {
+      var failTrackB = true;
+      final harness = _PlaybackHarness(
+        loadSource: (track, _) async {
+          if (track == _trackB && failTrackB) {
+            throw StateError('track-b load failed');
+          }
+        },
+      );
+      addTearDown(harness.dispose);
+
+      await harness.service.playTrack(_trackA);
+      await _flushAsync();
+      expect(harness.loadedSourceId, _trackA.id);
+      expect(harness.stopCount, 0);
+
+      // Switching to Track B fails -> stops stale Track A instead of letting it keep playing.
+      await harness.service.playTrack(_trackB);
+      await _flushAsync();
+      expect(harness.stopCount, 1);
+      expect(harness.loadedSourceId, isNull);
+      expect(harness.container.read(currentTrackProvider), _trackB);
+      expect(harness.container.read(playbackFailureProvider), isNotNull);
+
+      // Pressing play now retries loading Track B instead of resuming stale Track A.
+      failTrackB = false;
+      await harness.service.play();
+      await _flushAsync();
+      expect(harness.loadedSourceId, _trackB.id);
+      expect(harness.playbackSources.last, _trackB.id);
+      expect(harness.container.read(playbackFailureProvider), isNull);
+    },
+  );
+
+  test(
+    'all-missing playPlaylist preserves currentPlaylistId and reports missing-source error',
+    () async {
+      final harness = _PlaybackHarness();
+      addTearDown(harness.dispose);
+      harness.container
+          .read(currentPlaylistIdProvider.notifier)
+          .setPlaylistId('existing-playlist');
+
+      final missingTracks = [
+        Track(
+          id: 'm1',
+          title: 'Missing 1',
+          missingSince: DateTime.utc(2026, 1, 1),
+        ),
+        Track(
+          id: 'm2',
+          title: 'Missing 2',
+          missingSince: DateTime.utc(2026, 1, 1),
+        ),
+      ];
+      await harness.service.playPlaylist('missing-playlist', missingTracks);
+
+      expect(
+        harness.container.read(currentPlaylistIdProvider),
+        'existing-playlist',
+      );
+      expect(
+        harness.container.read(playbackFailureProvider),
+        '此歌曲源文件已缺失，无法播放',
+      );
+    },
+  );
+
+  test(
+    'natural completion auto-skips a runtime 404 track to the next playable track',
+    () async {
+      final harness = _PlaybackHarness(
+        loadSource: (track, _) async {
+          if (track == _trackB) {
+            throw PlayerException(404, 'Not Found', null);
+          }
+        },
+      );
+      addTearDown(harness.dispose);
+      harness.container.read(playQueueProvider.notifier).setQueue(const [
+        _trackA,
+        _trackB,
+        _trackC,
+      ]);
+      harness.container.read(currentIndexProvider.notifier).setIndex(0);
+      await harness.service.playTrack(_trackA);
+      await _flushAsync();
+
+      harness.playerStates.add(PlayerState(false, ProcessingState.completed));
+      await _flushAsync(10);
+
+      expect(harness.container.read(currentTrackProvider), _trackC);
+      expect(harness.container.read(currentIndexProvider), 2);
+      expect(harness.loadedSourceId, _trackC.id);
+      expect(harness.container.read(playbackFailureProvider), isNull);
+    },
+  );
 }

@@ -1,8 +1,10 @@
 using Follow.Core.Entities;
 using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
+using Follow.Core.Models;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
+using Follow.Infrastructure.Options;
 using Follow.Shared.DTOs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -18,13 +20,16 @@ public class TrackService : ITrackService
     private readonly IStorageService _storageService;
     private readonly StorageDeletionQueue _deletionQueue;
     private readonly ILogger<TrackService> _logger;
+    private readonly LibraryRuntimeSettings? _librarySettings;
 
     public TrackService(
         FollowDbContext context,
         IStorageService storageService,
         StorageDeletionQueue deletionQueue,
-        ILogger<TrackService> logger)
+        ILogger<TrackService> logger,
+        LibraryRuntimeSettings? librarySettings = null)
     {
+        _librarySettings = librarySettings;
         _context = context;
         _storageService = storageService;
         _deletionQueue = deletionQueue;
@@ -32,62 +37,89 @@ public class TrackService : ITrackService
     }
 
     public async Task<(List<TrackDto> Tracks, int TotalCount)> GetTracksAsync(
-        int page = 1,
-        int pageSize = 20,
-        string? search = null,
-        Guid? artistId = null,
-        Guid? albumId = null,
-        bool includeMissing = false,
-        bool onlyMissing = false)
+        TrackQuery request,
+        CancellationToken cancellationToken = default)
     {
-        var offset = PaginationPolicy.GetOffset(page, pageSize);
+        var offset = PaginationPolicy.GetOffset(request.Page, request.PageSize);
+        var tagIds = request.TagIds.Distinct().ToArray();
+        if (tagIds.Length > TrackQuery.MaximumTagIds)
+            throw new DomainValidationException($"单次最多按 {TrackQuery.MaximumTagIds} 个标签筛选", "tagIds");
+
         var query = _context.Tracks
             .AsNoTracking()
             .AsQueryable();
 
-        if (onlyMissing)
+        if (request.OnlyMissing)
         {
             query = query.Where(t => t.MissingSince != null);
         }
-        else if (!includeMissing)
+        else if (!request.IncludeMissing)
         {
             query = query.Where(t => t.MissingSince == null);
         }
 
-        if (!string.IsNullOrWhiteSpace(search))
+        if (!string.IsNullOrWhiteSpace(request.Search))
         {
-            var searchLower = search.ToLower();
+            var searchLower = request.Search.ToLower();
             query = query.Where(t =>
                 t.Title.ToLower().Contains(searchLower) ||
                 (t.Artist != null && t.Artist.Name.ToLower().Contains(searchLower)) ||
                 (t.Album != null && t.Album.Title.ToLower().Contains(searchLower)));
         }
 
-        if (artistId.HasValue)
+        if (request.ArtistId is { } artistId)
         {
-            query = query.Where(t => t.ArtistId == artistId.Value);
+            // Album artists own tracks they do not perform on, so their page lists those too.
+            query = query.Where(t => t.ArtistId == artistId ||
+                (t.Album != null && t.Album.ArtistId == artistId));
         }
 
-        if (albumId.HasValue)
+        if (request.AlbumId is { } albumId)
         {
-            query = query.Where(t => t.AlbumId == albumId.Value);
+            query = query.Where(t => t.AlbumId == albumId);
         }
 
-        var totalCount = await query.CountAsync();
+        if (request.FavoritedByUserId is { } userId)
+        {
+            query = query.Where(t => t.Favorites.Any(f => f.UserId == userId));
+        }
 
-        var ordered = albumId.HasValue
-            ? query
+        if (request.LosslessOnly)
+        {
+            query = query.Where(t => t.IsLossless == true);
+        }
+
+        if (tagIds.Length > 0)
+        {
+            query = query.Where(t => t.TrackTags.Any(tt => tagIds.Contains(tt.TagId)));
+        }
+
+        var totalCount = await query.CountAsync(cancellationToken);
+
+        // Every order ends with the id so that pages never repeat or skip a track.
+        var ordered = request.Sort switch
+        {
+            null when request.AlbumId.HasValue => query
                 .OrderBy(t => t.DiscNumber ?? int.MaxValue)
                 .ThenBy(t => t.TrackNumber ?? int.MaxValue)
-                .ThenBy(t => t.Title)
-                .ThenBy(t => t.Id)
-            : query
+                .ThenBy(t => NameCollation.ByPinyin(t.Title))
+                .ThenBy(t => t.Id),
+            TrackSort.Title => query
+                .OrderBy(t => NameCollation.ByPinyin(t.Title))
+                .ThenBy(t => t.Id),
+            TrackSort.Artist => query
+                .OrderBy(t => t.Artist == null)
+                .ThenBy(t => NameCollation.ByPinyin(t.Artist!.Name))
+                .ThenBy(t => NameCollation.ByPinyin(t.Title))
+                .ThenBy(t => t.Id),
+            _ => query
                 .OrderByDescending(t => t.CreatedAt)
-                .ThenBy(t => t.Id);
+                .ThenBy(t => t.Id)
+        };
 
         var tracks = await ordered
             .Skip(offset)
-            .Take(pageSize)
+            .Take(request.PageSize)
             .Select(t => new TrackDto(
                 t.Id,
                 t.Title,
@@ -104,7 +136,7 @@ public class TrackService : ITrackService
                 t.Codec, t.IsLossless, t.SampleRateHz, t.BitDepth, t.BitRateKbps,
                 TrackAudioVersion.Create(t.ContentSha256, t.FilePath, t.FileSizeBytes, t.ExternalFileModifiedAt),
                 t.TrackNumber, t.DiscNumber, t.MetadataLocked))
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return (tracks, totalCount);
     }
@@ -150,6 +182,12 @@ public class TrackService : ITrackService
         if (track == null) return false;
         if (!track.MetadataLocked) return true;
         track.MetadataLocked = false;
+        if (track.AudioStorageKind == AudioStorageKind.ExternalLibrary)
+        {
+            // Clear cached file timestamp so the very next incremental sync re-reads
+            // tags from disk without requiring a full library rescan.
+            track.ExternalFileModifiedAt = null;
+        }
         try
         {
             await _context.SaveChangesAsync(cancellationToken);
@@ -161,48 +199,99 @@ public class TrackService : ITrackService
         return true;
     }
 
-    public async Task<int> PurgeMissingDirectTracksAsync(
+    public async Task<MissingTrackPurgeResultDto> PurgeMissingDirectTracksAsync(
         CancellationToken cancellationToken = default)
     {
-        var deletedTotal = 0;
-        while (true)
+        // Removing a row also removes its favorites, playlist entries and history, so "missing"
+        // has to be confirmed against the disk now rather than trusted from the last scan.
+        if (_librarySettings == null ||
+            !await DirectLibrarySource.IsOnlineAsync(_context, _librarySettings, cancellationToken))
         {
-            var batch = await _context.Tracks
-                .Where(t => t.AudioStorageKind == AudioStorageKind.ExternalLibrary && t.MissingSince != null)
-                .OrderBy(t => t.Id)
-                .Take(50)
-                .ToListAsync(cancellationToken);
-            if (batch.Count == 0)
-                break;
-
-            var batchIds = batch.Select(t => t.Id).ToHashSet();
-            var candidateCovers = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var track in batch)
-            {
-                // ExternalLibrary source files are read-only and never queued for deletion.
-                _context.Tracks.Remove(track);
-                _deletionQueue.TryEnqueue(track.LyricsUrl);
-                if (!string.IsNullOrWhiteSpace(track.CoverUrl))
-                    candidateCovers.Add(track.CoverUrl);
-            }
-
-            foreach (var coverUrl in candidateCovers)
-            {
-                await _deletionQueue.TryEnqueueCoverIfUnreferencedAsync(
-                    coverUrl,
-                    excludingTrackIds: batchIds,
-                    cancellationToken: cancellationToken);
-            }
-
-            await _context.SaveChangesAsync(cancellationToken);
-            deletedTotal += batch.Count;
-            _context.ChangeTracker.Clear();
+            throw new DomainConflictException(
+                "音乐库当前离线或为空，已停止清理以保护收藏和播放列表。请确认音乐硬盘已连接并重新同步后再试。");
         }
 
-        if (deletedTotal > 0)
-            _logger.LogInformation("Purged {Count} missing direct-library track index records", deletedTotal);
+        var missing = await _context.Tracks
+            .AsNoTracking()
+            .Where(t => t.AudioStorageKind == AudioStorageKind.ExternalLibrary && t.MissingSince != null)
+            .OrderBy(t => t.Id)
+            .Select(t => new { t.Id, t.ExternalRelativePath })
+            .ToListAsync(cancellationToken);
+        var lookup = new DirectLibraryFileLookup(_librarySettings.DirectRoot);
+        // Only a definite "not there" may be deleted; an unreadable folder keeps its tracks.
+        var deletableIds = missing
+            .Where(t => string.IsNullOrWhiteSpace(t.ExternalRelativePath) ||
+                        lookup.Exists(t.ExternalRelativePath) == false)
+            .Select(t => t.Id)
+            .ToArray();
+        var keptCount = missing.Count - deletableIds.Length;
 
-        return deletedTotal;
+        var deletedTotal = 0;
+        var affectedAlbumIds = new HashSet<Guid>();
+        var affectedArtistIds = new HashSet<Guid>();
+        foreach (var chunk in deletableIds.Chunk(50))
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                var batch = await _context.Tracks
+                    .Where(t => chunk.Contains(t.Id) && t.MissingSince != null)
+                    .ToListAsync(cancellationToken);
+                if (batch.Count == 0)
+                    break;
+
+                var batchIds = batch.Select(t => t.Id).ToHashSet();
+                var candidateCovers = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var track in batch)
+                {
+                    // ExternalLibrary source files are read-only and never queued for deletion.
+                    if (track.AlbumId.HasValue) affectedAlbumIds.Add(track.AlbumId.Value);
+                    if (track.ArtistId.HasValue) affectedArtistIds.Add(track.ArtistId.Value);
+                    _context.Tracks.Remove(track);
+                    _deletionQueue.TryEnqueue(track.LyricsUrl);
+                    if (!string.IsNullOrWhiteSpace(track.CoverUrl))
+                        candidateCovers.Add(track.CoverUrl);
+                }
+
+                foreach (var coverUrl in candidateCovers)
+                {
+                    await _deletionQueue.TryEnqueueCoverIfUnreferencedAsync(
+                        coverUrl,
+                        excludingTrackIds: batchIds,
+                        cancellationToken: cancellationToken);
+                }
+
+                try
+                {
+                    await _context.SaveChangesAsync(cancellationToken);
+                    deletedTotal += batch.Count;
+                    _context.ChangeTracker.Clear();
+                    break;
+                }
+                catch (DbUpdateConcurrencyException ex) when (attempt < 3)
+                {
+                    _logger.LogWarning(ex, "Concurrency conflict during missing track purge (attempt {Attempt}); reloading batch", attempt + 1);
+                    _context.ChangeTracker.Clear();
+                }
+                catch (DbUpdateConcurrencyException ex)
+                {
+                    _context.ChangeTracker.Clear();
+                    throw new DomainConflictException("曲目状态在清理期间发生并发变更，请刷新后重试", ex);
+                }
+            }
+        }
+
+        await OrphanCatalogPruner.PruneAsync(
+            _context, _deletionQueue, _logger, affectedAlbumIds, affectedArtistIds,
+            cancellationToken: cancellationToken);
+
+        if (deletedTotal > 0 || keptCount > 0)
+        {
+            _logger.LogInformation(
+                "Purged {Count} missing direct-library track index records; kept {Kept} whose files exist or could not be checked",
+                deletedTotal, keptCount);
+        }
+
+        return new MissingTrackPurgeResultDto(deletedTotal, keptCount);
     }
 
     public async Task<TrackDto?> GetTrackByIdAsync(Guid id)
@@ -296,6 +385,11 @@ public class TrackService : ITrackService
         if (track.AudioStorageKind == AudioStorageKind.ExternalLibrary && track.MissingSince == null)
             throw new DomainConflictException("直读模式仅允许清理已缺失的曲目索引。");
 
+        var affectedAlbumIds = new HashSet<Guid>();
+        var affectedArtistIds = new HashSet<Guid>();
+        if (track.AlbumId.HasValue) affectedAlbumIds.Add(track.AlbumId.Value);
+        if (track.ArtistId.HasValue) affectedArtistIds.Add(track.ArtistId.Value);
+
         // Direct-read external library files are strictly read-only and must NEVER be queued for deletion.
         if (track.AudioStorageKind == AudioStorageKind.ManagedObject)
         {
@@ -311,6 +405,11 @@ public class TrackService : ITrackService
         catch (DbUpdateConcurrencyException ex)
         {
             throw new DomainConflictException("曲目状态已变更，请刷新后重试", ex);
+        }
+
+        if (affectedAlbumIds.Count > 0 || affectedArtistIds.Count > 0)
+        {
+            await OrphanCatalogPruner.PruneAsync(_context, _deletionQueue, _logger, affectedAlbumIds, affectedArtistIds);
         }
 
         _logger.LogInformation("Deleted track: {TrackId}", id);
@@ -371,6 +470,7 @@ public class TrackService : ITrackService
         var oldCoverPath = track.CoverUrl;
         var coverPath = await _storageService.UploadFileAsync(fileStream, fileName, contentType, $"covers/{trackId}");
         track.CoverUrl = coverPath;
+        track.CoverSource = "manual";
         await _deletionQueue.TryEnqueueCoverIfUnreferencedAsync(oldCoverPath, excludingTrackId: track.Id);
         try
         {

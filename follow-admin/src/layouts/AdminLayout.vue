@@ -148,6 +148,14 @@
       </el-header>
 
       <el-main class="main-content">
+        <div
+          v-if="!capabilities.loaded && capabilities.loadError"
+          class="inline-notice inline-notice--danger layout-capabilities-banner"
+          role="alert"
+        >
+          <span>{{ capabilities.loadError }}</span>
+          <el-button text @click="capabilities.load()">重试</el-button>
+        </div>
         <router-view />
       </el-main>
     </el-container>
@@ -197,7 +205,9 @@
           />
         </el-form-item>
       </el-form>
-      <p class="dialog-hint">修改密码后，除当前浏览器外的其他已登录设备将会自动下线。</p>
+      <p class="dialog-hint">
+        修改密码后，除当前浏览器外的其他已登录设备将会自动下线。若当前为环境变量配置的初始管理员，请修改部署配置后重启服务。
+      </p>
       <template #footer>
         <el-button :disabled="passwordSubmitting" @click="passwordDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="passwordSubmitting" @click="submitPasswordChange">确认修改</el-button>
@@ -208,6 +218,9 @@
       v-model="sessionsDialogVisible"
       title="在线会话"
       width="min(780px, calc(100vw - 32px))"
+      :close-on-click-modal="false"
+      :close-on-press-escape="!sessionsBusy"
+      :show-close="!sessionsBusy"
     >
       <p v-if="sessionsError" class="inline-notice inline-notice--danger" role="alert">{{ sessionsError }}</p>
       <el-table
@@ -220,9 +233,9 @@
         <el-table-column label="设备 / 客户端" min-width="200">
           <template #default="{ row }">
             <div class="session-device">
-              <strong>{{ row.deviceName || row.clientType || '未知设备' }}</strong>
+              <strong>{{ row.deviceName || formatClientType(row.clientType) }}</strong>
               <el-tag v-if="row.isCurrent" size="small" type="success">当前会话</el-tag>
-              <span v-else-if="row.clientType" class="session-meta">{{ row.clientType }}</span>
+              <span v-else-if="row.clientType" class="session-meta">{{ formatClientType(row.clientType) }}</span>
             </div>
           </template>
         </el-table-column>
@@ -256,11 +269,11 @@
         </el-table-column>
       </el-table>
       <template #footer>
-        <el-button :loading="sessionsLoading" :disabled="loggingOutAll" @click="loadSessions">刷新</el-button>
-        <el-button type="danger" plain :loading="loggingOutAll" :disabled="sessionsLoading" @click="logoutAllSessions">
+        <el-button :loading="sessionsLoading" :disabled="sessionsBusy" @click="loadSessions">刷新</el-button>
+        <el-button type="danger" plain :loading="loggingOutAll" :disabled="sessionsLoading || Boolean(revokingSessionId)" @click="logoutAllSessions">
           全部设备下线
         </el-button>
-        <el-button @click="sessionsDialogVisible = false">关闭</el-button>
+        <el-button :disabled="sessionsBusy" @click="sessionsDialogVisible = false">关闭</el-button>
       </template>
     </el-dialog>
   </el-container>
@@ -374,7 +387,19 @@ const sessionsError = ref('')
 const sessions = ref<SessionInfo[]>([])
 const revokingSessionId = ref<string | null>(null)
 const loggingOutAll = ref(false)
+const sessionsBusy = computed(() => Boolean(revokingSessionId.value) || loggingOutAll.value)
 const sessionsGate = createLatestRequestGate()
+
+function formatClientType(clientType?: string | null): string {
+  switch (clientType?.toLowerCase()) {
+    case 'cookie':
+      return '网页管理后台'
+    case 'body':
+      return '客户端应用'
+    default:
+      return clientType || '未知设备'
+  }
+}
 
 function resetPasswordForm() {
   passwordForm.currentPassword = ''
@@ -795,6 +820,10 @@ onBeforeUnmount(() => {
   background: transparent;
   position: relative;
   z-index: 1;
+}
+
+.layout-capabilities-banner {
+  margin-bottom: 16px;
 }
 
 @media (max-width: 1023px) {

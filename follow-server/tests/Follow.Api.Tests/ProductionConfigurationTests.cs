@@ -1,9 +1,29 @@
 using System.Text.Json;
+using Follow.Api.Security;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
 
 namespace Follow.Api.Tests;
 
 public class ProductionConfigurationTests
 {
+    [Fact]
+    public void ForwardedHeaders_ParsesCommaSeparatedCidrsAndIgnoresBlankEntries()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ForwardedHeaders:KnownNetworks:0"] = "172.16.0.0/12, 10.0.0.0/8",
+                ["ForwardedHeaders:KnownNetworks:1"] = "   ",
+                ["ForwardedHeaders:KnownNetworks:2"] = "192.168.0.0/16;fd00::/8"
+            })
+            .Build();
+
+        var options = ForwardedHeadersConfiguration.CreateOptions(config);
+
+        Assert.Equal(4, options.KnownIPNetworks.Count);
+    }
+
     [Fact]
     public void AppSettings_DoesNotShipDatabaseJwtOrObjectStorageCredentials()
     {

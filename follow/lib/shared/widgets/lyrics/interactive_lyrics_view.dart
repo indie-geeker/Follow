@@ -24,6 +24,7 @@ class InteractiveLyricsView extends StatefulWidget {
     required this.playbackPosition,
     required this.foregroundColor,
     required this.onSeek,
+    this.onRefresh,
     this.inactivityDelay = const Duration(seconds: 3),
     this.followDuration = const Duration(milliseconds: 280),
     this.returnDuration = const Duration(milliseconds: 400),
@@ -35,6 +36,7 @@ class InteractiveLyricsView extends StatefulWidget {
   final Duration playbackPosition;
   final Color foregroundColor;
   final Future<void> Function(Duration) onSeek;
+  final VoidCallback? onRefresh;
   final Duration inactivityDelay;
   final Duration followDuration;
   final Duration returnDuration;
@@ -622,6 +624,8 @@ class _InteractiveLyricsViewState extends State<InteractiveLyricsView> {
             title: l10n.get('noLyrics'),
             description: l10n.get('noLyricsDesc'),
             illustrationSize: 132,
+            actionLabel: widget.onRefresh != null ? l10n.get('refresh') : null,
+            onAction: widget.onRefresh,
           );
         }
 

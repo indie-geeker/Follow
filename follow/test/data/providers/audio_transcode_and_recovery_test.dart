@@ -18,6 +18,7 @@ import 'package:follow/data/services/auth/secure_token_store.dart';
 class _FakeMediaApiService extends ApiService {
   _FakeMediaApiService({
     required this.onProbe,
+    this.onPrepare,
   }) : super(dio: Dio(BaseOptions(baseUrl: 'https://music.home')));
 
   final Future<({AudioQuality quality, String? contentType})> Function(
@@ -26,6 +27,16 @@ class _FakeMediaApiService extends ApiService {
     CancelToken? cancelToken,
   )
   onProbe;
+
+  final Future<void> Function(AudioQuality quality, CancelToken? cancelToken)?
+  onPrepare;
+
+  @override
+  Future<void> prepareAudioRepresentation(
+    String trackId,
+    AudioQuality quality, {
+    CancelToken? cancelToken,
+  }) async => onPrepare?.call(quality, cancelToken);
 
   @override
   Future<({AudioQuality quality, String? contentType})> getAudioRepresentation(
@@ -133,7 +144,7 @@ void main() {
       final probeSlow = service.playTrack(
         const Track(id: 'track-probe-slow', title: 'Probe Slow'),
       );
-      await _flush();
+      await _flush(20);
       expect(probeTokens['track-probe-slow'], isNotNull);
       expect(probeTokens['track-probe-slow']!.isCancelled, isFalse);
 
@@ -367,6 +378,128 @@ void main() {
     },
   );
 
+  group('switchAudioQuality while the server is transcoding', () {
+    const track = Track(id: 't', title: 'Playing');
+    late ProviderContainer container;
+    late AudioPlayerService service;
+    late Future<void> Function(AudioQuality, CancelToken?) onPrepare;
+    late List<String> loadedUrls;
+    late List<Duration> seeks;
+    late Duration position;
+    var stops = 0;
+
+    setUp(() {
+      loadedUrls = [];
+      seeks = [];
+      stops = 0;
+      position = const Duration(seconds: 10);
+      container = ProviderContainer(
+        overrides: [
+          apiServiceProvider.overrideWithValue(
+            _FakeMediaApiService(
+              onProbe: (_, requested, _) async =>
+                  (quality: requested, contentType: 'audio/mp4'),
+              onPrepare: (quality, token) => onPrepare(quality, token),
+            ),
+          ),
+          streamingAudioQualityProvider.overrideWith(
+            () => _FixedStreamingQuality(AudioQuality.original),
+          ),
+          historyProvider.overrideWith((ref) async => const <Track>[]),
+        ],
+      );
+      service = AudioPlayerService(
+        container.read(Provider((ref) => ref)),
+        tokenReader: () async =>
+            const AuthTokenPair(accessToken: 'a', refreshToken: 'r'),
+        localTrackPathResolver: (_) async => null,
+        remoteSourceSetter: (url, _, _) async => loadedUrls.add(url),
+        playerLoadInterrupter: () async => stops++,
+        playingReader: () => true,
+        positionReader: () => position,
+        playbackStarter: () async {},
+        seeker: (value) async => seeks.add(value),
+        stopper: () async => stops++,
+        playerDisposer: () async {},
+        historyWriter: (_) async {},
+        retryDelayMapper: (_) => Duration.zero,
+      );
+      addTearDown(container.dispose);
+      addTearDown(service.dispose);
+      container.read(currentTrackProvider.notifier).setTrack(track);
+      service.audioRepresentation.value = (
+        trackId: track.id,
+        quality: AudioQuality.original,
+        offline: false,
+      );
+    });
+
+    test('keeps playing, then swaps at the position reached by then', () async {
+      final ready = Completer<void>();
+      onPrepare = (_, _) => ready.future;
+
+      final switching = service.switchAudioQuality(AudioQuality.medium);
+      await _flush();
+      expect(loadedUrls, isEmpty);
+      expect(stops, 0);
+      expect(service.audioRepresentation.value?.quality, AudioQuality.original);
+      expect(container.read(pendingAudioQualityProvider), AudioQuality.medium);
+
+      position = const Duration(seconds: 35);
+      ready.complete();
+      expect(await switching, isTrue);
+      expect(loadedUrls.single, contains('quality=medium'));
+      expect(seeks, [const Duration(seconds: 35)]);
+      expect(container.read(pendingAudioQualityProvider), isNull);
+    });
+
+    test('a failed transcode leaves the current audio alone', () async {
+      var attempts = 0;
+      onPrepare = (_, _) async {
+        attempts++;
+        final request = RequestOptions(path: '/stream');
+        throw DioException.badResponse(
+          statusCode: 503,
+          requestOptions: request,
+          response: Response<void>(requestOptions: request, statusCode: 503),
+        );
+      };
+      expect(await service.switchAudioQuality(AudioQuality.low), isFalse);
+      expect(attempts, 3);
+      expect(loadedUrls, isEmpty);
+      expect(stops, 0);
+      expect(container.read(playbackFailureProvider), isNull);
+      expect(container.read(pendingAudioQualityProvider), isNull);
+    });
+
+    test('picking the playing quality again cancels the switch', () async {
+      CancelToken? token;
+      onPrepare = (_, value) async {
+        token = value;
+        throw await value!.whenCancel;
+      };
+      final switching = service.switchAudioQuality(AudioQuality.medium);
+      await _flush();
+      expect(await service.switchAudioQuality(AudioQuality.original), isTrue);
+      expect(await switching, isTrue);
+      expect(token!.isCancelled, isTrue);
+      expect(loadedUrls, isEmpty);
+      expect(container.read(pendingAudioQualityProvider), isNull);
+    });
+
+    test('playing another track drops the pending switch', () async {
+      final ready = Completer<void>();
+      onPrepare = (_, _) => ready.future;
+      final switching = service.switchAudioQuality(AudioQuality.medium);
+      await _flush();
+      await service.playTrack(const Track(id: 'next', title: 'Next'));
+      ready.complete();
+      expect(await switching, isTrue);
+      expect(loadedUrls.single, contains('/next/'));
+      expect(container.read(pendingAudioQualityProvider), isNull);
+    });
+  });
+
   test(
     'auth 401 checks newer token before refreshing, and mid-playback / seek 401 recovers once',
     () async {
@@ -597,8 +730,8 @@ void main() {
   test(
     'mid-playback 401 recovery works again after cooldown on long playback',
     () async {
-      final stateController = StreamController<PlayerState>.broadcast();
-      addTearDown(stateController.close);
+      final errorController = StreamController<PlayerException>.broadcast();
+      addTearDown(errorController.close);
 
       var now = DateTime.utc(2026, 1, 1, 12, 0, 0);
       var refreshCount = 0;
@@ -631,7 +764,7 @@ void main() {
         stopper: () async {},
         playerDisposer: () async {},
         historyWriter: (_) async {},
-        playerStateStream: stateController.stream,
+        playerErrorStream: errorController.stream,
         playingReader: () => true,
         positionReader: () => const Duration(minutes: 5),
         clock: () => now,
@@ -645,7 +778,7 @@ void main() {
 
       // First token expiry at t=60m -> recovers to token-2.
       now = now.add(const Duration(minutes: 60));
-      stateController.addError(
+      errorController.add(
         PlayerException(401, '401 Unauthorized', null),
       );
       await _flush();
@@ -654,7 +787,7 @@ void main() {
 
       // Second token expiry at t=120m -> recovers to token-3 after cooldown.
       now = now.add(const Duration(minutes: 60));
-      stateController.addError(
+      errorController.add(
         PlayerException(401, '401 Unauthorized', null),
       );
       await _flush();
@@ -663,4 +796,58 @@ void main() {
       expect(container.read(playbackFailureProvider), isNull);
     },
   );
+
+  for (final serverSaysOffline in [true, false]) {
+    test('a failed original-quality load reports offline library: '
+        '$serverSaysOffline', () async {
+      final api = _OfflineCheckApiService(serverSaysOffline);
+      const track = Track(id: 'track-1', title: 'One', durationSeconds: 60);
+      late final Provider<AudioPlayerService> provider;
+      provider = Provider<AudioPlayerService>((ref) {
+        final service = AudioPlayerService(
+          ref,
+          tokenReader: () async => null,
+          tokenRefresher: () async => null,
+          localTrackPathResolver: (_) async => null,
+          remoteSourceSetter: (url, tokens, mediaItem) async =>
+              throw Exception('source error'),
+          stopper: () async {},
+          playerDisposer: () async {},
+          historyWriter: (_) async {},
+        );
+        ref.onDispose(service.dispose);
+        return service;
+      });
+      final container = ProviderContainer(
+        overrides: [
+          apiServiceProvider.overrideWithValue(api),
+          streamingAudioQualityProvider.overrideWith(
+            () => _FixedStreamingQuality(AudioQuality.original),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(provider).playTrack(track);
+      expect(api.checks, 1);
+      expect(
+        container.read(playbackFailureProvider),
+        serverSaysOffline ? contains('音乐硬盘未连接') : contains('请检查网络'),
+      );
+    });
+  }
+}
+
+class _OfflineCheckApiService extends ApiService {
+  _OfflineCheckApiService(this.offline)
+    : super(dio: Dio(BaseOptions(baseUrl: 'https://music.home')));
+
+  final bool offline;
+  int checks = 0;
+
+  @override
+  Future<bool> isLibraryOffline(String trackId) async {
+    checks++;
+    return offline;
+  }
 }

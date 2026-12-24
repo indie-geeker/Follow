@@ -18,6 +18,7 @@ interface HttpClientBundle {
   api: AxiosInstance
   refreshSession: () => Promise<void>
   setSessionExpiredHandler: (handler: () => void) => void
+  resetSessionExpiredNotification: () => void
 }
 
 const AUTH_REQUESTS_WITHOUT_REFRESH = new Set([
@@ -54,6 +55,10 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClientBun
 
   function setSessionExpiredHandler(handler: () => void): void {
     sessionExpiredHandler = handler
+    sessionExpiredNotified = false
+  }
+
+  function resetSessionExpiredNotification(): void {
     sessionExpiredNotified = false
   }
 
@@ -121,5 +126,5 @@ export function createHttpClient(options: HttpClientOptions = {}): HttpClientBun
     }
   )
 
-  return { api, refreshSession, setSessionExpiredHandler }
+  return { api, refreshSession, setSessionExpiredHandler, resetSessionExpiredNotification }
 }

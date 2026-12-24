@@ -35,30 +35,45 @@ enum OfflineStorageBackupExcluder {
       .standardizedFileURL
     let requestedRoot = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
 
-    let resolvedExpectedRoot: URL
-    if requestedRoot == expectedOfflineRoot {
-      resolvedExpectedRoot = lexicalAppSupport.resolvingSymlinksInPath()
-        .appendingPathComponent("offline", isDirectory: true)
-        .standardizedFileURL
-    } else if requestedRoot == expectedMusicRoot {
-      resolvedExpectedRoot = lexicalDocs.resolvingSymlinksInPath()
-        .appendingPathComponent("music", isDirectory: true)
-        .standardizedFileURL
-    } else {
+    let resolvedExpectedOfflineRoot = lexicalAppSupport.resolvingSymlinksInPath()
+      .appendingPathComponent("offline", isDirectory: true)
+      .standardizedFileURL
+    let resolvedExpectedMusicRoot = lexicalDocs.resolvingSymlinksInPath()
+      .appendingPathComponent("music", isDirectory: true)
+      .standardizedFileURL
+
+    let isExactOfflineRoot = requestedRoot == expectedOfflineRoot
+    let isExactMusicRoot = requestedRoot == expectedMusicRoot
+    let isNestedMusicRoot = requestedRoot.path.hasPrefix(expectedMusicRoot.path + "/")
+    guard isExactOfflineRoot || isExactMusicRoot || isNestedMusicRoot else {
       throw OfflineStorageBackupError.invalidOfflineRoot
     }
+
     try fileManager.createDirectory(
       at: requestedRoot,
       withIntermediateDirectories: true
     )
 
-    guard requestedRoot.resolvingSymlinksInPath() == resolvedExpectedRoot else {
+    let resolvedRequested = requestedRoot.resolvingSymlinksInPath().standardizedFileURL
+    let validResolved: Bool
+    if isExactOfflineRoot {
+      validResolved = resolvedRequested == resolvedExpectedOfflineRoot
+    } else if isExactMusicRoot {
+      validResolved = resolvedRequested == resolvedExpectedMusicRoot
+    } else {
+      validResolved = resolvedRequested.path.hasPrefix(resolvedExpectedMusicRoot.path + "/")
+    }
+    guard validResolved else {
       throw OfflineStorageBackupError.invalidOfflineRoot
     }
 
-    var mutableRoot = requestedRoot
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
+    if isNestedMusicRoot {
+      var musicBaseRoot = expectedMusicRoot
+      try musicBaseRoot.setResourceValues(values)
+    }
+    var mutableRoot = requestedRoot
     try mutableRoot.setResourceValues(values)
     let verified = try mutableRoot.resourceValues(
       forKeys: [.isExcludedFromBackupKey]
@@ -87,7 +102,7 @@ enum OfflineStorageBackupExcluder {
       return
     }
     let channel = FlutterMethodChannel(
-      name: "com.follow.follow/offline_storage",
+      name: "com.indiegeeker.follow/offline_storage",
       binaryMessenger: registrar.messenger()
     )
     channel.setMethodCallHandler { call, result in

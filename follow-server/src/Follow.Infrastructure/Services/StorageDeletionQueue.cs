@@ -56,22 +56,36 @@ public sealed class StorageDeletionQueue
         string? objectPath,
         IReadOnlyCollection<Guid>? excludingTrackIds,
         Guid? excludingAlbumId = null,
+        CancellationToken cancellationToken = default) =>
+        await TryEnqueueCoverIfUnreferencedAsync(
+            objectPath,
+            excludingTrackIds,
+            excludingAlbumId.HasValue ? [excludingAlbumId.Value] : null,
+            cancellationToken);
+
+    public async Task<bool> TryEnqueueCoverIfUnreferencedAsync(
+        string? objectPath,
+        IReadOnlyCollection<Guid>? excludingTrackIds,
+        IReadOnlyCollection<Guid>? excludingAlbumIds,
         CancellationToken cancellationToken = default)
     {
         if (!IsManagedObjectPath(objectPath)) return false;
 
-        var excludedIds = excludingTrackIds is { Count: > 0 }
+        var excludedTrackIdSet = excludingTrackIds is { Count: > 0 }
             ? excludingTrackIds as HashSet<Guid> ?? [.. excludingTrackIds]
+            : null;
+        var excludedAlbumIdSet = excludingAlbumIds is { Count: > 0 }
+            ? excludingAlbumIds as HashSet<Guid> ?? [.. excludingAlbumIds]
             : null;
 
         var referencedLocallyByTrack = _context.Tracks.Local.Any(track =>
-            (excludedIds == null || !excludedIds.Contains(track.Id)) &&
+            (excludedTrackIdSet == null || !excludedTrackIdSet.Contains(track.Id)) &&
             _context.Entry(track).State != EntityState.Deleted &&
             string.Equals(track.CoverUrl, objectPath, StringComparison.Ordinal));
         if (referencedLocallyByTrack) return false;
 
         var referencedLocallyByAlbum = _context.Albums.Local.Any(album =>
-            album.Id != excludingAlbumId &&
+            (excludedAlbumIdSet == null || !excludedAlbumIdSet.Contains(album.Id)) &&
             _context.Entry(album).State != EntityState.Deleted &&
             string.Equals(album.CoverUrl, objectPath, StringComparison.Ordinal));
         if (referencedLocallyByAlbum) return false;
@@ -79,18 +93,19 @@ public sealed class StorageDeletionQueue
         var dbTracksQuery = _context.Tracks
             .AsNoTracking()
             .Where(track => track.CoverUrl == objectPath);
-        if (excludedIds != null)
-            dbTracksQuery = dbTracksQuery.Where(track => !excludedIds.Contains(track.Id));
+        if (excludedTrackIdSet != null)
+            dbTracksQuery = dbTracksQuery.Where(track => !excludedTrackIdSet.Contains(track.Id));
 
         var referencedInDbByTrack = await dbTracksQuery.AnyAsync(cancellationToken);
         if (referencedInDbByTrack) return false;
 
-        var referencedInDbByAlbum = await _context.Albums
+        var dbAlbumsQuery = _context.Albums
             .AsNoTracking()
-            .AnyAsync(album =>
-                album.Id != excludingAlbumId &&
-                album.CoverUrl == objectPath,
-                cancellationToken);
+            .Where(album => album.CoverUrl == objectPath);
+        if (excludedAlbumIdSet != null)
+            dbAlbumsQuery = dbAlbumsQuery.Where(album => !excludedAlbumIdSet.Contains(album.Id));
+
+        var referencedInDbByAlbum = await dbAlbumsQuery.AnyAsync(cancellationToken);
         if (referencedInDbByAlbum) return false;
 
         Enqueue(objectPath!);

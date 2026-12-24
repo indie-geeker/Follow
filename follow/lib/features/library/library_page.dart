@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
+import 'package:follow/data/providers/track_filter_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/features/library/widgets/artists_tab.dart';
 import 'package:follow/features/library/widgets/albums_tab.dart';
 import 'package:follow/features/library/widgets/library_search_box.dart';
+import 'package:follow/features/library/widgets/track_filter_bar.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
@@ -44,12 +46,10 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final isDesktop = usesDesktopNavigation(MediaQuery.sizeOf(context).width);
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: context.followTokens.background,
       extendBodyBehindAppBar: true,
       body: AuroraBackground(
         child: SafeArea(
@@ -97,9 +97,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                       borderRadius: BorderRadius.circular(10),
                     ),
                     labelColor: context.followTokens.onBrandPrimary,
-                    unselectedLabelColor: isDark
-                        ? context.followTokens.textSecondary
-                        : theme.colorScheme.onSurfaceVariant,
+                    unselectedLabelColor: context.followTokens.textSecondary,
                     labelStyle: const TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -124,7 +122,12 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                 child: TabBarView(
                   controller: _tabController,
                   children: [
-                    _TracksTab(),
+                    const Column(
+                      children: [
+                        TrackFilterBar(),
+                        Expanded(child: _TracksTab()),
+                      ],
+                    ),
                     const ArtistsTab(),
                     const AlbumsTab(),
                   ],
@@ -159,9 +162,7 @@ class _LibrarySearchButton extends StatelessWidget {
           backgroundColor: isDark
               ? context.followTokens.surface
               : theme.colorScheme.surfaceContainerHighest,
-          foregroundColor: isDark
-              ? context.followTokens.brandPrimary
-              : theme.colorScheme.primary,
+          foregroundColor: context.followTokens.brandPrimary,
           side: isDark
               ? BorderSide(color: context.followTokens.glassStandard.border)
               : null,
@@ -176,20 +177,46 @@ class _LibrarySearchButton extends StatelessWidget {
 }
 
 class _TracksTab extends ConsumerWidget {
+  const _TracksTab();
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final tracksAsync = ref.watch(tracksProvider);
     return tracksAsync.when(
       data: (tracks) {
+        final notifier = ref.read(tracksProvider.notifier);
         if (tracks.isEmpty) {
-          return AppStateView(
-            kind: AppStateKind.emptyLibrary,
-            title: l10n.get('noTracks'),
-            description: l10n.get('noTracksDesc'),
+          final filtered = ref.watch(
+            trackFilterProvider.select((filter) => filter.hidesTracks),
+          );
+          return RefreshIndicator(
+            onRefresh: notifier.refresh,
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: filtered
+                      ? AppStateView(
+                          kind: AppStateKind.noResults,
+                          title: l10n.get('noMatchingSongs'),
+                          description: l10n.get('noMatchingSongsDesc'),
+                          actionLabel: l10n.get('clearFilter'),
+                          onAction: ref
+                              .read(trackFilterProvider.notifier)
+                              .clearFilters,
+                        )
+                      : AppStateView(
+                          kind: AppStateKind.emptyLibrary,
+                          title: l10n.get('noTracks'),
+                          description: l10n.get('noTracksDesc'),
+                        ),
+                ),
+              ),
+            ),
           );
         }
-        final notifier = ref.read(tracksProvider.notifier);
         final hasMore = notifier.hasMore;
         final hasLoadMoreError = notifier.hasLoadMoreError;
         return NotificationListener<ScrollNotification>(

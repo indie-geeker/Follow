@@ -46,6 +46,25 @@ void main() {
     );
   });
 
+  test('an offline library is told apart from a busy server', () {
+    final request = RequestOptions(path: '/api/tracks/t1/stream');
+    final offline = DioException(
+      requestOptions: request,
+      response: Response(
+        requestOptions: request,
+        statusCode: 503,
+        headers: Headers.fromMap({
+          'x-follow-error': ['LIBRARY_OFFLINE'],
+        }),
+      ),
+    );
+
+    for (final error in [offline, const LibraryOfflineException()]) {
+      expect(playbackFailureMessage(error), contains('音乐硬盘未连接'));
+      expect(isTransientTranscodeError(error), isFalse);
+    }
+  });
+
   test('playback failure provider can report and clear one-shot feedback', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);

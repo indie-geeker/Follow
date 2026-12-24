@@ -37,7 +37,7 @@ public class TagService : ITagService
                 t.Name,
                 t.Category,
                 t.CoverUrl,
-                t.TrackTags.Count,
+                t.TrackTags.Count(tt => tt.Track.MissingSince == null),
                 t.CreatedAt
             ))
             .ToListAsync();
@@ -53,7 +53,7 @@ public class TagService : ITagService
                 t.Name,
                 t.Category,
                 t.CoverUrl,
-                t.TrackTags.Count,
+                t.TrackTags.Count(tt => tt.Track.MissingSince == null),
                 t.CreatedAt
             ))
             .FirstOrDefaultAsync();
@@ -118,7 +118,7 @@ public class TagService : ITagService
             throw new DomainConflictException("标签名称已存在", ex);
         }
 
-        var trackCount = await _context.TrackTags.CountAsync(tt => tt.TagId == id);
+        var trackCount = await _context.TrackTags.CountAsync(tt => tt.TagId == id && tt.Track.MissingSince == null);
 
         return new TagDto(
             tag.Id,
@@ -178,7 +178,7 @@ public class TagService : ITagService
                 t.LyricsInstrumental, t.LyricsFormat,
                 t.Codec, t.IsLossless, t.SampleRateHz, t.BitDepth, t.BitRateKbps,
                 TrackAudioVersion.Create(t.ContentSha256, t.FilePath, t.FileSizeBytes, t.ExternalFileModifiedAt),
-                t.TrackNumber, t.DiscNumber
+                t.TrackNumber, t.DiscNumber, t.MetadataLocked
             ))
             .ToListAsync();
 

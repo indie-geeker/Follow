@@ -13,6 +13,7 @@ import 'package:follow/features/search/search_page.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
+import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 
 void main() {
   testWidgets('no results uses the illustrated state and clears filters', (
@@ -100,6 +101,37 @@ void main() {
     await tester.tap(find.text('重试'));
     await tester.pump();
     expect(fakeSearch.retryCalls, 1);
+  });
+
+  testWidgets('the keyboard never moves or resizes the page content', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.viewPadding = const FakeViewPadding(top: 47, bottom: 34);
+    tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+    addTearDown(tester.view.reset);
+    await _pumpSearch(tester, query: '', result: () async => const <Track>[]);
+    await tester.pumpAndSettle();
+
+    final illustration = find.byType(AppStateView);
+    final background = find.byType(AuroraBackground);
+    final before = (
+      tester.getRect(illustration),
+      tester.getRect(background),
+      tester.getRect(find.byType(TextField)),
+    );
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 336);
+    tester.view.padding = const FakeViewPadding(top: 47);
+    await tester.pumpAndSettle();
+
+    expect((
+      tester.getRect(illustration),
+      tester.getRect(background),
+      tester.getRect(find.byType(TextField)),
+    ), before);
+    expect(tester.getRect(illustration).bottom, lessThan(844 - 336));
   });
 }
 

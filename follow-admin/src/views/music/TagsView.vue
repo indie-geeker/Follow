@@ -10,6 +10,19 @@
     </div>
 
     <el-card class="content-card admin-list-card">
+      <el-alert
+        v-if="loadError"
+        :title="loadError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="list-error-alert"
+      >
+        <template #default>
+          <el-button link type="primary" @click="loadTags">重试</el-button>
+        </template>
+      </el-alert>
+
       <div class="list-toolbar">
         <el-input
           v-model="searchQuery"
@@ -19,6 +32,7 @@
           :prefix-icon="Search"
           class="list-toolbar__search"
         />
+        <el-button :icon="Refresh" :loading="loading" @click="loadTags">刷新</el-button>
         <span class="list-toolbar__meta" role="status" aria-live="polite">
           共 {{ filteredTags.length }} / {{ tags.length }} 个标签
         </span>
@@ -26,28 +40,27 @@
 
       <el-table
         height="100%"
-        :data="filteredTags"
+        :data="pagedTags"
         v-loading="loading"
         :empty-text="searchQuery.trim() ? '没有匹配的标签' : '暂无标签'"
         style="width: 100%"
         class="custom-table"
       >
-        <el-table-column label="封面" width="80" align="center">
+        <el-table-column prop="name" label="标签名称" min-width="180">
           <template #default="{ row }">
-            <el-image
-              v-if="toCoverProxyUrl(row.coverUrl)"
-              :src="toCoverProxyUrl(row.coverUrl)"
-              fit="cover"
-              class="tag-cover"
-            />
-            <span v-else class="cover-empty" aria-label="无封面">
-              <el-icon><PriceTag /></el-icon>
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="name" label="标签名称" min-width="150">
-          <template #default="{ row }">
-            <span class="tag-name">{{ row.name }}</span>
+            <div class="tag-identity">
+              <el-image
+                v-if="toCoverProxyUrl(row.coverUrl)"
+                :src="toCoverProxyUrl(row.coverUrl)"
+                lazy
+                fit="cover"
+                class="tag-cover"
+              />
+              <span v-else class="cover-empty" aria-hidden="true">
+                <el-icon><PriceTag /></el-icon>
+              </span>
+              <span class="tag-name">{{ row.name }}</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column prop="category" label="分类" width="120">
@@ -79,6 +92,13 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <AdminPagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="filteredTags.length"
+        @size-change="page = 1"
+      />
     </el-card>
 
     <!-- Create/Edit Dialog -->
@@ -122,10 +142,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, PriceTag, Search } from '@element-plus/icons-vue'
+import { Plus, PriceTag, Refresh, Search } from '@element-plus/icons-vue'
 import api from '@/api'
+import AdminPagination from '@/components/AdminPagination.vue'
 import type { Tag } from '@/types/music'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { toCoverProxyUrl } from '@/utils/coverUrl'
@@ -139,8 +160,11 @@ interface TagForm {
 }
 
 const loading = ref(false)
+const loadError = ref('')
 const saving = ref(false)
 const searchQuery = ref('')
+const page = ref(1)
+const pageSize = ref(50)
 const tags = ref<Tag[]>([])
 const dialogVisible = ref(false)
 const isEditing = ref(false)
@@ -179,15 +203,28 @@ const filteredTags = computed(() => {
   })
 })
 
+const pagedTags = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return filteredTags.value.slice(start, start + pageSize.value)
+})
+
+watch(searchQuery, () => {
+  page.value = 1
+})
+
 async function loadTags() {
   const token = loadGate.begin()
   loading.value = true
+  loadError.value = ''
   try {
     const response = await api.get<Tag[]>('/api/tags')
     if (!loadGate.isLatest(token)) return
     tags.value = response.data
   } catch (err) {
-    if (loadGate.isLatest(token)) ElMessage.error(getApiErrorMessage(err, '加载标签失败'))
+    if (loadGate.isLatest(token)) {
+      loadError.value = getApiErrorMessage(err, '加载标签失败')
+      ElMessage.error(loadError.value)
+    }
   } finally {
     if (loadGate.isLatest(token)) loading.value = false
   }
@@ -262,6 +299,16 @@ onBeforeUnmount(() => loadGate.invalidate())
 </script>
 
 <style scoped>
+.list-error-alert {
+  margin-bottom: 12px;
+}
+
+.tag-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .create-btn {
   padding: 12px 24px;
   font-weight: 600;

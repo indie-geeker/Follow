@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/config/app_config.dart';
+import 'package:follow/core/theme/player_palette_provider.dart';
 import 'package:follow/data/services/auth/remembered_identifier_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:follow/data/models/user.dart';
@@ -15,6 +16,7 @@ import 'package:follow/data/providers/download_provider.dart';
 import 'package:follow/data/providers/history_provider.dart';
 import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/data/providers/playlist_provider.dart';
+import 'package:follow/data/providers/track_filter_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/data/services/api/api_client.dart';
 import 'package:follow/data/services/auth/auth_repository.dart';
@@ -68,6 +70,7 @@ class Auth extends _$Auth {
       tokenStore: ref.read(tokenStoreProvider),
       deviceName: clientDeviceName(),
       clearAccountState: _clearAccountState,
+      purgeAccountOfflineData: _purgeOfflineDataForAccountDeletion,
     );
     unawaited(Future.microtask(_checkAuth));
     return const AuthStateLoading();
@@ -115,10 +118,17 @@ class Auth extends _$Auth {
     try {
       final prefs = await SharedPreferences.getInstance();
       await bindLegacyDownloads(prefs);
-      if (origin != AppConfig.apiBaseUri) {
+      final switchingOrigins = origin != AppConfig.apiBaseUri;
+
+      // Always clear the previous local session and in-memory account state
+      // (both cross-origin and same-origin user switches) BEFORE switching
+      // servers so Riverpod provider invalidations never read ApiClient while
+      // _switchingServers is true.
+      await _repository.clearLocalSession();
+      await RememberedIdentifierStore(prefs).clear();
+
+      if (switchingOrigins) {
         await ApiClient.switchServer(() async {
-          await _repository.clearLocalSession();
-          await RememberedIdentifierStore(prefs).clear();
           if (!await prefs.setString(
             AppConfig.serverOriginKey,
             origin.toString(),
@@ -127,12 +137,14 @@ class Auth extends _$Auth {
           }
           AppConfig.setServerOrigin(origin.toString());
         });
+      }
+      final user = await _repository.storeAuthResponse(authResponse);
+      if (switchingOrigins) {
         ref.invalidate(downloadPathProvider);
         ref.invalidate(downloadedTracksProvider);
         ref.invalidate(isTrackDownloadedProvider);
         ref.invalidate(downloadedTracksServerMapProvider);
       }
-      final user = await _repository.storeAuthResponse(authResponse);
       if (!ref.mounted) return;
       state = AuthStateAuthenticated(user);
     } catch (e) {
@@ -174,19 +186,25 @@ class Auth extends _$Auth {
     return false;
   }
 
-  Future<bool> changeServer(String input) async {
+  /// Points the app at another server. A signed-in session is only ended when
+  /// [signOut] is set; returns false when [input] is already the current one.
+  Future<bool> changeServer(String input, {bool signOut = false}) async {
     final origin = AppConfig.validateServerOrigin(input);
     if (origin == AppConfig.apiBaseUri) return false;
-    if (state is AuthStateLoading || state is AuthStateAuthenticated) {
+    final signedIn = state is AuthStateAuthenticated;
+    if (state is AuthStateLoading || (signedIn && !signOut)) {
       throw StateError('Sign out or wait for authentication to finish.');
     }
     state = const AuthStateLoading();
     try {
       final prefs = await SharedPreferences.getInstance();
       await bindLegacyDownloads(prefs);
+      if (signedIn) await _repository.revokeSession();
+      // Clear account state BEFORE switching: mounted pages rebuild their
+      // providers, and ApiClient cannot be read while it is switching.
+      await _repository.clearLocalSession();
+      await RememberedIdentifierStore(prefs).clear();
       await ApiClient.switchServer(() async {
-        await _repository.clearLocalSession();
-        await RememberedIdentifierStore(prefs).clear();
         if (!await prefs.setString(
           AppConfig.serverOriginKey,
           origin.toString(),
@@ -226,8 +244,10 @@ class Auth extends _$Auth {
     } catch (error) {
       debugPrint('Failed to clear download request state on logout: $error');
     }
+    await ApiClient.offlineResponses.clear();
     ref.read(lyricsOverlayVisibleProvider.notifier).hide();
     ref.read(lyricsServiceProvider).clearCache();
+    ref.read(playerPaletteResolverProvider).clearCache();
     ref.invalidate(currentTrackLyricsProvider);
     ref.invalidate(downloadedTracksProvider);
     ref.invalidate(downloadedTracksServerMapProvider);
@@ -235,10 +255,18 @@ class Auth extends _$Auth {
     ref.invalidate(historyProvider);
     ref.invalidate(playlistsProvider);
     ref.invalidate(playlistDetailProvider);
+    ref.invalidate(trackFilterProvider);
     ref.invalidate(tracksProvider);
     ref.invalidate(albumsProvider);
     ref.invalidate(artistsProvider);
     ref.invalidate(searchQueryProvider);
+  }
+
+  Future<bool> _purgeOfflineDataForAccountDeletion() async {
+    ref.read(playerPaletteResolverProvider).clearCache();
+    return ref
+        .read(downloadManagerProvider.notifier)
+        .purgeOfflineDataForAccountDeletion();
   }
 
   String _parseError(dynamic error) {

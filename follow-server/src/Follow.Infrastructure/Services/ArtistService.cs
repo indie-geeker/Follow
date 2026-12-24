@@ -34,14 +34,16 @@ public class ArtistService : IArtistService
     {
         return await _context.Artists
             .AsNoTracking()
-            .OrderBy(a => a.Name)
+            .OrderBy(a => NameCollation.ByPinyin(a.Name))
             .ThenBy(a => a.Id)
             .Select(a => new ArtistDto(
                 a.Id,
                 a.Name,
                 a.CoverUrl,
                 a.Bio,
-                a.Tracks.Count(t => t.MissingSince == null)))
+                a.Tracks.Count(t => t.MissingSince == null) +
+                a.Albums.SelectMany(album => album.Tracks)
+                    .Count(t => t.MissingSince == null && t.ArtistId != a.Id)))
             .ToListAsync();
     }
 
@@ -55,7 +57,9 @@ public class ArtistService : IArtistService
                 a.Name,
                 a.CoverUrl,
                 a.Bio,
-                a.Tracks.Count(t => t.MissingSince == null)))
+                a.Tracks.Count(t => t.MissingSince == null) +
+                a.Albums.SelectMany(album => album.Tracks)
+                    .Count(t => t.MissingSince == null && t.ArtistId != a.Id)))
             .FirstOrDefaultAsync();
     }
 

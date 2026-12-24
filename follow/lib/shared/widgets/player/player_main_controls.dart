@@ -5,15 +5,17 @@ import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/shared/widgets/player/player_control_button.dart';
 import 'package:follow/shared/widgets/player/player_mode_control.dart';
 
-/// Main playback controls row including mode, prev, play/pause and next.
+/// Transport row: previous, a dominant play/pause button, and next.
 class PlayerMainControls extends StatelessWidget {
   final bool isPlaying;
   final bool isBuffering;
   final VoidCallback onPlayPause;
   final VoidCallback onPrevious;
   final VoidCallback onNext;
-  final VoidCallback onShowQueue;
   final PlayerPalette? palette;
+
+  /// Shrinks the row for short screens.
+  final bool compact;
 
   const PlayerMainControls({
     super.key,
@@ -22,8 +24,8 @@ class PlayerMainControls extends StatelessWidget {
     required this.onPlayPause,
     required this.onPrevious,
     required this.onNext,
-    required this.onShowQueue,
     this.palette,
+    this.compact = false,
   });
 
   @override
@@ -36,103 +38,105 @@ class PlayerMainControls extends StatelessWidget {
           brightness: brightness,
           tokens: context.followTokens,
         );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: SizedBox(
-        width: double.infinity,
-        height: 56,
-        child: Row(
-          children: [
-            const Expanded(child: Center(child: PlayerModeControl())),
-            Expanded(
-              child: Center(
-                child: PlayerControlButton(
-                  icon: Icons.skip_previous_rounded,
-                  size: 24,
-                  tooltip: l10n.get('previousTrack'),
-                  onPressed: onPrevious,
-                ),
-              ),
-            ),
-            Expanded(
-              child: Center(
-                child: Tooltip(
-                  message: isBuffering
-                      ? l10n.get('loadingShort')
-                      : (isPlaying ? l10n.get('pause') : l10n.get('play')),
-                  child: Semantics(
-                    button: true,
-                    label: isBuffering
-                        ? l10n.get('loadingShort')
-                        : (isPlaying ? l10n.get('pause') : l10n.get('play')),
-                    child: GestureDetector(
-                      onTap: isBuffering ? null : onPlayPause,
-                      child: SizedBox(
-                        width: 56,
-                        height: 56,
-                        child: DecoratedBox(
-                          key: const ValueKey('player-primary-control'),
-                          decoration: BoxDecoration(
-                            color: resolvedPalette.primaryControl,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: resolvedPalette.glow.withValues(
-                                  alpha: 0.36,
-                                ),
-                                blurRadius: 16,
-                                offset: const Offset(0, 6),
-                              ),
-                            ],
-                          ),
-                          child: isBuffering
-                              ? Center(
-                                  child: SizedBox(
-                                    width: 24,
-                                    height: 24,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2.5,
-                                      color: resolvedPalette.onPrimaryControl,
-                                    ),
-                                  ),
-                                )
-                              : Icon(
-                                  isPlaying
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
-                                  color: resolvedPalette.onPrimaryControl,
-                                  size: 30,
-                                ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Expanded(
-              child: Center(
-                child: PlayerControlButton(
-                  icon: Icons.skip_next_rounded,
-                  size: 24,
-                  tooltip: l10n.get('nextTrack'),
-                  onPressed: onNext,
-                ),
-              ),
-            ),
-            Expanded(
-              child: Center(
-                child: PlayerControlButton(
-                  icon: Icons.queue_music_rounded,
-                  size: 24,
-                  tooltip: l10n.get('currentPlayQueue'),
-                  onPressed: onShowQueue,
-                ),
-              ),
-            ),
-          ],
+    final playLabel = isBuffering
+        ? l10n.get('loadingShort')
+        : (isPlaying ? l10n.get('pause') : l10n.get('play'));
+    final playSize = compact ? 60.0 : 72.0;
+    final gap = SizedBox(width: compact ? 24 : 32);
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        PlayerControlButton(
+          icon: Icons.skip_previous_rounded,
+          size: 36,
+          padding: 10,
+          filled: false,
+          tooltip: l10n.get('previousTrack'),
+          onPressed: onPrevious,
         ),
-      ),
+        gap,
+        Tooltip(
+          message: playLabel,
+          child: Semantics(
+            button: true,
+            label: playLabel,
+            child: GestureDetector(
+              onTap: onPlayPause,
+              child: SizedBox.square(
+                dimension: playSize,
+                child: DecoratedBox(
+                  key: const ValueKey('player-primary-control'),
+                  decoration: BoxDecoration(
+                    color: resolvedPalette.primaryControl,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: resolvedPalette.glow.withValues(alpha: 0.36),
+                        blurRadius: 20,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: isBuffering
+                      ? Center(
+                          child: SizedBox.square(
+                            dimension: 28,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 3,
+                              color: resolvedPalette.onPrimaryControl,
+                            ),
+                          ),
+                        )
+                      : Icon(
+                          isPlaying
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          color: resolvedPalette.onPrimaryControl,
+                          size: compact ? 34 : 42,
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        gap,
+        PlayerControlButton(
+          icon: Icons.skip_next_rounded,
+          size: 36,
+          padding: 10,
+          filled: false,
+          tooltip: l10n.get('nextTrack'),
+          onPressed: onNext,
+        ),
+      ],
     );
   }
+}
+
+/// Play mode and queue at the edges, with room for [child] between them.
+class PlayerSecondaryControls extends StatelessWidget {
+  const PlayerSecondaryControls({
+    super.key,
+    required this.onShowQueue,
+    this.child,
+  });
+
+  final VoidCallback onShowQueue;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      const PlayerModeControl(),
+      Expanded(child: Center(child: child)),
+      PlayerControlButton(
+        icon: Icons.queue_music_rounded,
+        size: 24,
+        filled: false,
+        tooltip: AppLocalizations.of(context).get('currentPlayQueue'),
+        onPressed: onShowQueue,
+      ),
+    ],
+  );
 }

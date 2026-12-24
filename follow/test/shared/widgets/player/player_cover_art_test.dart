@@ -442,6 +442,57 @@ void main() {
     expect(nextCalls, 1);
   });
 
+  testWidgets('a cancelled vertical drag glides back instead of snapping', (
+    tester,
+  ) async {
+    var calls = 0;
+    await pumpCover(
+      tester,
+      previousTrack: _previousTrack,
+      nextTrack: _nextTrack,
+      onSwipeUp: () => calls++,
+    );
+    double offset() => tester
+        .widget<AnimatedContainer>(find.byKey(vinylCurrentRecordPageKey))
+        .transform!
+        .storage[13];
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(vinylRecordSurfaceKey)),
+    );
+    await gesture.moveBy(const Offset(0, -60));
+    await tester.pump();
+    expect(offset(), closeTo(-60, 0.1));
+
+    await gesture.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(offset(), inExclusiveRange(-60, 0));
+    await tester.pumpAndSettle();
+    expect(offset(), 0);
+    expect(calls, 0);
+  });
+
+  testWidgets('dragging past the end of the queue meets resistance', (
+    tester,
+  ) async {
+    await pumpCover(tester, previousTrack: _previousTrack);
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(vinylRecordSurfaceKey)),
+    );
+    await gesture.moveBy(const Offset(0, -100));
+    await tester.pump();
+    expect(
+      tester
+          .widget<AnimatedContainer>(find.byKey(vinylCurrentRecordPageKey))
+          .transform!
+          .storage[13],
+      closeTo(-35, 0.1),
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
     'settled adjacent record stays centered until track identity handoff',
     (tester) async {

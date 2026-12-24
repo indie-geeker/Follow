@@ -37,17 +37,25 @@ public static class ForwardedHeadersConfiguration
         var configuredNetworks = configuration
             .GetSection("ForwardedHeaders:KnownNetworks")
             .Get<string[]>() ?? [];
-        foreach (var network in configuredNetworks)
+        foreach (var rawEntry in configuredNetworks)
         {
-            try
+            if (string.IsNullOrWhiteSpace(rawEntry))
+                continue;
+
+            foreach (var segment in rawEntry.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(network));
-            }
-            catch (FormatException exception)
-            {
-                throw new InvalidOperationException(
-                    $"无效的可信代理网络: {network}",
-                    exception);
+                if (string.IsNullOrWhiteSpace(segment))
+                    continue;
+                try
+                {
+                    options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(segment));
+                }
+                catch (FormatException exception)
+                {
+                    throw new InvalidOperationException(
+                        $"无效的可信代理网络: {segment}",
+                        exception);
+                }
             }
         }
 

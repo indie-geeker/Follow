@@ -26,17 +26,20 @@ class AuthRepository {
     required TokenStore tokenStore,
     required String deviceName,
     Future<void> Function()? clearAccountState,
+    Future<bool> Function()? purgeAccountOfflineData,
     Future<void> Function()? disconnectClient,
   }) : _api = api,
        _tokenStore = tokenStore,
        _deviceName = deviceName,
        _clearAccountState = clearAccountState ?? _noAccountStateCleanup,
+       _purgeAccountOfflineData = purgeAccountOfflineData,
        _disconnectClient = disconnectClient ?? ApiClient.disconnect;
 
   final AuthApi _api;
   final TokenStore _tokenStore;
   final String _deviceName;
   final Future<void> Function() _clearAccountState;
+  final Future<bool> Function()? _purgeAccountOfflineData;
   final Future<void> Function() _disconnectClient;
 
   Future<User> login(String identifier, String password) async {
@@ -63,12 +66,23 @@ class AuthRepository {
     } on Object {
       throw const AccountDeletionException(AccountDeletionFailure.unknown);
     }
+    var cleanupComplete = true;
     try {
       await clearLocalSession();
-      return AccountDeletionResult.complete;
     } on Object {
-      return AccountDeletionResult.localCleanupPending;
+      cleanupComplete = false;
     }
+    if (_purgeAccountOfflineData != null) {
+      try {
+        final purged = await _purgeAccountOfflineData();
+        if (!purged) cleanupComplete = false;
+      } on Object {
+        cleanupComplete = false;
+      }
+    }
+    return cleanupComplete
+        ? AccountDeletionResult.complete
+        : AccountDeletionResult.localCleanupPending;
   }
 
   Future<bool> logout() async {
@@ -88,6 +102,18 @@ class AuthRepository {
     }
     await clearLocalSession();
     return true;
+  }
+
+  /// Best-effort server-side sign-out before leaving a server. Local state is
+  /// left alone and an unreachable server never blocks the caller for long.
+  Future<void> revokeSession({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    try {
+      await _api.logout().timeout(timeout);
+    } catch (_) {
+      // The caller discards the local session either way.
+    }
   }
 
   Future<void> clearLocalSession() async {

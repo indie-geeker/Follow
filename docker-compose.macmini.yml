@@ -16,6 +16,8 @@ services:
         max-size: "10m"
         max-file: "3"
     environment:
+      # Cap Npgsql pool below postgres max_connections=50 (leaving headroom for superuser & pg_dump).
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:?Set POSTGRES_DB in .env};Username=${POSTGRES_USER:?Set POSTGRES_USER in .env};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env};Maximum Pool Size=${FOLLOW_DB_MAX_POOL_SIZE:-35}"
       # Reserve ~40% of the 1 GiB container limit for FFmpeg child processes and native buffers.
       DOTNET_GCHeapHardLimitPercent: "${FOLLOW_DOTNET_GC_HEAP_HARD_LIMIT_PERCENT:-60}"
       # Enable SHA-256 hashing by default for ~30 GB direct libraries so moved files keep their track IDs.
@@ -30,7 +32,9 @@ services:
       RateLimiting__Api__PermitLimit: "${FOLLOW_RATE_LIMIT_API:-300}"
       RateLimiting__Cover__PermitLimit: "${FOLLOW_RATE_LIMIT_COVER:-600}"
       RateLimiting__Stream__PermitLimit: "${FOLLOW_RATE_LIMIT_STREAM:-6}"
+      # Trust both standard Docker (172.16.0.0/12) and OrbStack / Docker Desktop for Mac (192.168.0.0/16) proxy hops across follow_local + follow_web.
       ForwardedHeaders__KnownNetworks__0: "${FOLLOW_TRUSTED_PROXY_NETWORK:-172.16.0.0/12}"
+      ForwardedHeaders__KnownNetworks__1: "${FOLLOW_TRUSTED_PROXY_NETWORK_EXTRA:-192.168.0.0/16}"
 
   admin:
     mem_limit: 128m

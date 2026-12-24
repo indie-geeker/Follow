@@ -81,9 +81,9 @@ class _PlayerVolumeControlState extends ConsumerState<PlayerVolumeControl> {
         Expanded(
           child: SliderTheme(
             data: SliderTheme.of(context).copyWith(
-              activeTrackColor: palette.secondary,
-              thumbColor: palette.secondary,
-              overlayColor: palette.secondary.withValues(alpha: 0.14),
+              activeTrackColor: palette.progress,
+              thumbColor: palette.progress,
+              overlayColor: palette.progress.withValues(alpha: 0.14),
             ),
             child: Slider(
               value: volume,

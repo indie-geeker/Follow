@@ -45,19 +45,28 @@ public class PlaylistService : IPlaylistService
     {
         var playlist = await _context.Playlists
             .AsNoTracking()
-            .Include(p => p.User)
-            .Include(p => p.PlaylistTracks)
-                .ThenInclude(pt => pt.Track)
-                    .ThenInclude(t => t.Artist)
-            .Include(p => p.PlaylistTracks)
-                .ThenInclude(pt => pt.Track)
-                    .ThenInclude(t => t.Album)
-            .FirstOrDefaultAsync(p => p.Id == id && (p.UserId == userId || p.IsPublic));
+            .Where(p => p.Id == id && (p.UserId == userId || p.IsPublic))
+            .Select(p => new
+            {
+                p.Id,
+                p.Name,
+                p.Description,
+                p.CoverUrl,
+                p.IsPublic,
+                p.CreatedAt,
+                p.UserId,
+                OwnerName = p.User.Username
+            })
+            .FirstOrDefaultAsync();
 
         if (playlist == null) return null;
 
-        var tracks = playlist.PlaylistTracks
+        var tracks = await _context.PlaylistTracks
+            .AsNoTracking()
+            .Where(pt => pt.PlaylistId == id)
             .OrderBy(pt => pt.Position)
+            .ThenBy(pt => pt.CreatedAt)
+            .ThenBy(pt => pt.Id)
             .Select(pt => new TrackDto(
                 pt.Track.Id,
                 pt.Track.Title,
@@ -66,19 +75,19 @@ public class PlaylistService : IPlaylistService
                 pt.Track.LyricsUrl,
                 pt.Track.BitRate,
                 pt.Track.Format,
-                pt.Track.Artist != null 
-                    ? new ArtistDto(pt.Track.Artist.Id, pt.Track.Artist.Name, pt.Track.Artist.CoverUrl, pt.Track.Artist.Bio) 
+                pt.Track.Artist != null
+                    ? new ArtistDto(pt.Track.Artist.Id, pt.Track.Artist.Name, pt.Track.Artist.CoverUrl, pt.Track.Artist.Bio)
                     : null,
-                pt.Track.Album != null 
-                    ? new AlbumDto(pt.Track.Album.Id, pt.Track.Album.Title, pt.Track.Album.Year, pt.Track.Album.CoverUrl, null) 
+                pt.Track.Album != null
+                    ? new AlbumDto(pt.Track.Album.Id, pt.Track.Album.Title, pt.Track.Album.Year, pt.Track.Album.CoverUrl, null)
                     : null,
                 pt.Track.CreatedAt, pt.Track.MissingSince,
                 pt.Track.AudioStorageKind == Follow.Core.Entities.AudioStorageKind.ExternalLibrary,
                 pt.Track.LyricsInstrumental, pt.Track.LyricsFormat,
                 pt.Track.Codec, pt.Track.IsLossless, pt.Track.SampleRateHz, pt.Track.BitDepth, pt.Track.BitRateKbps,
                 TrackAudioVersion.Create(pt.Track.ContentSha256, pt.Track.FilePath, pt.Track.FileSizeBytes, pt.Track.ExternalFileModifiedAt),
-                pt.Track.TrackNumber, pt.Track.DiscNumber
-            )).ToList();
+                pt.Track.TrackNumber, pt.Track.DiscNumber, pt.Track.MetadataLocked))
+            .ToListAsync();
 
         return new PlaylistDetailDto(
             playlist.Id,
@@ -89,7 +98,7 @@ public class PlaylistService : IPlaylistService
             tracks,
             playlist.CreatedAt,
             playlist.UserId,
-            playlist.User.Username,
+            playlist.OwnerName,
             playlist.UserId == userId,
             playlist.UserId == userId
         );

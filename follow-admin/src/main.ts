@@ -38,7 +38,7 @@ async function bootstrap(): Promise<void> {
     if (currentRoute.path !== '/login') {
       void router.replace({
         path: '/login',
-        query: { redirect: currentRoute.fullPath }
+        query: { redirect: currentRoute.fullPath, reason: 'expired' }
       })
     }
   })

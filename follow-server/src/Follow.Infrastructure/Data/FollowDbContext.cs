@@ -34,6 +34,7 @@ public class FollowDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        NameCollation.Register(modelBuilder);
 
         // User
         modelBuilder.Entity<User>(entity =>
@@ -236,6 +237,8 @@ public class FollowDbContext : DbContext
                 .HasMaxLength(32)
                 .HasDefaultValue(AudioStorageKind.ManagedObject);
             entity.Property(e => e.ExternalRelativePath).HasMaxLength(1024);
+            entity.Property(e => e.CoverSource).HasMaxLength(16);
+            entity.Property(e => e.FolderCoverSignature).HasMaxLength(64);
             entity.Property(e => e.ContentSha256).HasMaxLength(32);
             entity.Property(e => e.OriginalFileName).HasMaxLength(512);
             entity.Property(e => e.Codec).HasMaxLength(32);
@@ -273,6 +276,8 @@ public class FollowDbContext : DbContext
             entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(32).IsConcurrencyToken();
             entity.Property(e => e.ErrorSummary).HasMaxLength(2048);
             entity.Property(e => e.FailureDetailsJson).HasColumnType("jsonb");
+            entity.Property(e => e.IgnoredDetailsJson).HasColumnType("jsonb");
+            entity.Property(e => e.PendingMissingPathsJson).HasColumnType("jsonb");
             entity.HasIndex(e => e.CreatedAt);
             entity.HasIndex(e => e.Status);
             entity.HasIndex(e => e.Status, "UX_LibrarySyncRuns_Queued")
@@ -281,6 +286,7 @@ public class FollowDbContext : DbContext
 
         modelBuilder.Entity<Track>().Property(track => track.MetadataLocked).IsConcurrencyToken();
         modelBuilder.Entity<Track>().Property(track => track.FilePath).IsConcurrencyToken();
+        modelBuilder.Entity<Track>().Property(track => track.CoverSource).IsConcurrencyToken();
 
         modelBuilder.Entity<TrackAudioRevision>(entity =>
         {

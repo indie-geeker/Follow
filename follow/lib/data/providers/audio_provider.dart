@@ -10,6 +10,8 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:follow/core/cache/cache_settings_provider.dart';
+import 'package:follow/core/cache/song_cache.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/network/audio_quality.dart';
 import 'package:follow/data/providers/audio_quality_provider.dart';
@@ -18,6 +20,7 @@ import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/download_provider.dart';
 import 'package:follow/data/providers/history_provider.dart';
+import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/data/services/api/api_client.dart';
 import 'package:follow/data/services/api/api_service.dart';
@@ -141,6 +144,25 @@ class MissingTrackSourceException implements Exception {
   String toString() => 'Source file is missing.';
 }
 
+/// The server is reachable but its music drive is not, so no track can play.
+class LibraryOfflineException implements Exception {
+  const LibraryOfflineException();
+
+  @override
+  String toString() => 'Music library is offline.';
+}
+
+bool isLibraryOfflineError(Object error) =>
+    error is LibraryOfflineException ||
+    (error is DioException &&
+        error.response?.statusCode == 503 &&
+        error.response?.headers.value('x-follow-error') == 'LIBRARY_OFFLINE');
+
+/// Whether [text] names HTTP status [code]. Ports, byte counts and track ids can
+/// contain the same digits, so only the standalone number counts.
+bool _mentionsStatus(String text, int code) =>
+    RegExp('(?<![\\w-])$code(?![\\w-])').hasMatch(text);
+
 int? _extractPlaybackHttpStatus(Object error) {
   if (error is DioException) {
     return error.response?.statusCode;
@@ -149,33 +171,62 @@ int? _extractPlaybackHttpStatus(Object error) {
     final code = error.code;
     if (code == 404 || code == 429 || code == 503) return code;
     final msg = error.message?.toLowerCase() ?? '';
-    if (msg.contains('429') || msg.contains('too many requests')) return 429;
-    if (msg.contains('503') || msg.contains('service unavailable')) return 503;
-    if (msg.contains('404') || msg.contains('not found')) return 404;
+    if (_mentionsStatus(msg, 429) || msg.contains('too many requests')) {
+      return 429;
+    }
+    if (_mentionsStatus(msg, 503) || msg.contains('service unavailable')) {
+      return 503;
+    }
+    if (_mentionsStatus(msg, 404) || msg.contains('not found')) {
+      return 404;
+    }
     return null;
   }
   if (error is PlatformException) {
     final parsed = int.tryParse(error.code);
     if (parsed == 404 || parsed == 429 || parsed == 503) return parsed;
     final msg = error.message?.toLowerCase() ?? '';
-    if (msg.contains('429') || msg.contains('too many requests')) return 429;
-    if (msg.contains('503') || msg.contains('service unavailable')) return 503;
-    if (msg.contains('404') || msg.contains('not found')) return 404;
+    if (_mentionsStatus(msg, 429) || msg.contains('too many requests')) {
+      return 429;
+    }
+    if (_mentionsStatus(msg, 503) || msg.contains('service unavailable')) {
+      return 503;
+    }
+    if (_mentionsStatus(msg, 404) || msg.contains('not found')) {
+      return 404;
+    }
     return null;
   }
   if (error is HttpException) {
     final msg = error.message.toLowerCase();
-    if (msg.contains('429') || msg.contains('too many requests')) return 429;
-    if (msg.contains('503') || msg.contains('service unavailable')) return 503;
-    if (msg.contains('404') || msg.contains('not found')) return 404;
+    if (_mentionsStatus(msg, 429) || msg.contains('too many requests')) {
+      return 429;
+    }
+    if (_mentionsStatus(msg, 503) || msg.contains('service unavailable')) {
+      return 503;
+    }
+    if (_mentionsStatus(msg, 404) || msg.contains('not found')) {
+      return 404;
+    }
   }
   return null;
 }
 
+/// Shown while playback waits for the server to come back.
+class _WaitingForServerException implements Exception {
+  const _WaitingForServerException();
+}
+
 String playbackFailureMessage(Object error) {
+  if (error is _WaitingForServerException) {
+    return '无法连接服务器，恢复连接后会自动继续播放';
+  }
   if (error is MissingTrackSourceException ||
       (error is StateError && error.message == 'Source file is missing.')) {
     return '此歌曲源文件已缺失，无法播放';
+  }
+  if (isLibraryOfflineError(error)) {
+    return '服务器的音乐硬盘未连接，暂时无法播放；已下载的歌曲不受影响';
   }
   switch (_extractPlaybackHttpStatus(error)) {
     case 404:
@@ -194,18 +245,28 @@ bool isAudioAuthError(Object error) {
     return error.response?.statusCode == 401;
   }
   if (error is PlayerException) {
-    if (error.code == 401) return true;
+    if (error.code == 401 || error.code == -12938 || error.code == -1013) {
+      return true;
+    }
     final message = error.message?.toLowerCase() ?? '';
-    if (message.contains('401') ||
+    if (_mentionsStatus(message, 401) ||
+        message.contains('-12938') ||
+        message.contains('-1013') ||
         message.contains('unauthorized') ||
         message.contains('token expired')) {
       return true;
     }
   }
   if (error is PlatformException) {
-    if (error.code == '401') return true;
+    if (error.code == '401' ||
+        error.code == '-12938' ||
+        error.code == '-1013') {
+      return true;
+    }
     final message = error.message?.toLowerCase() ?? '';
-    if (message.contains('401') ||
+    if (_mentionsStatus(message, 401) ||
+        message.contains('-12938') ||
+        message.contains('-1013') ||
         message.contains('unauthorized') ||
         message.contains('token expired')) {
       return true;
@@ -213,20 +274,20 @@ bool isAudioAuthError(Object error) {
   }
   if (error is HttpException) {
     final message = error.message.toLowerCase();
-    if (message.contains('401') ||
+    if (_mentionsStatus(message, 401) ||
         message.contains('unauthorized') ||
         message.contains('token expired')) {
       return true;
     }
   }
   final text = error.toString().toLowerCase();
-  return text.contains('401') ||
+  return _mentionsStatus(text, 401) ||
       text.contains('unauthorized') ||
       text.contains('token expired');
 }
 
 bool isTransientTranscodeError(Object error) {
-  if (isAudioAuthError(error)) return false;
+  if (isAudioAuthError(error) || isLibraryOfflineError(error)) return false;
   if (error is TimeoutException) return true;
   if (error is DioException) {
     if (error.type == DioExceptionType.cancel) return false;
@@ -237,7 +298,7 @@ bool isTransientTranscodeError(Object error) {
   if (error is PlayerException) {
     if (error.code == 503) return true;
     final msg = error.message?.toLowerCase() ?? '';
-    return msg.contains('503') ||
+    return _mentionsStatus(msg, 503) ||
         msg.contains('service unavailable') ||
         msg.contains('timed out') ||
         msg.contains('timeout');
@@ -245,20 +306,20 @@ bool isTransientTranscodeError(Object error) {
   if (error is PlatformException) {
     if (error.code == '503') return true;
     final msg = error.message?.toLowerCase() ?? '';
-    return msg.contains('503') ||
+    return _mentionsStatus(msg, 503) ||
         msg.contains('service unavailable') ||
         msg.contains('timed out') ||
         msg.contains('timeout');
   }
   if (error is HttpException) {
     final msg = error.message.toLowerCase();
-    return msg.contains('503') ||
+    return _mentionsStatus(msg, 503) ||
         msg.contains('service unavailable') ||
         msg.contains('timed out') ||
         msg.contains('timeout');
   }
   final text = error.toString().toLowerCase();
-  return text.contains('503') ||
+  return _mentionsStatus(text, 503) ||
       text.contains('service unavailable') ||
       text.contains('timed out') ||
       text.contains('timeout');
@@ -480,6 +541,7 @@ class AudioPlayerService {
   late final PlaybackTokenReader _tokenReader;
   late final PlaybackTokenRefresher _tokenRefresher;
   late final LocalTrackPathResolver _localTrackPathResolver;
+  late final bool _usesDefaultLocalPathResolver;
   late final PlaybackSourceLoader _sourceLoader;
   late final PlaybackStarter _playbackStarter;
   late final PlaybackSeeker _seeker;
@@ -495,6 +557,7 @@ class AudioPlayerService {
   final PlaybackErrorObserver? _errorObserver;
   final Stream<PlayerState> _playerStateStream;
   late final StreamSubscription<PlayerState> _playerStateSubscription;
+  late final StreamSubscription<PlayerException> _playerErrorSubscription;
   StreamSubscription<void>? _becomingNoisySubscription;
   StreamSubscription<AudioInterruptionEvent>? _interruptionSubscription;
   final audioRepresentation =
@@ -502,6 +565,31 @@ class AudioPlayerService {
         null,
       );
   static const Duration _authRecoveryCooldown = Duration(seconds: 30);
+
+  /// Waits between attempts to pick a dropped stream up again.
+  static const _streamRetryDelays = [
+    Duration(seconds: 1),
+    Duration(seconds: 3),
+    Duration(seconds: 8),
+    Duration(seconds: 15),
+  ];
+  static const _streamRetryReset = Duration(minutes: 1);
+
+  /// Playing on for this long means that picking the stream up again worked.
+  static const _streamProgress = Duration(seconds: 10);
+
+  /// How long a playing song may wait without receiving any audio. iOS stops
+  /// trying after a longer outage but reports it as buffering, forever.
+  static const _defaultStallTimeout = Duration(seconds: 15);
+
+  /// How far the current song must be buffered before the next one may compete
+  /// with it for the connection.
+  static const _preloadBufferAhead = Duration(seconds: 30);
+
+  /// How much later than the player itself the app may notice an outage. A
+  /// failure from before that had another cause, and music must not start out
+  /// of nowhere when some later outage ends.
+  static const _lateOutageNotice = Duration(minutes: 1);
 
   int _playbackGeneration = 0;
   int _queueSelectionVersion = 0;
@@ -511,10 +599,42 @@ class AudioPlayerService {
   DateTime? _lastAuthRecoveryAt;
   late final DateTime Function() _clock;
   String? _activeAccessToken;
+  String? _loadedTrackId;
   CancelToken? _activeProbeCancelToken;
+  CancelToken? _qualitySwitchToken;
   Future<void> _commitTail = Future<void>.value();
   bool _disposed = false;
   bool _needsInitialLoadForRestoredTrack = false;
+  ({String trackId, Duration position})? _pendingSeek;
+  Duration? _recoveryPosition;
+  int _streamRetries = 0;
+  String? _lastDroppedTrackId;
+  DateTime? _lastStreamDropAt;
+  Duration _lastDropPosition = Duration.zero;
+  final ValueNotifier<bool> _reconnecting = ValueNotifier(false);
+  List<Track>? _persistedQueue;
+  bool _playsStoredFile = false;
+  CachedSong? _playingCachedSong;
+  CancelToken? _preloadToken;
+  String? _preloadKey;
+  bool _preloadStarvedPlayback = false;
+  Duration _bufferedPosition = Duration.zero;
+  StreamSubscription<Duration>? _bufferedPositionSubscription;
+
+  /// How far the progress bars show the current song as buffered.
+  final ValueNotifier<Duration> _shownBuffer = ValueNotifier(Duration.zero);
+  bool _showsStoredFile = false;
+  late final bool Function() _serverOffline;
+  late final Duration _stallTimeout;
+  late final Future<void> Function() _playbackPauser;
+  Timer? _stallTimer;
+  bool _buffering = false;
+
+  /// The playback that a lost connection ended, and that continues once the
+  /// server answers again. Any newer playback makes it stale.
+  int? _interruptedGeneration;
+  DateTime? _interruptedAt;
+  int? _pausedGeneration;
   bool _resumeAfterInterruption = false;
   double? _preDuckVolume;
 
@@ -532,6 +652,7 @@ class AudioPlayerService {
     PlaybackErrorObserver? errorObserver,
     Stream<PlayerState>? playerStateStream,
     bool restorePersistedState = false,
+    @visibleForTesting Stream<PlayerException>? playerErrorStream,
     @visibleForTesting RemoteAudioSourceSetter? remoteSourceSetter,
     @visibleForTesting LocalAudioSourceSetter? localSourceSetter,
     @visibleForTesting PlaybackLoadInterrupter? playerLoadInterrupter,
@@ -539,13 +660,21 @@ class AudioPlayerService {
     @visibleForTesting PlaybackPositionReader? positionReader,
     @visibleForTesting RetryDelayMapper? retryDelayMapper,
     @visibleForTesting DateTime Function()? clock,
+    @visibleForTesting Stream<Duration>? bufferedPositionStream,
+    @visibleForTesting bool Function()? serverOffline,
+    @visibleForTesting Duration? stallTimeout,
+    @visibleForTesting Future<void> Function()? playbackPauser,
   }) : _errorObserver = errorObserver,
        _playerStateStream = playerStateStream ?? const Stream.empty() {
     _clock = clock ?? DateTime.now;
+    _serverOffline = serverOffline ?? (() => ApiClient.reachability.isOffline);
+    _stallTimeout = stallTimeout ?? _defaultStallTimeout;
+    _playbackPauser = playbackPauser ?? _player.pause;
     _tokenReader = tokenReader ?? ApiClient.tokenStore.readTokens;
     _tokenRefresher = tokenRefresher ?? ApiClient.refreshAccessToken;
     _localTrackPathResolver =
         localTrackPathResolver ?? resolveDownloadedTrackPath;
+    _usesDefaultLocalPathResolver = localTrackPathResolver == null;
     _sourceLoader = sourceLoader ?? _loadTrackSource;
     _playbackStarter = playbackStarter ?? _player.play;
     _seeker = seeker ?? ((position) => _player.seek(position));
@@ -562,14 +691,31 @@ class AudioPlayerService {
     final stateStream = playerStateStream ?? _player.playerStateStream;
     _playerStateSubscription = stateStream.listen(
       (state) {
+        _buffering = state.processingState == ProcessingState.buffering;
+        _watchForStall();
         if (state.processingState == ProcessingState.completed) {
           _handlePlaybackCompletion();
+        } else if (state.processingState == ProcessingState.buffering) {
+          _yieldPreloadToPlayback();
+        } else if (state.processingState == ProcessingState.ready) {
+          _preloadNextWhenIdle();
         }
       },
       onError: (Object error, StackTrace stackTrace) {
         _handlePlayerStreamError(error, stackTrace);
       },
     );
+    _playerErrorSubscription = (playerErrorStream ?? _player.errorStream)
+        .listen((error) => _handlePlayerStreamError(error, StackTrace.current));
+    _bufferedPositionSubscription =
+        (bufferedPositionStream ?? _player.bufferedPositionStream).listen((
+          position,
+        ) {
+          _bufferedPosition = position;
+          _updateShownBuffer();
+          _watchForStall();
+          _preloadNextWhenIdle();
+        }, onError: (_) {});
     unawaited(_initAudioSession());
     if (restorePersistedState) {
       unawaited(restorePlaybackState());
@@ -583,16 +729,51 @@ class AudioPlayerService {
   Stream<PlayerState> get playerStateStream => _player.playerStateStream;
   Stream<bool> get playingStream => _player.playingStream;
   Stream<double> get volumeStream => _player.volumeStream;
-  Stream<bool> get bufferingStream =>
-      (_playerStateStream == const Stream<PlayerState>.empty()
-              ? _player.playerStateStream
-              : _playerStateStream)
-          .map(
-            (state) =>
-                state.processingState == ProcessingState.loading ||
-                state.processingState == ProcessingState.buffering,
-          )
-          .distinct();
+
+  /// True while audio is loading, including while a dropped stream reconnects.
+  Stream<bool> get bufferingStream => Stream<bool>.multi((controller) {
+    var buffering = false;
+    void emit() => controller.add(buffering || _reconnecting.value);
+    final states =
+        (_playerStateStream == const Stream<PlayerState>.empty()
+                ? _player.playerStateStream
+                : _playerStateStream)
+            .listen(
+              (state) {
+                buffering =
+                    state.processingState == ProcessingState.loading ||
+                    state.processingState == ProcessingState.buffering;
+                emit();
+              },
+              onError: controller.addError,
+              onDone: controller.close,
+            );
+    _reconnecting.addListener(emit);
+    controller.onCancel = () {
+      _reconnecting.removeListener(emit);
+      return states.cancel();
+    };
+  }).distinct();
+
+  /// How far the current song can play without waiting for the network. A
+  /// stored song is available as a whole, however little the player has read.
+  Stream<Duration> get bufferedPositionStream =>
+      Stream<Duration>.multi((controller) {
+        void emit() => controller.add(_shownBuffer.value);
+        emit();
+        _shownBuffer.addListener(emit);
+        controller.onCancel = () => _shownBuffer.removeListener(emit);
+      });
+
+  void _updateShownBuffer() {
+    if (_disposed) return;
+    _shownBuffer.value = _showsStoredFile
+        ? _player.duration ??
+              Duration(
+                seconds: _ref.read(currentTrackProvider)?.durationSeconds ?? 0,
+              )
+        : _bufferedPosition;
+  }
 
   bool get isPlaying => _player.playing;
   Duration get position => _player.position;
@@ -631,7 +812,7 @@ class AudioPlayerService {
           unawaited(_player.setVolume((_preDuckVolume! * 0.3).clamp(0.0, 1.0)));
         case AudioInterruptionType.pause:
         case AudioInterruptionType.unknown:
-          _resumeAfterInterruption = _player.playing;
+          _resumeAfterInterruption = _player.playing || _waitsForServer;
           unawaited(pause());
       }
     } else {
@@ -654,25 +835,33 @@ class AudioPlayerService {
   }
 
   Future<void> _persistQueueAndIndex() async {
+    _preloadNextWhenIdle();
     try {
       final prefs = await SharedPreferences.getInstance();
       final queue = _ref.read(playQueueProvider);
       final currentIndex = _ref.read(currentIndexProvider);
-      final encoded = jsonEncode(
-        queue.map(_serializeLightweightTrack).toList(growable: false),
-      );
-      await prefs.setString(_prefQueueKey, encoded);
+      // Skipping between songs only moves the index. Encoding a long queue
+      // again on every skip would stall the interface.
+      if (!identical(queue, _persistedQueue)) {
+        final encoded = jsonEncode(
+          queue.map(_serializeLightweightTrack).toList(growable: false),
+        );
+        _persistedQueue = queue;
+        await prefs.setString(_prefQueueKey, encoded);
+      }
       await prefs.setInt(_prefIndexKey, currentIndex);
     } on MissingPluginException {
       // Uninitialized in headless unit tests.
     } on PlatformException {
       // Ignore storage errors on unsupported platforms.
     } catch (e) {
+      _persistedQueue = null;
       debugPrint('Failed to persist playback queue: $e');
     }
   }
 
   Future<void> _clearPersistedQueueAndIndex() async {
+    _persistedQueue = null;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_prefQueueKey);
@@ -806,10 +995,14 @@ class AudioPlayerService {
   }
 
   int _beginPlayback(Track track) {
+    _cancelQualitySwitch();
+    _endStreamRecovery();
     final generation = ++_playbackGeneration;
     _activePlaybackGeneration = null;
     _needsInitialLoadForRestoredTrack = false;
     _cancelActiveProbe();
+    _stallTimer?.cancel();
+    _cancelPreload();
     _interruptInFlightPlayerLoadIfStale();
     _ref.read(playbackFailureProvider.notifier).clear();
     _ref.read(currentTrackProvider.notifier).setTrack(track);
@@ -821,15 +1014,21 @@ class AudioPlayerService {
     _activePlaybackGeneration = null;
     _needsInitialLoadForRestoredTrack = false;
     _cancelActiveProbe();
+    _stallTimer?.cancel();
+    _cancelPreload();
     _interruptInFlightPlayerLoadIfStale();
     _ref.read(playbackFailureProvider.notifier).clear();
     return generation;
   }
 
   int _invalidatePlayback() {
+    _cancelQualitySwitch();
     _activePlaybackGeneration = null;
     final generation = ++_playbackGeneration;
     _cancelActiveProbe();
+    _stallTimer?.cancel();
+    _cancelPreload();
+    _endStreamRecovery();
     _interruptInFlightPlayerLoadIfStale();
     return generation;
   }
@@ -867,15 +1066,84 @@ class AudioPlayerService {
   void _reportPlaybackFailureForGeneration(
     int generation,
     Object error,
-    StackTrace stackTrace,
-  ) {
+    StackTrace stackTrace, {
+    bool? wanted,
+  }) {
     if (!_isCurrentPlayback(generation)) {
       debugPrint('Ignored stale playback failure: $error');
       return;
     }
+    wanted ??= _pausedGeneration != generation;
 
     _activePlaybackGeneration = null;
+    _endStreamRecovery();
+    final track = _ref.read(currentTrackProvider);
+    if (_loadedTrackId != null) {
+      // Trying again continues where the song broke off.
+      final position = _positionReader();
+      if (track != null &&
+          _loadedTrackId == track.id &&
+          _pendingSeek?.trackId != track.id &&
+          position > Duration.zero) {
+        _pendingSeek = (trackId: track.id, position: position);
+      }
+      _loadedTrackId = null;
+      unawaited(
+        _enqueuePlayerMutation(generation, () async {
+          try {
+            await _stopper();
+          } catch (_) {
+            // Stopping stale audio after a load failure is best-effort.
+          }
+        }),
+      );
+    }
     _reportPlaybackFailure(error, stackTrace);
+    if (wanted && _mayBeCausedByOutage(error)) {
+      _interruptedGeneration = generation;
+      _interruptedAt = _clock();
+      if (_serverOffline()) _showWaitingForServer();
+    }
+  }
+
+  bool get _waitsForServer =>
+      _interruptedGeneration != null &&
+      _isCurrentPlayback(_interruptedGeneration!);
+
+  /// Players rarely say why a connection failed, so anything the server did
+  /// not answer itself counts.
+  bool _mayBeCausedByOutage(Object error) =>
+      !isAudioAuthError(error) &&
+      !isLibraryOfflineError(error) &&
+      !_isMissingSourceError(error) &&
+      const {null, 502, 504}.contains(_extractPlaybackHttpStatus(error));
+
+  void _showWaitingForServer() {
+    _reconnecting.value = true;
+    _ref
+        .read(playbackFailureProvider.notifier)
+        .report(const _WaitingForServerException());
+  }
+
+  /// Continues what an outage ended, unless it was paused or replaced since.
+  void handleServerReachability({required bool offline}) {
+    if (_disposed) return;
+    if (offline) {
+      // Slow connections may fail in the player before anything else notices.
+      if (!_waitsForServer) return;
+      if (_clock().difference(_interruptedAt!) > _lateOutageNotice) {
+        _interruptedGeneration = null;
+      } else {
+        _showWaitingForServer();
+      }
+      return;
+    }
+    final track = _ref.read(currentTrackProvider);
+    if (_waitsForServer && track != null) {
+      unawaited(playTrack(track));
+    } else {
+      refreshPreload();
+    }
   }
 
   bool _canRecoverFromAuthError(int generation) {
@@ -913,8 +1181,9 @@ class AudioPlayerService {
 
   void _handlePlayerStreamError(Object error, StackTrace stackTrace) {
     if (_disposed) return;
-    final generation = _activePlaybackGeneration ?? _playbackGeneration;
-    if (!_isCurrentPlayback(generation)) return;
+    // Source-loading failures are handled by the load operation itself.
+    final generation = _activePlaybackGeneration;
+    if (generation == null || !_isCurrentPlayback(generation)) return;
 
     if (isAudioAuthError(error) && _canRecoverFromAuthError(generation)) {
       unawaited(
@@ -928,7 +1197,314 @@ class AudioPlayerService {
       return;
     }
 
-    _reportPlaybackFailureForGeneration(generation, error, stackTrace);
+    unawaited(_reportStreamError(generation, error, stackTrace));
+  }
+
+  Future<bool> _isCausedByOfflineLibrary(String trackId, Object error) async {
+    if (isLibraryOfflineError(error)) return true;
+    final status = _extractPlaybackHttpStatus(error);
+    if (isAudioAuthError(error) || (status != null && status != 503)) {
+      return false;
+    }
+    return _apiService.isLibraryOffline(trackId);
+  }
+
+  /// A drive ejected mid-song surfaces as a generic player error.
+  Future<void> _reportStreamError(
+    int generation,
+    Object error,
+    StackTrace stackTrace,
+  ) async {
+    // Further errors of the same failure must not start this again.
+    _activePlaybackGeneration = null;
+    final position = _positionReader();
+    final representation = audioRepresentation.value;
+    final streamed = representation != null && !representation.offline;
+    if (streamed) {
+      _recoveryPosition = position;
+      _reconnecting.value = true;
+    }
+    final offline =
+        streamed &&
+        await _isCausedByOfflineLibrary(representation.trackId, error);
+    if (_disposed || !_isCurrentPlayback(generation)) return;
+    if (streamed && !offline && _mayRecoverStream(error)) {
+      await _recoverDroppedStream(
+        generation,
+        error,
+        stackTrace,
+        position: position,
+        quality: representation.quality,
+      );
+      return;
+    }
+    _reportPlaybackFailureForGeneration(
+      generation,
+      offline ? const LibraryOfflineException() : error,
+      stackTrace,
+    );
+  }
+
+  /// Waits for audio to arrive, starting over whenever some does.
+  void _watchForStall() {
+    _stallTimer?.cancel();
+    final generation = _activePlaybackGeneration;
+    if (_disposed ||
+        !_buffering ||
+        _playsStoredFile ||
+        generation == null ||
+        !_isCurrentPlayback(generation)) {
+      return;
+    }
+    _stallTimer = Timer(_stallTimeout, () {
+      if (_disposed ||
+          !_buffering ||
+          _activePlaybackGeneration != generation ||
+          !_playingReader()) {
+        return;
+      }
+      unawaited(
+        _reportStreamError(
+          generation,
+          TimeoutException('No audio received', _stallTimeout),
+          StackTrace.current,
+        ),
+      );
+    });
+  }
+
+  bool _mayRecoverStream(Object error) =>
+      !isAudioAuthError(error) &&
+      !const {404, 429}.contains(_extractPlaybackHttpStatus(error));
+
+  void _endStreamRecovery() {
+    _recoveryPosition = null;
+    if (!_disposed) _reconnecting.value = false;
+  }
+
+  /// Loads the current song again at [position] after its connection broke,
+  /// waiting a little longer before each attempt.
+  Future<void> _recoverDroppedStream(
+    int generation,
+    Object error,
+    StackTrace stackTrace, {
+    required Duration position,
+    required AudioQuality quality,
+  }) async {
+    final track = _ref.read(currentTrackProvider);
+    if (track == null) return;
+
+    // A stored song needs no connection, so an error means it is damaged.
+    final damaged = _playingCachedSong;
+    if (damaged != null) {
+      _playingCachedSong = null;
+      await _ref.read(songCacheProvider).remove(damaged);
+      if (!_isCurrentPlayback(generation)) return;
+    }
+
+    final lastDrop = _lastStreamDropAt;
+    if (_lastDroppedTrackId != track.id ||
+        lastDrop == null ||
+        _clock().difference(lastDrop) >= _streamRetryReset ||
+        position - _lastDropPosition >= _streamProgress) {
+      _streamRetries = 0;
+    }
+    _lastDroppedTrackId = track.id;
+    _lastDropPosition = position;
+
+    var current = generation;
+    var lastError = error;
+    var lastTrace = stackTrace;
+    while (_streamRetries < _streamRetryDelays.length) {
+      final delay = _streamRetryDelays[_streamRetries++];
+      _lastStreamDropAt = _clock();
+      final cancelToken = CancelToken();
+      _cancelActiveProbe('Replaced by stream recovery');
+      _activeProbeCancelToken = cancelToken;
+      if (!await _delayForGeneration(delay, current, cancelToken)) return;
+
+      current = _beginPlaybackRestart();
+      try {
+        final tokens = await _tokenReader();
+        if (!_isCurrentPlayback(current)) return;
+        await _enqueuePlayerMutation(current, () async {
+          // The song may have finished downloading in the meantime.
+          final downloaded = await _localTrackPathResolver(track.id) != null;
+          await _loadTrackSource(
+            track,
+            tokens,
+            requestedQuality: downloaded ? null : quality,
+          );
+          final resumeAt = _recoveryPosition ?? position;
+          if (_isCurrentPlayback(current) && resumeAt > Duration.zero) {
+            await _seeker(resumeAt);
+          }
+        });
+        if (!_isCurrentPlayback(current)) return;
+        _endStreamRecovery();
+        _activePlaybackGeneration = current;
+        _watchForStall();
+        _preloadNextWhenIdle();
+        // Pausing while the stream was gone still counts.
+        if (_playingReader()) {
+          final resumed = current;
+          await startPlaybackWithoutWaitingForCompletion(
+            play: _playbackStarter,
+            onError: (error, trace) =>
+                _handleDeferredPlaybackFailure(resumed, error, trace),
+          );
+        }
+        return;
+      } catch (retryError, retryTrace) {
+        if (!_isCurrentPlayback(current)) return;
+        lastError = retryError;
+        lastTrace = retryTrace;
+        if (retryError is LibraryOfflineException ||
+            !_mayRecoverStream(retryError)) {
+          break;
+        }
+      }
+    }
+    _pendingSeek = (trackId: track.id, position: _recoveryPosition ?? position);
+    _reportPlaybackFailureForGeneration(
+      current,
+      lastError,
+      lastTrace,
+      wanted: _playingReader(),
+    );
+  }
+
+  Track? _upcomingTrack() {
+    final mode = _ref.read(playerModeProvider);
+    if (mode == PlayMode.single) return null;
+    final queue = _ref.read(playQueueProvider);
+    final index = _ref.read(currentIndexProvider);
+    final next = resolveAdjacentQueueIndex(
+      queueLength: queue.length,
+      currentIndex: index,
+      mode: mode,
+      shuffledIndices: _ref.read(shuffledIndicesProvider),
+      delta: 1,
+    );
+    if (next == null || next == index || next >= queue.length) return null;
+    return queue[next];
+  }
+
+  bool _isBufferedForPreload(Track current) {
+    if (_playsStoredFile) return true;
+    final duration =
+        _player.duration ?? Duration(seconds: current.durationSeconds);
+    if (duration > Duration.zero &&
+        _bufferedPosition >= duration - const Duration(seconds: 1)) {
+      return true;
+    }
+    return !_preloadStarvedPlayback &&
+        _bufferedPosition - _positionReader() >= _preloadBufferAhead;
+  }
+
+  /// Looks again at which song comes next, after the order has changed or the
+  /// server came back.
+  void refreshPreload() {
+    if (_preloadToken == null) _preloadKey = null;
+    _preloadNextWhenIdle();
+  }
+
+  /// Stores the next song once the current one no longer needs the connection.
+  void _preloadNextWhenIdle() {
+    final generation = _activePlaybackGeneration;
+    if (_disposed ||
+        kIsWeb ||
+        generation == null ||
+        !_isCurrentPlayback(generation) ||
+        _serverOffline() ||
+        !_ref.read(preloadNextSongProvider)) {
+      return;
+    }
+    final current = _ref.read(currentTrackProvider);
+    final next = _upcomingTrack();
+    if (current == null ||
+        next == null ||
+        next.id == current.id ||
+        next.isDownloaded ||
+        next.missingSince != null) {
+      return;
+    }
+    final key = '$generation:${next.id}:${next.audioVersion}';
+    if (_preloadKey == key || !_isBufferedForPreload(current)) return;
+    _cancelPreload();
+    _preloadKey = key;
+    final cancelToken = _preloadToken = CancelToken();
+    unawaited(_preload(next, cancelToken));
+  }
+
+  Future<void> _preload(Track track, CancelToken cancelToken) async {
+    const attempts = 2;
+    final cache = _ref.read(songCacheProvider);
+    try {
+      final quality = await _ref.read<Future<AudioQuality>>(
+        streamingAudioQualityProvider.future,
+      );
+      if (await _localTrackPathResolver(track.id) != null ||
+          await cache.find(track, quality: quality) != null) {
+        return;
+      }
+      for (var attempt = 1; !cancelToken.isCancelled && !_disposed; attempt++) {
+        try {
+          await cache.store(
+            track,
+            quality,
+            extensionFor: (representation) => resolveAudioExtension(
+              representation.contentType == null
+                  ? track
+                  : track.copyWith(format: representation.contentType),
+            ),
+            download: (path) => _apiService.downloadAudio(
+              track,
+              quality,
+              path,
+              // One huge file must not push out everything else.
+              maxBytes: _ref.read(diskCacheProvider).limitBytes ~/ 2,
+              cancelToken: cancelToken,
+            ),
+          );
+          break;
+        } on DioException catch (error) {
+          final status = error.response?.statusCode;
+          if (cancelToken.isCancelled ||
+              attempt >= attempts ||
+              (status != null && status < 500)) {
+            rethrow;
+          }
+          await _cancellableDelay(const Duration(seconds: 10), cancelToken);
+        }
+      }
+      if (_disposed || cancelToken.isCancelled) return;
+      if (track.externalLyrics || (track.lyricsUrl?.isNotEmpty ?? false)) {
+        await _ref.read(lyricsServiceProvider).fetchPayload(track.id);
+      }
+    } catch (error) {
+      // The song is simply streamed when its turn comes.
+      if (!cancelToken.isCancelled) debugPrint('Preload skipped: $error');
+    } finally {
+      if (identical(_preloadToken, cancelToken)) _preloadToken = null;
+    }
+  }
+
+  void _cancelPreload() {
+    final token = _preloadToken;
+    _preloadToken = null;
+    _preloadKey = null;
+    if (token != null && !token.isCancelled) token.cancel('Preload superseded');
+  }
+
+  /// The song being heard ran dry while the next one was loading.
+  void _yieldPreloadToPlayback() {
+    if (_preloadToken == null) return;
+    // Players also report buffering for a moment whenever a song starts.
+    final current = _ref.read(currentTrackProvider);
+    if (current != null && _isBufferedForPreload(current)) return;
+    _preloadStarvedPlayback = true;
+    _cancelPreload();
   }
 
   Future<bool> _recoverFromMidPlaybackAuthError(
@@ -1094,10 +1670,18 @@ class AudioPlayerService {
     if (!_isCurrentPlayback(generation) || cancelToken.isCancelled) {
       return false;
     }
+    await _cancellableDelay(duration, cancelToken);
+    return _isCurrentPlayback(generation) && !cancelToken.isCancelled;
+  }
+
+  Future<void> _cancellableDelay(
+    Duration duration,
+    CancelToken cancelToken,
+  ) async {
     final mapped = _retryDelayMapper(duration);
     if (mapped <= Duration.zero) {
       await Future<void>.delayed(Duration.zero);
-      return _isCurrentPlayback(generation) && !cancelToken.isCancelled;
+      return;
     }
     final completer = Completer<void>();
     final timer = Timer(mapped, () {
@@ -1110,7 +1694,6 @@ class AudioPlayerService {
       }),
     );
     await completer.future;
-    return _isCurrentPlayback(generation) && !cancelToken.isCancelled;
   }
 
   Future<({AudioQuality quality, String? contentType})?>
@@ -1140,7 +1723,9 @@ class AudioPlayerService {
               !_isCurrentPlayback(generation)) {
             return null;
           }
-          if (error.response?.statusCode == 503 && attempt < maxProbeRetries) {
+          if (error.response?.statusCode == 503 &&
+              !isLibraryOfflineError(error) &&
+              attempt < maxProbeRetries) {
             final stillCurrent = await _delayForGeneration(
               _parseRetryAfter(error),
               generation,
@@ -1167,6 +1752,10 @@ class AudioPlayerService {
     bool tokensAlreadyRefreshed = false,
   }) async {
     final generation = _playbackGeneration;
+    _preloadStarvedPlayback = false;
+    _bufferedPosition = Duration.zero;
+    _showsStoredFile = false;
+    _updateShownBuffer();
     void report(AudioQuality quality, {bool offline = false}) {
       if (!_disposed && _isCurrentPlayback(generation)) {
         audioRepresentation.value = (
@@ -1188,6 +1777,14 @@ class AudioPlayerService {
           : null,
     );
 
+    void setStoredFile({required bool stored, CachedSong? cached}) {
+      if (!_isCurrentPlayback(generation)) return;
+      _playsStoredFile = stored;
+      _playingCachedSong = cached;
+      _showsStoredFile = stored;
+      _updateShownBuffer();
+    }
+
     final allowLocal = requestedQuality == null;
     final localPath = allowLocal
         ? (track.isDownloaded &&
@@ -1200,6 +1797,7 @@ class AudioPlayerService {
     Future<void> loadLocal() async {
       await _setLocalAudioSource(localPath!, mediaItem, generation: generation);
       _activeAccessToken = null;
+      setStoredFile(stored: true);
       report(await readDownloadedAudioQuality(track.id), offline: true);
     }
 
@@ -1227,6 +1825,43 @@ class AudioPlayerService {
         );
     if (!_isCurrentPlayback(generation)) return;
 
+    final cache = _ref.read(songCacheProvider);
+    // Returns true when nothing is left to load.
+    Future<bool> loadCached(CachedSong? song) async {
+      if (!_isCurrentPlayback(generation)) return true;
+      if (song == null) return false;
+      _ref.read(diskCacheProvider).pin({song.path});
+      try {
+        await _setLocalAudioSource(
+          song.path,
+          mediaItem,
+          generation: generation,
+        );
+      } catch (error) {
+        if (!_isCurrentPlayback(generation)) return true;
+        debugPrint('Discarding an unplayable cached song: $error');
+        await cache.remove(song);
+        return false;
+      }
+      _activeAccessToken = null;
+      setStoredFile(stored: true, cached: song);
+      report(song.quality);
+      return true;
+    }
+
+    // Whatever is stored beats silence, unless a certain quality was asked for.
+    Future<bool> loadAnyStored() async {
+      if (preResolvedRepresentation != null) return false;
+      if (allowLocal && hasLocal && _isCurrentPlayback(generation)) {
+        await loadLocal();
+        return true;
+      }
+      return loadCached(await cache.find(track, allowOutdated: true));
+    }
+
+    if (await loadCached(await cache.find(track, quality: requested))) return;
+    if (_serverOffline() && await loadAnyStored()) return;
+
     var actual = AudioQuality.original;
     String? expectedType;
     if (preResolvedRepresentation != null) {
@@ -1243,10 +1878,7 @@ class AudioPlayerService {
         actual = representation.quality;
         expectedType = representation.contentType;
       } catch (_) {
-        if (allowLocal && hasLocal && _isCurrentPlayback(generation)) {
-          await loadLocal();
-          return;
-        }
+        if (await loadAnyStored()) return;
         rethrow;
       }
     }
@@ -1286,6 +1918,8 @@ class AudioPlayerService {
           );
           if (!_isCurrentPlayback(generation)) return;
           _activeAccessToken = activeTokens?.accessToken;
+          _ref.read(diskCacheProvider).pin(const {});
+          setStoredFile(stored: false);
           report(actual);
           return;
         } catch (error) {
@@ -1327,9 +1961,9 @@ class AudioPlayerService {
             continue;
           }
 
-          if (allowLocal && hasLocal && _isCurrentPlayback(generation)) {
-            await loadLocal();
-            return;
+          if (await loadAnyStored()) return;
+          if (await _isCausedByOfflineLibrary(track.id, error)) {
+            throw const LibraryOfflineException();
           }
           rethrow;
         }
@@ -1341,47 +1975,110 @@ class AudioPlayerService {
     }
   }
 
-  Future<void> switchAudioQuality(AudioQuality quality) async {
+  /// Retries while the server reports that a transcode is still running.
+  Future<T> _retryWhileTranscoding<T>(
+    CancelToken cancelToken,
+    Future<T> Function() request,
+  ) async {
+    const maxRetries = 2;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await request();
+      } on DioException catch (error) {
+        // A relay in front of the server may give up before the transcode does.
+        final gatewayTimeout = error.response?.statusCode == 504;
+        if (cancelToken.isCancelled ||
+            attempt >= maxRetries ||
+            !(gatewayTimeout || isTransientTranscodeError(error))) {
+          rethrow;
+        }
+        await _cancellableDelay(_parseRetryAfter(error), cancelToken);
+        if (cancelToken.isCancelled) rethrow;
+      }
+    }
+  }
+
+  void _cancelQualitySwitch() {
+    final token = _qualitySwitchToken;
+    if (token == null) return;
+    _qualitySwitchToken = null;
+    token.cancel('Superseded quality switch');
+    if (!_disposed) _ref.read(pendingAudioQualityProvider.notifier).set(null);
+  }
+
+  /// Moves the current track to [quality]. What is playing carries on until the
+  /// server has the new representation ready, and stays if that fails.
+  ///
+  /// Returns false only when the switch failed, not when it was superseded.
+  Future<bool> switchAudioQuality(AudioQuality quality) async {
+    _cancelQualitySwitch();
     final track = _ref.read(currentTrackProvider);
-    final previous = audioRepresentation.value;
-    final hasMatchingPrevious = previous != null && previous.trackId == track?.id;
-    if (track == null ||
-        (hasMatchingPrevious &&
-            (previous.offline || previous.quality == quality))) {
-      return;
+    if (track == null) return true;
+    ({String trackId, AudioQuality quality, bool offline})? playing() {
+      final value = audioRepresentation.value;
+      return value?.trackId == track.id ? value : null;
     }
 
+    final before = playing();
+    if (before != null && (before.offline || before.quality == quality)) {
+      return true;
+    }
+
+    final cancelToken = CancelToken();
+    _qualitySwitchToken = cancelToken;
+    var resolved = (
+      quality: AudioQuality.original,
+      contentType: null as String?,
+    );
+    final AuthTokenPair? tokens;
+    try {
+      if (quality != AudioQuality.original) {
+        _ref.read(pendingAudioQualityProvider.notifier).set(quality);
+        resolved = await _retryWhileTranscoding(
+          cancelToken,
+          () => _apiService.getAudioRepresentation(
+            track.id,
+            quality,
+            cancelToken: cancelToken,
+          ),
+        );
+        if (cancelToken.isCancelled) return true;
+        // The server may resolve to what is already playing, for example the
+        // original of a 128 kbps MP3 when asked for high.
+        if (resolved.quality == playing()?.quality) return true;
+        if (resolved.quality != AudioQuality.original) {
+          await _retryWhileTranscoding(
+            cancelToken,
+            () => _apiService.prepareAudioRepresentation(
+              track.id,
+              resolved.quality,
+              cancelToken: cancelToken,
+            ),
+          );
+        }
+      }
+      tokens = await _tokenReader();
+      if (cancelToken.isCancelled) return true;
+    } catch (error) {
+      if (cancelToken.isCancelled) return true;
+      debugPrint('Failed to prepare audio quality: $error');
+      return false;
+    } finally {
+      if (identical(_qualitySwitchToken, cancelToken)) {
+        _qualitySwitchToken = null;
+        if (!_disposed) {
+          _ref.read(pendingAudioQualityProvider.notifier).set(null);
+        }
+      }
+    }
+
+    final previous = playing();
+    if (previous != null && previous.offline) return true;
+    _endStreamRecovery();
     final generation = _beginPlaybackRestart();
     try {
-      final ({AudioQuality quality, String? contentType}) resolved;
-      if (quality != AudioQuality.original) {
-        final probed = await _probeAudioRepresentation(
-          track,
-          quality,
-          generation,
-        );
-        if (probed == null || !_isCurrentPlayback(generation)) return;
-        resolved = probed;
-      } else {
-        resolved = (quality: AudioQuality.original, contentType: null);
-      }
-
-      if (!_isCurrentPlayback(generation)) return;
-
-      // Skip redundant reload if the server resolves to the same quality
-      // already playing (e.g. requesting high on a 128kbps MP3 returns original).
-      if (hasMatchingPrevious &&
-          !previous.offline &&
-          resolved.quality == previous.quality) {
-        _activePlaybackGeneration = generation;
-        return;
-      }
-
-      final tokens = await _tokenReader();
-      if (!_isCurrentPlayback(generation)) return;
-
       // Capture live playing & position right before swapping audio source.
-      final playing = _playingReader();
+      final resume = _playingReader();
       final position = _positionReader();
 
       await _enqueuePlayerMutation(generation, () async {
@@ -1394,31 +2091,33 @@ class AudioPlayerService {
           );
         } catch (_) {
           if (!_isCurrentPlayback(generation)) return;
-          if (hasMatchingPrevious &&
-              !previous.offline &&
-              previous.quality != resolved.quality) {
-            await _loadTrackSource(
-              track,
-              tokens,
-              requestedQuality: previous.quality,
-            );
-          } else {
+          if (previous == null || previous.quality == resolved.quality) {
             rethrow;
           }
+          await _loadTrackSource(
+            track,
+            tokens,
+            requestedQuality: previous.quality,
+          );
         }
         if (_isCurrentPlayback(generation)) await _seeker(position);
       });
-      if (!_isCurrentPlayback(generation)) return;
+      if (!_isCurrentPlayback(generation)) return true;
       _activePlaybackGeneration = generation;
-      if (playing) {
+      _watchForStall();
+      _preloadNextWhenIdle();
+      if (resume) {
         await startPlaybackWithoutWaitingForCompletion(
           play: _playbackStarter,
           onError: (error, trace) =>
               _handleDeferredPlaybackFailure(generation, error, trace),
         );
       }
+      return playing()?.quality == resolved.quality;
     } catch (error, trace) {
       _reportPlaybackFailureForGeneration(generation, error, trace);
+      // Already surfaced as a playback failure.
+      return true;
     }
   }
 
@@ -1427,12 +2126,25 @@ class AudioPlayerService {
     return await _localTrackPathResolver(track.id) != null;
   }
 
+  /// The tracks of [queue] that play without a connection.
+  Future<Set<String>> _storedTrackIds(List<Track> queue) async => {
+    for (final track in queue)
+      if (track.isDownloaded) track.id,
+    if (_usesDefaultLocalPathResolver)
+      ...await resolveDownloadedTrackIds(queue.map((track) => track.id))
+    else
+      for (final track in queue)
+        if (await _localTrackPathResolver(track.id) != null) track.id,
+    ...await _ref.read(songCacheProvider).storedTrackIds(),
+  };
+
   Future<int?> _findNextPlayableQueueIndex({
     required List<Track> queue,
     required int fromIndex,
     required PlayMode mode,
     required List<int> shuffledIndices,
     required int delta,
+    Set<String>? onlyTrackIds,
   }) async {
     if (queue.isEmpty) return null;
     var cursor = fromIndex;
@@ -1446,7 +2158,9 @@ class AudioPlayerService {
       );
       if (candidate == null) return null;
       if (candidate == fromIndex && step > 0) return null;
-      if (await _isTrackPlayable(queue[candidate])) {
+      if (onlyTrackIds == null
+          ? await _isTrackPlayable(queue[candidate])
+          : onlyTrackIds.contains(queue[candidate].id)) {
         return candidate;
       }
       cursor = candidate;
@@ -1457,11 +2171,17 @@ class AudioPlayerService {
   Future<void> playTrack(Track track) =>
       _playTrackInternal(track, allowMissingAutoSkip: true);
 
+  bool _isMissingSourceError(Object error) =>
+      error is MissingTrackSourceException ||
+      _extractPlaybackHttpStatus(error) == 404;
+
   Future<void> _playTrackInternal(
     Track track, {
     required bool allowMissingAutoSkip,
+    int completionAutoSkipRemaining = 0,
   }) async {
     final generation = _beginPlayback(track);
+    Duration? pendingSeek;
 
     try {
       if (allowMissingAutoSkip &&
@@ -1490,6 +2210,7 @@ class AudioPlayerService {
               await _playTrackInternal(
                 queue[nextPlayable],
                 allowMissingAutoSkip: false,
+                completionAutoSkipRemaining: completionAutoSkipRemaining,
               );
               return;
             }
@@ -1500,11 +2221,22 @@ class AudioPlayerService {
       final tokens = await _tokenReader();
       if (!_isCurrentPlayback(generation)) return;
 
-      await _enqueuePlayerMutation(
-        generation,
-        () => _sourceLoader(track, tokens),
-      );
+      final pending = _pendingSeek;
+      _pendingSeek = null;
+      // A position left over from another song must not carry over.
+      final startAt = pending?.trackId == track.id ? pending!.position : null;
+      pendingSeek = startAt;
+      await _enqueuePlayerMutation(generation, () async {
+        await _sourceLoader(track, tokens);
+        if (_isCurrentPlayback(generation)) {
+          _loadedTrackId = track.id;
+          if (startAt != null && startAt > Duration.zero) {
+            await _seeker(startAt);
+          }
+        }
+      });
       if (!_isCurrentPlayback(generation)) return;
+      pendingSeek = null;
 
       _activePlaybackGeneration = generation;
       await startPlaybackWithoutWaitingForCompletion(
@@ -1519,15 +2251,57 @@ class AudioPlayerService {
 
       // Recording history must never block or fail playback.
       unawaited(_recordHistory(generation, track.id));
+      _watchForStall();
+      _preloadNextWhenIdle();
     } catch (error, stackTrace) {
+      if (completionAutoSkipRemaining > 0 && _isCurrentPlayback(generation)) {
+        final queue = _ref.read(playQueueProvider);
+        final currentIndex = _ref.read(currentIndexProvider);
+        if (queue.length > 1 &&
+            currentIndex >= 0 &&
+            currentIndex < queue.length &&
+            queue[currentIndex].id == track.id) {
+          // Without a connection only stored songs can keep the music going.
+          final Set<String>? stored = _isMissingSourceError(error)
+              ? null
+              : await _storedTrackIds(queue);
+          final nextIndex = await _findNextPlayableQueueIndex(
+            queue: queue,
+            fromIndex: currentIndex,
+            mode: _ref.read(playerModeProvider),
+            shuffledIndices: _ref.read(shuffledIndicesProvider),
+            delta: 1,
+            onlyTrackIds: stored,
+          );
+          if (_isCurrentPlayback(generation) &&
+              nextIndex != null &&
+              nextIndex != currentIndex) {
+            _ref.read(currentIndexProvider.notifier).setIndex(nextIndex);
+            unawaited(_persistQueueAndIndex());
+            await _playTrackInternal(
+              queue[nextIndex],
+              allowMissingAutoSkip: false,
+              completionAutoSkipRemaining: completionAutoSkipRemaining - 1,
+            );
+            return;
+          }
+        }
+      }
+      // The next try starts at the same position, unless it was changed since.
+      if (pendingSeek != null && _isCurrentPlayback(generation)) {
+        _pendingSeek ??= (trackId: track.id, position: pendingSeek);
+      }
       _reportPlaybackFailureForGeneration(generation, error, stackTrace);
     }
   }
 
   /// Play all tracks in a list starting from [startIndex].
   Future<void> playAll(List<Track> tracks, {int startIndex = 0}) async {
-    _ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(null);
-    await _replaceQueueAndPlay(tracks, startIndex: startIndex);
+    await _replaceQueueAndPlay(
+      tracks,
+      startIndex: startIndex,
+      playlistId: null,
+    );
   }
 
   /// Replace the queue with a playlist and remember its source.
@@ -1537,13 +2311,17 @@ class AudioPlayerService {
     int startIndex = 0,
   }) async {
     if (tracks.isEmpty) return;
-    _ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(playlistId);
-    await _replaceQueueAndPlay(tracks, startIndex: startIndex);
+    await _replaceQueueAndPlay(
+      tracks,
+      startIndex: startIndex,
+      playlistId: playlistId,
+    );
   }
 
   Future<void> _replaceQueueAndPlay(
     List<Track> tracks, {
     int startIndex = 0,
+    required String? playlistId,
   }) async {
     if (tracks.isEmpty) return;
     final selectionVersion = ++_queueSelectionVersion;
@@ -1552,18 +2330,39 @@ class AudioPlayerService {
     if (tracks.any(
       (track) => track.missingSince != null && !track.isDownloaded,
     )) {
-      final playable = await Future.wait(
-        tracks.map(
-          (track) async =>
-              track.missingSince == null ||
-              track.isDownloaded ||
-              await _localTrackPathResolver(track.id) != null,
-        ),
-      );
+      final List<bool> playable;
+      if (_usesDefaultLocalPathResolver) {
+        final missingIds = tracks
+            .where((t) => t.missingSince != null && !t.isDownloaded)
+            .map((t) => t.id);
+        final downloadedIds = await resolveDownloadedTrackIds(missingIds);
+        playable = tracks
+            .map(
+              (track) =>
+                  track.missingSince == null ||
+                  track.isDownloaded ||
+                  downloadedIds.contains(track.id),
+            )
+            .toList(growable: false);
+      } else {
+        playable = await Future.wait(
+          tracks.map(
+            (track) async =>
+                track.missingSince == null ||
+                track.isDownloaded ||
+                await _localTrackPathResolver(track.id) != null,
+          ),
+        );
+      }
       if (_disposed ||
           selectionVersion != _queueSelectionVersion ||
-          playbackGeneration != _playbackGeneration ||
-          !playable.contains(true)) {
+          playbackGeneration != _playbackGeneration) {
+        return;
+      }
+      if (!playable.contains(true)) {
+        _ref
+            .read(playbackFailureProvider.notifier)
+            .report(const MissingTrackSourceException());
         return;
       }
       var next = playable.indexOf(true, index);
@@ -1574,6 +2373,7 @@ class AudioPlayerService {
           if (playable[position]) tracks[position],
       ];
     }
+    _ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(playlistId);
     _ref.read(playQueueProvider.notifier).setQueue(tracks);
     _ref.read(currentIndexProvider.notifier).setIndex(index);
 
@@ -1638,11 +2438,15 @@ class AudioPlayerService {
 
   Future<void> play() async {
     final currentTrack = _ref.read(currentTrackProvider);
-    if (_needsInitialLoadForRestoredTrack && currentTrack != null) {
+    if (currentTrack != null &&
+        (_needsInitialLoadForRestoredTrack ||
+            (_activePlaybackGeneration == null &&
+                _loadedTrackId != currentTrack.id))) {
       await playTrack(currentTrack);
       return;
     }
     final generation = _playbackGeneration;
+    _pausedGeneration = null;
     await startPlaybackWithoutWaitingForCompletion(
       play: _playbackStarter,
       onError: (error, stackTrace) =>
@@ -1651,15 +2455,35 @@ class AudioPlayerService {
   }
 
   Future<void> pause() async {
-    await _player.pause();
+    _pausedGeneration = _playbackGeneration;
+    if (_waitsForServer) {
+      _interruptedGeneration = null;
+      _reconnecting.value = false;
+      _ref.read(playbackFailureProvider.notifier).clear();
+    }
+    await _playbackPauser();
   }
 
   Future<void> stop() async {
     final generation = _invalidatePlayback();
+    _loadedTrackId = null;
     await _enqueuePlayerMutation(generation, _stopper);
   }
 
   Future<void> seek(Duration position) async {
+    final currentTrack = _ref.read(currentTrackProvider);
+    if (_needsInitialLoadForRestoredTrack && currentTrack != null) {
+      _pendingSeek = (trackId: currentTrack.id, position: position);
+      return;
+    }
+    if (_recoveryPosition != null) {
+      _recoveryPosition = position;
+      return;
+    }
+    if (_waitsForServer && currentTrack != null) {
+      _pendingSeek = (trackId: currentTrack.id, position: position);
+      return;
+    }
     final generation = _playbackGeneration;
     try {
       await _seeker(position);
@@ -1690,9 +2514,14 @@ class AudioPlayerService {
       mode == PlayMode.single ? LoopMode.one : LoopMode.off,
     );
     unawaited(_persistPlayMode(mode));
+    // The caller shuffles only after this returns.
+    Timer.run(refreshPreload);
   }
 
-  Future<void> _navigateQueue({required int delta}) async {
+  Future<void> _navigateQueue({
+    required int delta,
+    bool fromCompletion = false,
+  }) async {
     final mode = _ref.read(playerModeProvider);
     final queue = _ref.read(playQueueProvider);
     final currentIndex = _ref.read(currentIndexProvider);
@@ -1719,10 +2548,17 @@ class AudioPlayerService {
             shuffledIndices: _ref.read(shuffledIndicesProvider),
             delta: delta,
           );
-    if (targetIndex == null) return;
     if (_disposed ||
         selectionVersion != _queueSelectionVersion ||
         playbackGeneration != _playbackGeneration) {
+      return;
+    }
+    if (targetIndex == null) {
+      if (hasMissing) {
+        _ref
+            .read(playbackFailureProvider.notifier)
+            .report(const MissingTrackSourceException());
+      }
       return;
     }
     final currentQueue = _ref.read(playQueueProvider);
@@ -1737,6 +2573,9 @@ class AudioPlayerService {
     await _playTrackInternal(
       currentQueue[targetIndex],
       allowMissingAutoSkip: false,
+      completionAutoSkipRemaining: fromCompletion
+          ? (currentQueue.length - 1).clamp(0, 10)
+          : 0,
     );
   }
 
@@ -1769,6 +2608,7 @@ class AudioPlayerService {
 
       if (newQueueLength == 0) {
         final generation = _invalidatePlayback();
+        _loadedTrackId = null;
         await _enqueuePlayerMutation(generation, _stopper);
         if (!_isCurrentPlayback(generation)) return;
         _needsInitialLoadForRestoredTrack = false;
@@ -1794,6 +2634,8 @@ class AudioPlayerService {
   Future<void> clearQueue() async {
     _queueSelectionVersion++;
     final generation = _invalidatePlayback();
+    _loadedTrackId = null;
+    _pendingSeek = null;
     await _enqueuePlayerMutation(generation, _stopper);
     if (!_isCurrentPlayback(generation)) return;
     _needsInitialLoadForRestoredTrack = false;
@@ -1818,7 +2660,7 @@ class AudioPlayerService {
     if (_ref.read(playerModeProvider) == PlayMode.single) {
       unawaited(_restartCurrentTrack());
     } else {
-      unawaited(playNext());
+      unawaited(_navigateQueue(delta: 1, fromCompletion: true));
     }
   }
 
@@ -1852,13 +2694,14 @@ class AudioPlayerService {
     }
   }
 
-  Future<void> _cancelPlayerStateSubscription() async {
+  Future<void> _cancelPlayerSubscriptions() async {
     try {
-      await _playerStateSubscription.cancel();
+      await Future.wait([
+        _playerStateSubscription.cancel(),
+        _playerErrorSubscription.cancel(),
+      ]);
     } catch (error, stackTrace) {
-      debugPrint(
-        'Failed to cancel player state subscription: $error\n$stackTrace',
-      );
+      debugPrint('Failed to cancel player subscriptions: $error\n$stackTrace');
       _errorObserver?.call(error, stackTrace);
     }
   }
@@ -1868,9 +2711,12 @@ class AudioPlayerService {
     _disposed = true;
     audioRepresentation.dispose();
     final generation = _invalidatePlayback();
+    _reconnecting.dispose();
+    _shownBuffer.dispose();
+    unawaited(_bufferedPositionSubscription?.cancel());
     unawaited(_becomingNoisySubscription?.cancel());
     unawaited(_interruptionSubscription?.cancel());
-    unawaited(_cancelPlayerStateSubscription());
+    unawaited(_cancelPlayerSubscriptions());
     unawaited(_disposePlayerWhenReady(generation));
   }
 }
@@ -1906,6 +2752,13 @@ Stream<bool> isBuffering(Ref ref) {
 Stream<Duration?> playerPosition(Ref ref) {
   final service = ref.watch(audioPlayerServiceProvider);
   return service.positionStream;
+}
+
+/// Buffered position stream provider
+@riverpod
+Stream<Duration> playerBufferedPosition(Ref ref) {
+  final service = ref.watch(audioPlayerServiceProvider);
+  return service.bufferedPositionStream;
 }
 
 /// Duration stream provider
@@ -1974,6 +2827,7 @@ class IsFavorite extends _$IsFavorite {
     final trackId = this.trackId;
     if (trackId == null) return;
 
+    final link = ref.keepAlive();
     final service = ref.read(apiServiceProvider);
     final current = state.value ?? false;
 
@@ -1992,6 +2846,8 @@ class IsFavorite extends _$IsFavorite {
       // Revert on error
       if (ref.mounted) state = AsyncData(current);
       rethrow;
+    } finally {
+      link.close();
     }
   }
 }

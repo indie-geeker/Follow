@@ -8,6 +8,7 @@ import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/playlist_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/shared/widgets/create_playlist_dialog.dart';
+import 'package:follow/shared/widgets/surfaces/app_sheet.dart';
 
 class AddToPlaylistDialog extends ConsumerWidget {
   final Track track;
@@ -19,13 +20,8 @@ class AddToPlaylistDialog extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final playlistsAsync = ref.watch(playlistsProvider);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     return Dialog(
-      backgroundColor: isDark
-          ? context.followTokens.surface
-          : theme.colorScheme.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 20),
         constraints: const BoxConstraints(maxHeight: 400),
@@ -39,21 +35,13 @@ class AddToPlaylistDialog extends ConsumerWidget {
                 children: [
                   Text(
                     l10n.get('addToPlaylistTitle'),
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: isDark
-                          ? Colors.white
-                          : theme.colorScheme.onSurface,
-                    ),
+                    style: theme.textTheme.titleLarge,
                   ),
                   IconButton(
                     tooltip: l10n.get('close'),
                     icon: Icon(
                       Icons.close_rounded,
-                      color: isDark
-                          ? Colors.white70
-                          : theme.colorScheme.onSurfaceVariant,
+                      color: context.followTokens.textSecondary,
                     ),
                     onPressed: () => Navigator.pop(context),
                   ),
@@ -113,24 +101,14 @@ class AddToPlaylistDialog extends ConsumerWidget {
                     itemBuilder: (context, index) {
                       if (index == 0) {
                         return ListTile(
-                          leading: Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: Colors.red.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Icon(
-                              Icons.favorite_rounded,
-                              color: Colors.red,
-                            ),
+                          leading: AppIconBadge(
+                            icon: Icons.favorite_rounded,
+                            color: context.followTokens.error,
                           ),
                           title: Text(
                             l10n.get('favorites'),
                             style: TextStyle(
-                              color: isDark
-                                  ? Colors.white
-                                  : theme.colorScheme.onSurface,
+                              color: context.followTokens.textPrimary,
                             ),
                           ),
                           onTap: () async {
@@ -162,30 +140,13 @@ class AddToPlaylistDialog extends ConsumerWidget {
 
                       final playlist = editablePlaylists[index - 1];
                       return ListTile(
-                        leading: Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? context.followTokens.brandPrimary.withValues(
-                                    alpha: 0.2,
-                                  )
-                                : theme.colorScheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Icon(
-                            Icons.queue_music_rounded,
-                            color: isDark
-                                ? context.followTokens.brandPrimary
-                                : theme.colorScheme.primary,
-                          ),
+                        leading: const AppIconBadge(
+                          icon: Icons.queue_music_rounded,
                         ),
                         title: Text(
                           playlist.name,
                           style: TextStyle(
-                            color: isDark
-                                ? Colors.white
-                                : theme.colorScheme.onSurface,
+                            color: context.followTokens.textPrimary,
                           ),
                         ),
                         onTap: () async {

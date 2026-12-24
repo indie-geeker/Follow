@@ -24,7 +24,7 @@ class DownloadActionButton extends StatelessWidget {
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           color: isDestructive
-              ? Colors.red.withValues(alpha: 0.15)
+              ? context.followTokens.error.withValues(alpha: 0.15)
               : (isDark
                     ? context.followTokens.brandPrimary.withValues(alpha: 0.2)
                     : context.followTokens.brandPrimary.withValues(alpha: 0.1)),
@@ -33,7 +33,9 @@ class DownloadActionButton extends StatelessWidget {
         child: Icon(
           icon,
           size: 20,
-          color: isDestructive ? Colors.red : context.followTokens.brandPrimary,
+          color: isDestructive
+              ? context.followTokens.error
+              : context.followTokens.brandPrimary,
         ),
       ),
     );

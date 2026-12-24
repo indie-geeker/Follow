@@ -1,8 +1,8 @@
 <template>
   <el-dialog
     v-model="visible"
-    title="曲目歌词"
-    width="600px"
+    :title="track ? `曲目歌词 — ${track.title}` : '曲目歌词'"
+    width="min(640px, calc(100vw - 32px))"
     class="custom-dialog"
     @closed="emit('closed')"
   >
@@ -19,26 +19,55 @@
     </div>
     <template v-if="track">
       <div class="lyrics-actions">
-        <el-button :disabled="working" @click="fileInput?.click()">上传歌词</el-button>
+        <el-button :disabled="busy" @click="fileInput?.click()">上传歌词</el-button>
         <input ref="fileInput" type="file" accept=".lrc,.txt" hidden @change="upload" />
-        <el-button :disabled="working" @click="editing = !editing">编辑歌词</el-button>
-        <el-button v-if="capabilities.lrcLib" :loading="working" @click="search">搜索 LRCLIB</el-button>
-        <el-button v-if="canClearLyrics" type="danger" text :disabled="working" @click="remove">清除歌词</el-button>
+        <el-button :disabled="busy" @click="editing = !editing">{{ editing ? '收起编辑' : '编辑歌词' }}</el-button>
+        <el-button v-if="capabilities.lrcLib" :loading="working" :disabled="loading" @click="search">搜索 LRCLIB</el-button>
+        <el-button v-if="canClearLyrics" type="danger" text :disabled="busy" @click="remove">清除歌词</el-button>
       </div>
-      <div v-if="editing" class="lyrics-actions">
-        <el-input v-model="draft" type="textarea" :rows="5" aria-label="编辑歌词" />
-        <el-button type="primary" :disabled="!draft.trim()" :loading="working" @click="saveDraft">保存歌词</el-button>
+      <form v-if="capabilities.lrcLib" class="lrclib-search-form" @submit.prevent="search">
+        <el-input
+          v-model="searchTitle"
+          size="small"
+          clearable
+          placeholder="自定义曲名关键词（默认使用当前曲名）"
+          aria-label="LRCLIB 搜索曲名"
+          :disabled="busy"
+        />
+        <el-input
+          v-model="searchArtist"
+          size="small"
+          clearable
+          placeholder="自定义艺术家（可选）"
+          aria-label="LRCLIB 搜索艺术家"
+          :disabled="busy"
+        />
+        <el-button native-type="submit" size="small" :loading="working" :disabled="loading">按关键词搜</el-button>
+      </form>
+      <div v-if="editing" class="lyrics-editor">
+        <el-input v-model="draft" type="textarea" :rows="6" aria-label="编辑歌词" :disabled="busy" />
+        <div class="lyrics-actions">
+          <el-button type="primary" :disabled="!draft.trim() || loading" :loading="working" @click="saveDraft">保存歌词</el-button>
+        </div>
       </div>
-      <div v-if="searched">
-        <p v-if="!candidates.length">未找到候选歌词</p>
-        <details v-for="candidate in candidates" :key="candidate.id">
-          <summary>
-            {{ candidate.trackName }} · {{ candidate.artistName }} · {{ candidate.albumName }}
-            · {{ Math.round(candidate.duration) }} 秒
-            · {{ candidate.instrumental ? '纯音乐' : candidate.syncedLyrics ? '同步歌词' : '纯文本' }}
+      <div v-if="searched" class="candidate-list">
+        <p v-if="!candidates.length" class="candidate-empty">未找到候选歌词，可调整上方曲名或艺术家关键词重试。</p>
+        <details v-for="candidate in candidates" :key="candidate.id" class="candidate-card">
+          <summary class="candidate-summary">
+            <span>
+              <strong>{{ candidate.trackName }}</strong>
+              · {{ candidate.artistName }}
+              <template v-if="candidate.albumName"> · {{ candidate.albumName }}</template>
+              · {{ Math.round(candidate.duration) }} 秒
+            </span>
+            <el-tag size="small" :type="candidate.syncedLyrics ? 'success' : 'info'">
+              {{ candidate.instrumental ? '纯音乐' : candidate.syncedLyrics ? '同步歌词' : '纯文本' }}
+            </el-tag>
           </summary>
-          <pre class="candidate-preview">{{ candidate.syncedLyrics || candidate.plainLyrics }}</pre>
-          <el-button :loading="working" @click="apply(candidate.id)">采用歌词</el-button>
+          <pre v-if="candidate.syncedLyrics || candidate.plainLyrics" class="candidate-preview">{{ candidate.syncedLyrics || candidate.plainLyrics }}</pre>
+          <div class="candidate-actions">
+            <el-button size="small" type="primary" :loading="working" :disabled="loading" @click="apply(candidate.id)">采用歌词</el-button>
+          </div>
         </details>
       </div>
       <p v-if="actionError" class="inline-notice inline-notice--danger" role="alert">{{ actionError }}</p>
@@ -85,11 +114,14 @@ const fileInput = ref<HTMLInputElement>()
 const working = ref(false)
 const editing = ref(false)
 const draft = ref('')
+const searchTitle = ref('')
+const searchArtist = ref('')
 const candidates = ref<Candidate[]>([])
 const searched = ref(false)
 const actionError = ref('')
 let activeRequestToken = 0
 const MAX_LYRICS_BYTES = 1024 * 1024
+const busy = computed(() => props.loading || working.value)
 const canClearLyrics = computed(() =>
   Boolean(props.track?.lyricsUrl || props.track?.lyricsInstrumental)
 )
@@ -98,6 +130,8 @@ watch(() => props.track?.id, () => {
   working.value = false
   editing.value = false
   draft.value = ''
+  searchTitle.value = props.track?.title ?? ''
+  searchArtist.value = props.track?.artist?.name ?? ''
   candidates.value = []
   searched.value = false
   actionError.value = ''
@@ -108,7 +142,7 @@ watch(() => [editing.value, props.lyrics] as const, ([isEditing, lyrics]) => {
 
 async function run(action: (id: string, token: number) => Promise<void>) {
   const id = props.track?.id
-  if (!id || working.value) return
+  if (!id || working.value || props.loading) return
   const token = ++activeRequestToken
   actionError.value = ''
   working.value = true
@@ -124,7 +158,11 @@ async function run(action: (id: string, token: number) => Promise<void>) {
 }
 function search() {
   return run(async (id, token) => {
-    const { data } = await api.get<Candidate[]>(`/api/admin/tracks/${id}/lyrics/search`)
+    const q = searchTitle.value.trim() || undefined
+    const artist = searchArtist.value.trim() || undefined
+    const { data } = await api.get<Candidate[]>(`/api/admin/tracks/${id}/lyrics/search`, {
+      params: { q, artist }
+    })
     if (token === activeRequestToken && props.track?.id === id) {
       candidates.value = data
       searched.value = true
@@ -133,7 +171,7 @@ function search() {
 }
 function apply(candidateId: number) {
   return run(async (id, token) => {
-    const replace = Boolean(props.lyrics)
+    const replace = Boolean(props.lyrics || props.track?.lyricsUrl)
     if (replace) await ElMessageBox.confirm('用选中的候选歌词替换当前歌词？', '替换歌词')
     if (token !== activeRequestToken) return
     await api.post(`/api/admin/tracks/${id}/lyrics/apply`, { candidateId, replace })
@@ -177,10 +215,60 @@ function saveDraft() {
 
 <style scoped>
 .lyrics-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
-.candidate-preview { max-height: 200px; overflow: auto; white-space: pre-wrap; }
+.lrclib-search-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.lyrics-editor {
+  display: grid;
+  gap: 8px;
+}
+.candidate-list {
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+.candidate-empty {
+  margin: 4px 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.candidate-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+}
+.candidate-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.candidate-preview {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin: 10px 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--bg-lyrics);
+  font-size: 12px;
+}
+.candidate-actions {
+  display: flex;
+  justify-content: flex-end;
+}
 
 .lyrics-content {
-  max-height: 70vh;
+  max-height: 55vh;
   overflow-y: auto;
   padding: 16px;
   background: var(--bg-lyrics);
@@ -200,5 +288,11 @@ function saveDraft() {
   text-align: center;
   color: var(--text-muted);
   padding: 20px;
+}
+
+@media (max-width: 640px) {
+  .lrclib-search-form {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

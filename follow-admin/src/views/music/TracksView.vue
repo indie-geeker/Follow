@@ -87,9 +87,10 @@
           plain
           size="small"
           :loading="purgingMissing"
+          :disabled="missingTotal === 0"
           @click="purgeMissingTracks"
         >
-          批量清理缺失曲目
+          清理全部缺失曲目{{ missingTotal === undefined ? '' : `（${missingTotal.toLocaleString('zh-CN')}）` }}
         </el-button>
       </div>
       <div v-if="filtersError" class="list-notice" role="alert">
@@ -128,13 +129,18 @@
                   :src="toCoverProxyUrl(row.coverUrl)"
                   :preview-src-list="[toCoverProxyUrl(row.coverUrl)]"
                   :preview-teleported="true"
+                  lazy
                   fit="cover"
                   class="track-cover"
                 />
                 <div v-else class="cover-placeholder">
                   <el-icon><Picture /></el-icon>
                 </div>
-                <span class="track-title">{{ row.title }}<el-tag v-if="row.missingSince" size="small" type="warning">文件缺失</el-tag></span>
+                <span class="track-title">
+                  {{ row.title }}
+                  <el-tag v-if="row.missingSince" size="small" type="warning">文件缺失</el-tag>
+                  <el-tag v-if="row.metadataLocked" size="small" type="info" title="已手工锁定元数据，增量同步不会覆盖">已锁</el-tag>
+                </span>
               </div>
             </template>
           </el-table-column>
@@ -183,6 +189,7 @@
               <el-image
                 v-if="toCoverProxyUrl(track.coverUrl)"
                 :src="toCoverProxyUrl(track.coverUrl)"
+                lazy
                 fit="cover"
                 class="track-cover"
               />
@@ -190,7 +197,11 @@
                 <el-icon><Picture /></el-icon>
               </div>
               <div class="mobile-track-copy">
-                <strong>{{ track.title }}<el-tag v-if="track.missingSince" size="small" type="warning">文件缺失</el-tag></strong>
+                <strong>
+                  {{ track.title }}
+                  <el-tag v-if="track.missingSince" size="small" type="warning">文件缺失</el-tag>
+                  <el-tag v-if="track.metadataLocked" size="small" type="info">已锁</el-tag>
+                </strong>
                 <span>
                   {{ track.artist?.name || '未知艺术家' }} ·
                   {{ track.album?.title || '未归属专辑' }}
@@ -271,9 +282,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, reactive, onBeforeUnmount, onMounted, nextTick, toRefs } from 'vue'
+import { computed, ref, reactive, onBeforeUnmount, onMounted, nextTick, toRefs, watch } from 'vue'
 import { isAxiosError } from 'axios'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useCapabilitiesStore } from '@/stores/capabilities'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestHandler } from 'element-plus/es/components/upload/src/upload'
@@ -300,7 +311,9 @@ import { getApiErrorMessage } from '@/utils/apiError'
 import { normalizeCoverObjectKey, toCoverProxyUrl } from '@/utils/coverUrl'
 import { isConfirmDismissed } from '@/utils/confirm'
 import { formatDuration } from '@/utils/formatters'
+import { describePurgeResult, type PurgeResult } from '@/utils/librarySync'
 
+const route = useRoute()
 const router = useRouter()
 const capabilities = useCapabilitiesStore()
 const trackBrowser = createTrackBrowser(
@@ -328,6 +341,23 @@ const emptyTracksText = computed(() =>
     : '没有找到匹配的曲目，可重置筛选或上传音乐'
 )
 
+const missingTotal = ref<number>()
+
+/** The purge covers the whole library, so its count must not follow the current filters. */
+async function loadMissingTotal() {
+  if (!capabilities.direct) return
+  try {
+    const { data } = await api.get<{ missingTracks: number }>('/api/admin/library/sync/status')
+    missingTotal.value = data.missingTracks
+  } catch {
+    missingTotal.value = undefined
+  }
+}
+
+watch(missingFilter, (value) => {
+  if (value !== 'active') void loadMissingTotal()
+}, { immediate: true })
+
 function applyMissingFilter() {
   filters.onlyMissing = missingFilter.value === 'onlyMissing'
   filters.includeMissing = missingFilter.value === 'all'
@@ -336,15 +366,22 @@ function applyMissingFilter() {
 
 function resetFilters() {
   missingFilter.value = 'active'
+  if (Object.keys(route.query).length > 0) {
+    void router.replace({ query: {} })
+  }
   void trackBrowser.reset()
 }
 
 async function purgeMissingTracks() {
   if (purgingMissing.value) return
+  await loadMissingTotal()
+  const scope = missingTotal.value === undefined
+    ? '曲库中所有缺失曲目'
+    : `曲库中全部 ${missingTotal.value.toLocaleString('zh-CN')} 首缺失曲目`
   try {
     await ElMessageBox.confirm(
-      '确定永久删除所有已标记为缺失的直读曲目索引记录？此操作不会修改硬盘文件，但会移除相关收藏与播放列表关联。',
-      '批量清理缺失曲目',
+      `将永久删除${scope}的索引，不受当前搜索和筛选影响。相关收藏、播放列表条目和播放记录也会一并删除且无法恢复。清理前会逐一检查硬盘，文件仍在的曲目会保留；不会修改硬盘文件。`,
+      '清理全部缺失曲目',
       { type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消' }
     )
   } catch {
@@ -353,8 +390,9 @@ async function purgeMissingTracks() {
 
   purgingMissing.value = true
   try {
-    const { data } = await api.delete<{ deletedCount: number }>('/api/admin/library/missing-tracks')
-    ElMessage.success(data.deletedCount > 0 ? `已清理 ${data.deletedCount} 首缺失曲目索引` : '当前没有缺失曲目需要清理')
+    const { data } = await api.delete<PurgeResult>('/api/admin/library/missing-tracks')
+    ElMessage({ type: data.keptCount ? 'warning' : 'success', message: describePurgeResult(data) })
+    void loadMissingTotal()
     if (currentTrack.value?.missingSince) {
       stopPlayback()
     }
@@ -389,6 +427,8 @@ const playerRef = ref<InstanceType<typeof TrackAudioPlayer> | null>(null)
 const streamUrl = ref('')
 const playbackQuality = ref<'original' | 'medium'>('original')
 const playbackRefreshAttempted = ref(false)
+const playbackTranscodeFallbackAttempted = ref(false)
+let playbackGeneration = 0
 
 const editDialogVisible = ref(false)
 const editForm = reactive<TrackEditForm>({
@@ -399,7 +439,9 @@ const editForm = reactive<TrackEditForm>({
   coverUrl: '',
   lyricsUrl: '',
   tagIds: [],
-  metadataLocked: false
+  metadataLocked: false,
+  externalLyrics: false,
+  lyricsInstrumental: false
 })
 
 // Lyrics view state
@@ -510,56 +552,80 @@ function shouldPreferTranscodedPreview(format?: string): boolean {
 
 async function playTrack(track: Track) {
   stopPlayback()
+  const gen = ++playbackGeneration
   currentTrack.value = track
   playbackQuality.value = shouldPreferTranscodedPreview(track.format) ? 'medium' : 'original'
   playbackRefreshAttempted.value = false
+  playbackTranscodeFallbackAttempted.value = false
   streamUrl.value = `/api/tracks/${track.id}/stream`
   if (playbackQuality.value === 'medium' && capabilities.transcodingAvailable) {
     streamUrl.value = `${streamUrl.value}?quality=medium`
   }
 
   await nextTick()
-  try {
-    await playerRef.value?.play()
-  } catch {
-    // Browser autoplay policy may require the native play control.
-  }
+  if (gen !== playbackGeneration) return
+  await playerRef.value?.reloadWithUrl(streamUrl.value)
 }
 
 async function changePlaybackQuality(quality: 'original' | 'medium') {
   if (!currentTrack.value || playbackQuality.value === quality) return
+  const gen = ++playbackGeneration
   playbackQuality.value = quality
   playbackRefreshAttempted.value = false
+  playbackTranscodeFallbackAttempted.value = quality === 'medium'
   const nextUrl = buildPlaybackStreamUrl(currentTrack.value.id, quality)
   streamUrl.value = nextUrl
   await nextTick()
+  if (gen !== playbackGeneration) return
   await playerRef.value?.reloadWithUrl(nextUrl)
 }
 
 function stopPlayback() {
+  playbackGeneration += 1
   streamUrl.value = ''
   playerRef.value?.stopAndClear()
   playbackRefreshAttempted.value = false
+  playbackTranscodeFallbackAttempted.value = false
   currentTrack.value = null
 }
 
 async function handlePlaybackError() {
-  if (!streamUrl.value) return
+  const gen = playbackGeneration
+  if (!streamUrl.value || !currentTrack.value) return
 
   if (!playbackRefreshAttempted.value) {
     playbackRefreshAttempted.value = true
     const failedUrl = streamUrl.value
     try {
       await refreshSession()
-      if (streamUrl.value !== failedUrl) return
+      if (gen !== playbackGeneration || streamUrl.value !== failedUrl) return
 
       await playerRef.value?.reloadWithUrl(failedUrl)
       return
     } catch {
-      // The shared refresh handler redirects when the cookie session is no longer valid.
+      if (gen !== playbackGeneration) return
+      // Fall through to transcode fallback or failure message.
     }
   }
 
+  if (
+    playbackQuality.value === 'original' &&
+    capabilities.transcodingAvailable &&
+    !playbackTranscodeFallbackAttempted.value &&
+    currentTrack.value
+  ) {
+    playbackTranscodeFallbackAttempted.value = true
+    playbackQuality.value = 'medium'
+    const fallbackUrl = buildPlaybackStreamUrl(currentTrack.value.id, 'medium')
+    streamUrl.value = fallbackUrl
+    ElMessage.info('浏览器暂不支持原格式直接解码，已自动切换为 192k 兼容流试听')
+    await nextTick()
+    if (gen !== playbackGeneration) return
+    await playerRef.value?.reloadWithUrl(fallbackUrl)
+    return
+  }
+
+  if (gen !== playbackGeneration) return
   ElMessage.error('加载音频失败')
   stopPlayback()
 }
@@ -581,6 +647,8 @@ async function editTrack(track: Track) {
   editForm.lyricsUrl = track.lyricsUrl || ''
   editForm.tagIds = []
   editForm.metadataLocked = Boolean(track.metadataLocked)
+  editForm.externalLyrics = Boolean(track.externalLyrics)
+  editForm.lyricsInstrumental = Boolean(track.lyricsInstrumental)
   editDialogVisible.value = true
 
   if (allTags.value.length === 0) {
@@ -734,7 +802,10 @@ async function saveTrack() {
 
 async function deleteTrack(id: string) {
   try {
-    await ElMessageBox.confirm('确定删除此曲目？', '确认')
+    const confirmText = capabilities.direct
+      ? '直读模式仅删除已缺失曲目的索引记录，不会修改硬盘上的音频文件。确定删除？'
+      : '确定删除此曲目？'
+    await ElMessageBox.confirm(confirmText, '确认', { type: 'warning' })
     await api.delete(`/api/tracks/${id}`)
     if (currentTrack.value?.id === id) {
       stopPlayback()
@@ -750,8 +821,33 @@ async function deleteTrack(id: string) {
   }
 }
 
+function applyRouteQueryFilters() {
+  if (typeof route.query.search === 'string') {
+    filters.search = route.query.search
+  }
+  if (typeof route.query.artistId === 'string') {
+    filters.artistId = route.query.artistId
+  }
+  if (typeof route.query.albumId === 'string') {
+    filters.albumId = route.query.albumId
+  }
+  if (capabilities.direct) {
+    if (route.query.missing === 'only') {
+      missingFilter.value = 'onlyMissing'
+      filters.onlyMissing = true
+      filters.includeMissing = false
+    } else if (route.query.missing === 'all') {
+      missingFilter.value = 'all'
+      filters.onlyMissing = false
+      filters.includeMissing = true
+    }
+  }
+}
+
 onMounted(() => {
-  void loadTracks()
+  applyRouteQueryFilters()
+  // search() applies the filters taken from the link; load() would send none of them.
+  void trackBrowser.search()
   void loadFilterOptions()
 })
 

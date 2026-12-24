@@ -11,7 +11,7 @@
 
 ## 开发
 
-项目通过 `.fvmrc` 固定 Flutter 3.47.6（Dart 3.13.5）。Android Studio 的 Flutter SDK 路径使用本项目的 `.fvm/flutter_sdk`。
+项目通过 `.fvmrc` 固定 Flutter 3.47.9（Dart 3.13.7）。Android Studio 的 Flutter SDK 路径使用本项目的 `.fvm/flutter_sdk`。
 
 ```bash
 # 使用项目指定的 SDK；已安装时复用本机缓存

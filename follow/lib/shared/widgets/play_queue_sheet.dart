@@ -38,8 +38,10 @@ class PlayQueueSheet extends ConsumerWidget {
           key: const ValueKey('play-queue-sheet-glass'),
           tier: GlassTier.strong,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          child: Column(
-            children: [
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
               // Header
               Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -145,17 +147,29 @@ class PlayQueueSheet extends ConsumerWidget {
                             IconButton(
                               icon: const Icon(Icons.close_rounded, size: 20),
                               onPressed: () {
-                                ref
-                                    .read(audioPlayerServiceProvider)
-                                    .removeQueueItemAt(index);
+                                if (queue.isEmpty) {
+                                  ref
+                                      .read(audioPlayerServiceProvider)
+                                      .clearQueue();
+                                } else {
+                                  ref
+                                      .read(audioPlayerServiceProvider)
+                                      .removeQueueItemAt(index);
+                                }
                               },
                             ),
                           ],
                         ),
                         onTap: () {
-                          ref
-                              .read(audioPlayerServiceProvider)
-                              .playQueueItemAt(index);
+                          if (queue.isEmpty) {
+                            ref
+                                .read(audioPlayerServiceProvider)
+                                .playTrack(track);
+                          } else {
+                            ref
+                                .read(audioPlayerServiceProvider)
+                                .playQueueItemAt(index);
+                          }
                         },
                       ),
                     );
@@ -163,6 +177,7 @@ class PlayQueueSheet extends ConsumerWidget {
                 ),
               ),
             ],
+          ),
           ),
         ),
       ),

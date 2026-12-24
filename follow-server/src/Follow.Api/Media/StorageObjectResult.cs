@@ -54,8 +54,11 @@ public sealed class StorageObjectResult : IResult
             return;
         }
 
+        var effectiveRangeHeader = MatchesIfRange(httpContext.Request.Headers.IfRange, formattedETag)
+            ? httpContext.Request.Headers.Range.ToString()
+            : string.Empty;
         var range = RangeRequestParser.Parse(
-            httpContext.Request.Headers.Range.ToString(),
+            effectiveRangeHeader,
             metadata.Length);
         httpContext.Response.Headers.AcceptRanges = "bytes";
         // Object metadata is not an HTTP trust boundary. Every caller supplies a
@@ -112,5 +115,21 @@ public sealed class StorageObjectResult : IResult
         }
 
         return false;
+    }
+
+    internal static bool MatchesIfRange(
+        Microsoft.Extensions.Primitives.StringValues ifRangeValues,
+        string? formattedETag)
+    {
+        if (ifRangeValues.Count == 0) return true;
+        var raw = ifRangeValues.ToString().Trim();
+        if (string.IsNullOrEmpty(raw)) return true;
+        if (string.IsNullOrWhiteSpace(formattedETag)) return false;
+        if (!EntityTagHeaderValue.TryParse(raw, out var requestedTag) ||
+            !EntityTagHeaderValue.TryParse(formattedETag, out var currentTag))
+        {
+            return false;
+        }
+        return requestedTag.Compare(currentTag, useStrongComparison: true);
     }
 }

@@ -9,6 +9,7 @@ class AuroraBackground extends StatelessWidget {
     this.primaryAccent,
     this.secondaryAccent,
     this.reduceMotion = false,
+    this.avoidKeyboard = false,
   });
 
   final Widget child;
@@ -18,6 +19,10 @@ class AuroraBackground extends StatelessWidget {
   /// Reserved for future transition effects. The current foundation is static
   /// in both modes so reduced motion never loses content or controls.
   final bool reduceMotion;
+
+  /// Lifts only [child] above the soft keyboard and keeps the backdrop still.
+  /// Pair it with `resizeToAvoidBottomInset: false` on the scaffold.
+  final bool avoidKeyboard;
 
   @override
   Widget build(BuildContext context) {
@@ -44,7 +49,19 @@ class AuroraBackground extends StatelessWidget {
               child: _AuroraGlow(color: secondary, sizeFactor: 1.0),
             ),
           ),
-          child,
+          if (avoidKeyboard)
+            Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: MediaQuery.removeViewInsets(
+                context: context,
+                removeBottom: true,
+                child: child,
+              ),
+            )
+          else
+            child,
         ],
       ),
     );

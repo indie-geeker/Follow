@@ -24,13 +24,17 @@ public sealed class EmbeddedTrackAssetWriter
         string? coverContentType,
         string? timedLyrics,
         CancellationToken cancellationToken = default,
-        LyricsText? sidecar = null)
+        LyricsText? sidecar = null,
+        bool allowPlainLyrics = false)
     {
         if (trackId == Guid.Empty)
             throw new ArgumentException("Track ID is required.", nameof(trackId));
 
         var cover = ResolveCover(coverData, coverContentType);
-        var lyrics = sidecar?.Content ?? EmbeddedLyricsPolicy.Normalize(timedLyrics);
+        var lyrics = sidecar?.Content ??
+            (allowPlainLyrics
+                ? LyricsText.Normalize(timedLyrics, allowPlain: true)?.Content
+                : EmbeddedLyricsPolicy.Normalize(timedLyrics));
         var newObjectPaths = new List<string>(capacity: 2);
         string? coverUrl = null;
         string? lyricsUrl = null;
@@ -99,14 +103,9 @@ public sealed class EmbeddedTrackAssetWriter
     {
         detectedContentType = string.Empty;
         if (coverData is not { Length: > 0 and <= MaxCoverBytes }) return false;
-        if (!TryDetectImageFormat(coverData, out detectedContentType)) return false;
-        var declared = NormalizeCoverContentType(coverContentType);
-        if (declared != null && !string.Equals(declared, detectedContentType, StringComparison.Ordinal))
-        {
-            detectedContentType = string.Empty;
-            return false;
-        }
-        return true;
+        // Trust sniffed magic bytes over tag-declared MIME headers, which are frequently
+        // mislabeled in real-world FLAC/MP3 libraries (e.g. PNG bytes tagged as image/jpeg).
+        return TryDetectImageFormat(coverData, out detectedContentType);
     }
 
     private static (string Extension, string ContentType)? ResolveCover(
@@ -118,10 +117,6 @@ public sealed class EmbeddedTrackAssetWriter
             throw new ArgumentException("Embedded cover exceeds maximum size of 10 MB.", nameof(coverData));
         if (!TryDetectImageFormat(coverData, out var detectedContentType))
             throw new ArgumentException("Embedded cover content is not a valid image.", nameof(coverData));
-
-        var declared = NormalizeCoverContentType(coverContentType);
-        if (declared != null && !string.Equals(declared, detectedContentType, StringComparison.Ordinal))
-            throw new ArgumentException("Embedded cover content type does not match image header.", nameof(coverContentType));
 
         return detectedContentType switch
         {

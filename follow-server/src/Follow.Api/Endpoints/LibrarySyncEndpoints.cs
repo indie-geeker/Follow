@@ -41,14 +41,28 @@ public static class LibrarySyncEndpoints
 
     private static async Task<IResult> PurgeMissingTracks(
         LibraryRuntimeSettings librarySettings,
+        DirectLibrarySyncGate syncGate,
         ITrackService trackService,
         CancellationToken cancellationToken)
     {
         if (!librarySettings.IsDirectMode)
             return Results.Conflict(ApiResponse.Error(409, "当前未启用直读音乐目录模式。"));
 
-        var deletedCount = await trackService.PurgeMissingDirectTracksAsync(cancellationToken);
-        return Results.Ok(new { deletedCount });
+        if (!await syncGate.Gate.WaitAsync(0, cancellationToken))
+            return Results.Conflict(ApiResponse.Error(409, "曲库同步正在执行中，请等待同步完成后再清理缺失曲目。"));
+
+        try
+        {
+            return Results.Ok(await trackService.PurgeMissingDirectTracksAsync(cancellationToken));
+        }
+        catch (DomainConflictException ex)
+        {
+            return Results.Conflict(ApiResponse.Error(409, ex.Message));
+        }
+        finally
+        {
+            syncGate.Gate.Release();
+        }
     }
 
     private static async Task<IResult> GetStatus(

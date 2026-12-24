@@ -4,12 +4,16 @@ import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/shared/widgets/track_cover_image.dart';
 import 'package:follow/shared/widgets/player_controls.dart';
+import 'package:follow/shared/widgets/player_progress_bar.dart';
 
 /// Mini Player Widget - Shows at bottom of screen when playing
 class MiniPlayer extends ConsumerWidget {
   final VoidCallback? onTap;
 
-  const MiniPlayer({super.key, this.onTap});
+  /// Drops the bar's own surface when a parent panel already paints one.
+  final bool embedded;
+
+  const MiniPlayer({super.key, this.onTap, this.embedded = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -30,19 +34,22 @@ class MiniPlayer extends ConsumerWidget {
     final isBuffering = ref.watch(isBufferingProvider).value ?? false;
 
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
         height: 64,
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.1),
-              blurRadius: 8,
-              offset: const Offset(0, -2),
-            ),
-          ],
-        ),
+        decoration: embedded
+            ? null
+            : BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.1),
+                    blurRadius: 8,
+                    offset: const Offset(0, -2),
+                  ),
+                ],
+              ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -147,6 +154,8 @@ class _MiniPlayerProgress extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final positionAsync = ref.watch(playerPositionProvider);
     final durationAsync = ref.watch(playerDurationProvider);
+    final buffered =
+        ref.watch(playerBufferedPositionProvider).value ?? Duration.zero;
     final position = positionAsync.when(
       data: (value) => value ?? Duration.zero,
       loading: () => Duration.zero,
@@ -169,14 +178,36 @@ class _MiniPlayerProgress extends ConsumerWidget {
     final progress = duration.inMilliseconds > 0
         ? position.inMilliseconds / duration.inMilliseconds
         : 0.0;
+    final bufferedProgress = duration.inMilliseconds > 0
+        ? buffered.inMilliseconds / duration.inMilliseconds
+        : 0.0;
     final colorScheme = Theme.of(context).colorScheme;
 
     return RepaintBoundary(
-      child: LinearProgressIndicator(
-        value: progress.clamp(0.0, 1.0),
-        minHeight: 2,
-        backgroundColor: colorScheme.surfaceContainerHighest,
-        valueColor: AlwaysStoppedAnimation(colorScheme.primary),
+      child: ColoredBox(
+        color: colorScheme.surfaceContainerHighest,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: FractionallySizedBox(
+                key: const ValueKey('player-buffered-fill'),
+                alignment: AlignmentDirectional.centerStart,
+                widthFactor: bufferedProgress.clamp(0.0, 1.0),
+                child: ColoredBox(
+                  color: colorScheme.onSurface.withValues(
+                    alpha: bufferedTrackAlpha,
+                  ),
+                ),
+              ),
+            ),
+            LinearProgressIndicator(
+              value: progress.clamp(0.0, 1.0),
+              minHeight: 2,
+              backgroundColor: Colors.transparent,
+              valueColor: AlwaysStoppedAnimation(colorScheme.primary),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -196,9 +227,9 @@ class _NextButton extends ConsumerWidget {
           await ref.read(audioPlayerServiceProvider).playNext();
         } catch (_) {
           if (!context.mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(l10n.get('cannotPlayNext'))),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(l10n.get('cannotPlayNext'))));
         }
       },
     );

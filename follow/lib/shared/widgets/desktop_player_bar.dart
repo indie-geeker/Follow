@@ -6,11 +6,13 @@ import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/core/theme/player_palette_provider.dart';
 import 'package:follow/core/utils/duration_utils.dart';
+import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/shared/widgets/player/player_aurora_background.dart';
 import 'package:follow/shared/widgets/player_controls.dart';
+import 'package:follow/shared/widgets/player_progress_bar.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 import 'package:follow/shared/widgets/track_cover_image.dart';
 
@@ -253,6 +255,8 @@ class _DesktopPlayerProgressState
   @override
   Widget build(BuildContext context) {
     final position = ref.watch(playerPositionProvider).value ?? Duration.zero;
+    final buffered =
+        ref.watch(playerBufferedPositionProvider).value ?? Duration.zero;
     final streamedDuration = ref.watch(playerDurationProvider).value;
     final trackDuration = Duration(seconds: widget.trackDurationSeconds);
     final fallbackDuration = trackDuration.inSeconds > 0
@@ -280,6 +284,9 @@ class _DesktopPlayerProgressState
               child: SliderTheme(
                 data: SliderThemeData(
                   activeTrackColor: widget.palette.progress,
+                  secondaryActiveTrackColor: Theme.of(
+                    context,
+                  ).colorScheme.onSurface.withValues(alpha: bufferedTrackAlpha),
                   trackHeight: 2,
                   thumbShape: const RoundSliderThumbShape(
                     enabledThumbRadius: 4,
@@ -290,6 +297,10 @@ class _DesktopPlayerProgressState
                 ),
                 child: Slider(
                   value: effectiveMs,
+                  secondaryTrackValue: buffered.inMilliseconds.toDouble().clamp(
+                    0.0,
+                    maxMs,
+                  ),
                   max: maxMs,
                   onChangeStart: (value) {
                     setState(() => _dragValueMs = value);
@@ -297,11 +308,22 @@ class _DesktopPlayerProgressState
                   onChanged: (value) {
                     setState(() => _dragValueMs = value);
                   },
-                  onChangeEnd: (value) {
+                  onChangeEnd: (value) async {
                     setState(() => _dragValueMs = null);
-                    widget.audioService.seek(
-                      Duration(milliseconds: value.toInt()),
-                    );
+                    try {
+                      await widget.audioService.seek(
+                        Duration(milliseconds: value.toInt()),
+                      );
+                    } catch (_) {
+                      if (context.mounted) {
+                        SnackBarHelper.showError(
+                          context,
+                          AppLocalizations.of(
+                            context,
+                          ).get('cannotSeekPlayback'),
+                        );
+                      }
+                    }
                   },
                 ),
               ),
@@ -371,7 +393,7 @@ class _DesktopVolumeControlState extends ConsumerState<_DesktopVolumeControl> {
         const SizedBox(width: 4),
         Flexible(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
+            constraints: const BoxConstraints(minWidth: 56, maxWidth: 136),
             child: SliderTheme(
               data: SliderThemeData(
                 activeTrackColor: widget.palette.progress,

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/shared/gestures/drag_commit.dart';
 import 'package:follow/shared/widgets/track_cover_image.dart';
 
 const vinylRecordSurfaceKey = ValueKey('vinyl-record-surface');
@@ -96,9 +97,12 @@ class PlayerCoverArt extends StatefulWidget {
 class _PlayerCoverArtState extends State<PlayerCoverArt>
     with TickerProviderStateMixin {
   static const _axisLockThreshold = 10.0;
-  static const _distanceThreshold = 56.0;
-  static const _velocityThreshold = 700.0;
-  static const _minimumFlingDistance = 16.0;
+  static const _horizontalThreshold = 56.0;
+  static const _verticalThresholdFraction = 0.3;
+
+  /// Drag resistance when there is no adjacent record to page to.
+  static const _edgeResistance = 0.35;
+  static const _reboundDuration = Duration(milliseconds: 280);
   static const _pageGap = 12.0;
   static const _pageSettleDuration = Duration(milliseconds: 240);
   static const _pageFastFinishDuration = Duration(milliseconds: 80);
@@ -131,6 +135,10 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
   Track? _latestTarget;
   late final AnimationController _rotationController;
   late final AnimationController _pageController;
+
+  /// Runs 1 → 0 while a cancelled vertical drag glides back to rest.
+  late final AnimationController _reboundController;
+  double _reboundFrom = 0;
   Timer? _legacySwipeTimer;
   int _legacySwipeToken = 0;
   int _settleNotificationToken = 0;
@@ -150,6 +158,10 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
       vsync: this,
       duration: _pageSettleDuration,
     )..addStatusListener(_handlePageAnimationStatus);
+    _reboundController = AnimationController(
+      vsync: this,
+      duration: _reboundDuration,
+    );
   }
 
   @override
@@ -197,6 +209,7 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
     _pageController
       ..removeStatusListener(_handlePageAnimationStatus)
       ..dispose();
+    _reboundController.dispose();
     _rotationController.dispose();
     super.dispose();
   }
@@ -243,6 +256,7 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
 
   void _handlePanStart(DragStartDetails _) {
     if (_interactionConsumed) return;
+    _reboundController.value = 0;
     if (_isSettling && widget.onVerticalSwipeIntent == null) return;
     if (widget.isBusy && widget.onVerticalSwipeIntent == null) return;
     if (widget.isBusy) {
@@ -339,10 +353,16 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
       final velocity = horizontal
           ? details.velocity.pixelsPerSecond.dx
           : details.velocity.pixelsPerSecond.dy;
-      final completed =
-          distance.abs() >= _distanceThreshold ||
-          (distance.abs() >= _minimumFlingDistance &&
-              velocity.abs() >= _velocityThreshold);
+      final completed = shouldCommitDrag(
+        distance: distance,
+        velocity: velocity,
+        threshold: horizontal
+            ? _horizontalThreshold
+            : math.max(
+                _horizontalThreshold,
+                _pageSpan * _verticalThresholdFraction,
+              ),
+      );
 
       if (completed && !horizontal) {
         final direction = distance < 0 ? -1 : 1;
@@ -745,8 +765,23 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
     }
   }
 
+  /// Vertical drag as drawn: 1:1 towards a neighbour, resisted at the ends.
+  double get _displayedVerticalDrag {
+    final offset = _rawDragOffset.dy.clamp(-_pageSpan, _pageSpan);
+    final adjacent = offset < 0 ? widget.nextTrack : widget.previousTrack;
+    return adjacent == null ? offset * _edgeResistance : offset;
+  }
+
   void _resetDrag({bool notify = true}) {
     if (!mounted) return;
+    if (_isDragging &&
+        _lockedAxis == Axis.vertical &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _reboundFrom = _displayedVerticalDrag;
+      _reboundController
+        ..value = 1
+        ..animateTo(0, curve: Curves.easeOutCubic);
+    }
     final notifyDragState = _dragStateNotified;
     setState(() {
       _busyVerticalProbe = false;
@@ -825,7 +860,10 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
             children: [
               ClipRect(
                 child: AnimatedBuilder(
-                  animation: _pageController,
+                  animation: Listenable.merge([
+                    _pageController,
+                    _reboundController,
+                  ]),
                   builder: (context, _) => _buildRecordPages(reduceMotion),
                 ),
               ),
@@ -871,8 +909,10 @@ class _PlayerCoverArtState extends State<PlayerCoverArt>
     if (incomingTrack != null && !reduceMotion) {
       final progress = _pageController.value;
       baseOffset = incomingDirection * _pageSpan * progress;
-    } else if (_isDragging && _lockedAxis == Axis.vertical && !reduceMotion) {
-      final dragOffset = _rawDragOffset.dy.clamp(-_pageSpan, _pageSpan);
+    } else if (!reduceMotion) {
+      final dragOffset = _isDragging && _lockedAxis == Axis.vertical
+          ? _displayedVerticalDrag
+          : _reboundFrom * _reboundController.value;
       if (dragOffset != 0) {
         incomingDirection = dragOffset < 0 ? -1 : 1;
         incomingTrack = incomingDirection < 0

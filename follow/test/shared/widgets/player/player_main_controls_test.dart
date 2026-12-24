@@ -45,13 +45,17 @@ void main() {
         overrides: [audioPlayerServiceProvider.overrideWithValue(audioService)],
         child: MaterialApp(
           home: Scaffold(
-            body: PlayerMainControls(
-              palette: palette,
-              isPlaying: false,
-              onPlayPause: () => playPauseCalls++,
-              onPrevious: () => previousCalls++,
-              onNext: () => nextCalls++,
-              onShowQueue: () => queueCalls++,
+            body: Column(
+              children: [
+                PlayerMainControls(
+                  palette: palette,
+                  isPlaying: false,
+                  onPlayPause: () => playPauseCalls++,
+                  onPrevious: () => previousCalls++,
+                  onNext: () => nextCalls++,
+                ),
+                PlayerSecondaryControls(onShowQueue: () => queueCalls++),
+              ],
             ),
           ),
         ),
@@ -131,7 +135,7 @@ void main() {
     }
   });
 
-  testWidgets('transport stays centered between mode and queue actions', (
+  testWidgets('transport stays centered above the mode and queue actions', (
     tester,
   ) async {
     await pumpControls(tester);
@@ -174,16 +178,15 @@ void main() {
         greaterThan(tester.getCenter(mode).dx),
       );
 
-      for (final tooltip in ['播放模式：随机播放', '上一首', '下一首', '当前播放队列']) {
+      for (final tooltip in ['播放模式：随机播放', '当前播放队列']) {
         expect(tester.getSize(find.byTooltip(tooltip)), const Size.square(48));
       }
-      expect(tester.getSize(find.byTooltip('播放')), const Size.square(56));
       expect(tester.getCenter(find.byTooltip('播放')).dx, closeTo(180, 0.01));
     },
   );
 
   for (final width in [360.0, 390.0]) {
-    testWidgets('$width dp uses five equal slots with breathing room', (
+    testWidgets('$width dp gives a dominant play button breathing room', (
       tester,
     ) async {
       tester.view.physicalSize = Size(width, 800);
@@ -192,34 +195,15 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       await pumpControls(tester);
-      final controls = [
-        find.byTooltip('播放模式：顺序播放'),
-        find.byTooltip('上一首'),
-        find.byTooltip('播放'),
-        find.byTooltip('下一首'),
-        find.byTooltip('当前播放队列'),
-      ];
-      final centers = controls
-          .map((finder) => tester.getCenter(finder).dx)
-          .toList();
-      final steps = <double>[
-        for (var index = 1; index < centers.length; index++)
-          centers[index] - centers[index - 1],
-      ];
-      for (final step in steps.skip(1)) {
-        expect(step, closeTo(steps.first, 0.01));
-      }
+      final previous = tester.getRect(find.byTooltip('上一首'));
+      final play = tester.getRect(find.byTooltip('播放'));
+      final next = tester.getRect(find.byTooltip('下一首'));
 
-      for (var index = 1; index < controls.length; index++) {
-        final gap =
-            tester.getRect(controls[index]).left -
-            tester.getRect(controls[index - 1]).right;
-        expect(gap, greaterThanOrEqualTo(10));
-      }
-      expect(tester.getSize(controls[2]), const Size.square(56));
-      for (final control in [...controls.take(2), ...controls.skip(3)]) {
-        expect(tester.getSize(control), const Size.square(48));
-      }
+      expect(play.size, const Size.square(72));
+      expect(previous.size, const Size.square(56));
+      expect(next.size, const Size.square(56));
+      expect(play.left - previous.right, greaterThanOrEqualTo(32));
+      expect(next.left - play.right, closeTo(play.left - previous.right, 0.01));
     });
   }
 }

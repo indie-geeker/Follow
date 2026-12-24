@@ -61,11 +61,14 @@ void main() {
           playerPositionProvider.overrideWithValue(
             const AsyncData(Duration(seconds: 10)),
           ),
+          playerBufferedPositionProvider.overrideWithValue(
+            const AsyncData(Duration(seconds: 90)),
+          ),
           playerDurationProvider.overrideWithValue(
             const AsyncData(Duration(seconds: 180)),
           ),
           playerVolumeProvider.overrideWithValue(const AsyncData(0.65)),
-          isFavoriteProvider.overrideWith(_FakeIsFavorite.new),
+          isFavoriteProvider.overrideWith2((_) => _FakeIsFavorite()),
         ],
         child: const MaterialApp(
           home: Scaffold(
@@ -114,11 +117,14 @@ void main() {
           ),
           isPlayingProvider.overrideWithValue(const AsyncData(false)),
           playerPositionProvider.overrideWith((ref) => positions.stream),
+          playerBufferedPositionProvider.overrideWithValue(
+            const AsyncData(Duration(seconds: 90)),
+          ),
           playerDurationProvider.overrideWithValue(
             const AsyncData(Duration(seconds: 180)),
           ),
           playerVolumeProvider.overrideWithValue(const AsyncData(0.65)),
-          isFavoriteProvider.overrideWith(_FakeIsFavorite.new),
+          isFavoriteProvider.overrideWith2((_) => _FakeIsFavorite()),
         ],
         child: const MaterialApp(
           home: Scaffold(
@@ -147,6 +153,8 @@ void main() {
     await tester.pump();
 
     expect(rebuiltTypes, isNot(contains(DesktopPlayerBar)));
-    expect(tester.widget<Slider>(find.byType(Slider).first).value, 11000);
+    final progress = tester.widget<Slider>(find.byType(Slider).first);
+    expect(progress.value, 11000);
+    expect(progress.secondaryTrackValue, 90000);
   });
 }

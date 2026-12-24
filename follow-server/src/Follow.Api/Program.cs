@@ -278,14 +278,15 @@ app.MapSystemEndpoints();
 app.MapGet("/health", () => Results.Ok(new { status = "healthy", timestamp = DateTime.UtcNow }))
     .WithTags("Health");
 
-app.MapGet("/health/ready", (
+app.MapGet("/health/ready", async (
     AudioFingerprintCapabilityState fingerprintCapability,
     LibraryRuntimeSettings activeLibrarySettings,
-    DirectLibrarySyncService directLibrarySync) =>
+    DirectLibrarySyncService directLibrarySync,
+    CancellationToken cancellationToken) =>
 {
     if (activeLibrarySettings.IsDirectMode)
     {
-        return directLibrarySync.IsSourceAvailable()
+        return await directLibrarySync.IsSourceOnlineAsync(cancellationToken)
             ? Results.Ok(new
             {
                 status = "ready",

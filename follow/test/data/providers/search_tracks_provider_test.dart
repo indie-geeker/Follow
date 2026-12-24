@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/data/models/track_filter.dart';
 import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/data/services/api/api_service.dart';
@@ -117,6 +118,7 @@ class _FlakyPagedSearchTrackApi extends ApiService {
     String? search,
     String? artistId,
     String? albumId,
+    TrackFilter filter = const TrackFilter(),
   }) async {
     if (page == 2) {
       page2Attempts++;
@@ -147,6 +149,7 @@ class _PagedSearchTrackApi extends ApiService {
     String? search,
     String? artistId,
     String? albumId,
+    TrackFilter filter = const TrackFilter(),
   }) async {
     requestedPages.add(page);
     await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -172,6 +175,7 @@ class _RecordingTrackApi extends ApiService {
     String? search,
     String? artistId,
     String? albumId,
+    TrackFilter filter = const TrackFilter(),
   }) async {
     if (search != null) requestedSearches.add(search);
     return TrackListResponse(

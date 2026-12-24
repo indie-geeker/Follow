@@ -29,4 +29,5 @@ public sealed record AudioMetadata(
     string? AlbumArtist = null,
     int? TrackNumber = null,
     int? DiscNumber = null,
-    int? Year = null);
+    int? Year = null,
+    string? PlainLyrics = null);

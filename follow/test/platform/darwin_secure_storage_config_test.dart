@@ -45,7 +45,7 @@ void main() {
   ]) {
     test('$path excludes only the app offline root from backup', () {
       final contents = File(path).readAsStringSync();
-      expect(contents, contains('com.follow.follow/offline_storage'));
+      expect(contents, contains('com.indiegeeker.follow/offline_storage'));
       expect(contents, contains('excludeFromBackup'));
       expect(contents, contains('isExcludedFromBackupKey'));
       expect(contents, contains('appendingPathComponent("offline"'));

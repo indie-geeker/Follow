@@ -17,8 +17,6 @@ class PlayAllTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     final content = InkWell(
       onTap: onTap,
@@ -58,16 +56,14 @@ class PlayAllTile extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.bold,
-                    color: isDark ? Colors.white : theme.colorScheme.onSurface,
+                    color: context.followTokens.textPrimary,
                   ),
                 ),
                 Text(
                   l10n.format('trackCountSongs', {'count': '$count'}),
                   style: TextStyle(
                     fontSize: 12,
-                    color: isDark
-                        ? context.followTokens.textSecondary
-                        : theme.colorScheme.onSurfaceVariant,
+                    color: context.followTokens.textSecondary,
                   ),
                 ),
               ],

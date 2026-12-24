@@ -38,7 +38,7 @@ class DownloadsPage extends ConsumerWidget {
     return DefaultTabController(
       length: 2,
       child: Scaffold(
-        backgroundColor: Colors.transparent,
+        backgroundColor: context.followTokens.background,
         extendBodyBehindAppBar: true,
         body: AuroraBackground(
           child: SafeArea(
@@ -55,38 +55,7 @@ class DownloadsPage extends ConsumerWidget {
                           padding: EdgeInsets.zero,
                         ),
                       ),
-                      IconButton(
-                        tooltip: l10n.get('refresh'),
-                        style: IconButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                          backgroundColor: isDark
-                              ? context.followTokens.surface
-                              : theme.colorScheme.surfaceContainerHighest,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: isDark
-                                ? BorderSide(
-                                    color: context
-                                        .followTokens
-                                        .glassStandard
-                                        .border,
-                                  )
-                                : BorderSide.none,
-                          ),
-                        ),
-                        onPressed: () => ref
-                            .read(downloadedTracksProvider.notifier)
-                            .refresh(),
-                        icon: Icon(
-                          Icons.refresh_rounded,
-                          size: 22,
-                          color: isDark
-                              ? context.followTokens.brandPrimary
-                              : theme.colorScheme.primary,
-                        ),
-                      ),
-                      if (canBrowseDownloadFolder) ...[
-                        const SizedBox(width: 8),
+                      if (canBrowseDownloadFolder)
                         IconButton(
                           tooltip: l10n.get('openDownloadFolder'),
                           style: IconButton.styleFrom(
@@ -133,12 +102,9 @@ class DownloadsPage extends ConsumerWidget {
                           icon: Icon(
                             Icons.folder_open_rounded,
                             size: 22,
-                            color: isDark
-                                ? context.followTokens.brandPrimary
-                                : theme.colorScheme.primary,
+                            color: context.followTokens.brandPrimary,
                           ),
                         ),
-                      ],
                     ],
                   ),
                 ),
@@ -165,9 +131,7 @@ class DownloadsPage extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                       labelColor: context.followTokens.onBrandPrimary,
-                      unselectedLabelColor: isDark
-                          ? context.followTokens.textSecondary
-                          : theme.colorScheme.onSurfaceVariant,
+                      unselectedLabelColor: context.followTokens.textSecondary,
                       labelStyle: const TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -264,38 +228,54 @@ class _DownloadingItem extends ConsumerWidget {
       ),
       child: Row(
         children: [
-          // Progress indicator
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              SizedBox(
-                width: 48,
-                height: 48,
-                child: CircularProgressIndicator(
-                  value: task.progress >= 0
-                      ? task.progress.clamp(0.0, 1.0).toDouble()
-                      : null,
-                  strokeWidth: 3,
-                  backgroundColor: isDark
-                      ? context.followTokens.surfaceElevated
-                      : theme.colorScheme.surfaceContainerHighest,
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    context.followTokens.brandPrimary,
+          // Progress indicator or error state
+          if (task.status == TaskStatus.failed ||
+              task.status == TaskStatus.notFound)
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: context.followTokens.error.withValues(alpha: 0.14),
+              ),
+              child: Icon(
+                Icons.warning_amber_rounded,
+                color: context.followTokens.error,
+                size: 24,
+              ),
+            )
+          else
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: CircularProgressIndicator(
+                    value: task.progress >= 0
+                        ? task.progress.clamp(0.0, 1.0).toDouble()
+                        : null,
+                    strokeWidth: 3,
+                    backgroundColor: isDark
+                        ? context.followTokens.surfaceElevated
+                        : theme.colorScheme.surfaceContainerHighest,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      context.followTokens.brandPrimary,
+                    ),
                   ),
                 ),
-              ),
-              Text(
-                task.progress >= 0
-                    ? '${(task.progress.clamp(0.0, 1.0) * 100).toInt()}%'
-                    : '--',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white : theme.colorScheme.onSurface,
+                Text(
+                  task.progress >= 0
+                      ? '${(task.progress.clamp(0.0, 1.0) * 100).toInt()}%'
+                      : '--',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: context.followTokens.textPrimary,
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
 
           const SizedBox(width: 16),
 
@@ -309,7 +289,7 @@ class _DownloadingItem extends ConsumerWidget {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white : theme.colorScheme.onSurface,
+                    color: context.followTokens.textPrimary,
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -319,9 +299,7 @@ class _DownloadingItem extends ConsumerWidget {
                   _getStatusText(task.status, AppLocalizations.of(context)),
                   style: TextStyle(
                     fontSize: 13,
-                    color: isDark
-                        ? context.followTokens.textSecondary
-                        : theme.colorScheme.onSurfaceVariant,
+                    color: context.followTokens.textSecondary,
                   ),
                 ),
               ],
@@ -390,6 +368,8 @@ String _getStatusText(TaskStatus status, AppLocalizations l10n) {
       return l10n.get('downloadStatusComplete');
     case TaskStatus.failed:
       return l10n.get('downloadStatusFailed');
+    case TaskStatus.notFound:
+      return l10n.get('downloadStatusNotFound');
     default:
       return '';
   }
@@ -418,8 +398,10 @@ class _DownloadedTab extends ConsumerWidget {
             child: LayoutBuilder(
               builder: (context, constraints) => SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                // A fixed height lets the state view center itself; it scrolls
+                // on its own when the viewport is too short.
+                child: SizedBox(
+                  height: constraints.maxHeight,
                   child: AppStateView(
                     kind: AppStateKind.emptyDownloads,
                     title: l10n.get('noDownloadedMusic'),
@@ -635,6 +617,7 @@ class DownloadedTrackTile extends ConsumerWidget {
                       imageUrl: coverUri.toString(),
                       width: 48,
                       height: 48,
+                      memCacheWidth: 144,
                       fit: BoxFit.cover,
                       placeholder: (_, __) => const DefaultCover(),
                       errorWidget: (_, __, ___) => const DefaultCover(),
@@ -645,7 +628,7 @@ class DownloadedTrackTile extends ConsumerWidget {
               track.title,
               style: TextStyle(
                 fontWeight: FontWeight.w500,
-                color: isDark ? Colors.white : theme.colorScheme.onSurface,
+                color: context.followTokens.textPrimary,
               ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -656,9 +639,7 @@ class DownloadedTrackTile extends ConsumerWidget {
                   : track.artist?.name ?? l10n.get('unknownArtist'),
               style: TextStyle(
                 fontSize: 13,
-                color: isDark
-                    ? context.followTokens.textSecondary
-                    : theme.colorScheme.onSurfaceVariant,
+                color: context.followTokens.textSecondary,
               ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -672,9 +653,18 @@ class DownloadedTrackTile extends ConsumerWidget {
                     icon: const Icon(Icons.update_rounded),
                     onPressed: isUpdating
                         ? null
-                        : () => ref
-                              .read(downloadManagerProvider.notifier)
-                              .downloadTrack(serverTrack),
+                        : () {
+                            ref
+                                .read(downloadManagerProvider.notifier)
+                                .downloadTrack(serverTrack);
+                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  l10n.get('addedToDownloadQueue'),
+                                ),
+                              ),
+                            );
+                          },
                   ),
                 if (showRevealAction && onReveal != null)
                   IconButton(
@@ -687,9 +677,7 @@ class DownloadedTrackTile extends ConsumerWidget {
                     icon: Icon(
                       Icons.folder_open_rounded,
                       size: 20,
-                      color: isDark
-                          ? context.followTokens.brandPrimary
-                          : theme.colorScheme.primary,
+                      color: context.followTokens.brandPrimary,
                     ),
                   )
                 else
@@ -697,9 +685,7 @@ class DownloadedTrackTile extends ConsumerWidget {
                     message: l10n.get('savedInApp'),
                     child: Icon(
                       Icons.offline_pin_rounded,
-                      color: isDark
-                          ? context.followTokens.brandPrimary
-                          : theme.colorScheme.primary,
+                      color: context.followTokens.brandPrimary,
                     ),
                   ),
                 if (onDelete != null)

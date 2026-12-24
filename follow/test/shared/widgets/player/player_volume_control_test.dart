@@ -62,7 +62,7 @@ void main() {
           .widget<SliderTheme>(find.byType(SliderTheme))
           .data
           .activeTrackColor,
-      palette.secondary,
+      palette.progress,
     );
     expect(find.byTooltip('静音'), findsOneWidget);
     expect(find.byIcon(Icons.volume_up_rounded), findsOneWidget);

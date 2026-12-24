@@ -35,6 +35,11 @@ public class LibrarySyncRun : BaseEntity
     public int FailedFiles { get; set; }
     public string? ErrorSummary { get; set; }
     public string? FailureDetailsJson { get; set; }
+    /// <summary>Why files were skipped, grouped by reason with sample paths.</summary>
+    public string? IgnoredDetailsJson { get; set; }
+    /// <summary>How many tracks the circuit breaker kept from being marked missing.</summary>
+    public int PendingMissingTracks { get; set; }
+    public string? PendingMissingPathsJson { get; set; }
     public bool OverwriteMetadata { get; set; }
     public bool ForceMissing { get; set; }
     public bool MissingCircuitBreakerTripped { get; set; }

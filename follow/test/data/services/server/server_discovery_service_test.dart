@@ -136,6 +136,14 @@ void main() {
     );
   });
 
+  test('accepts UUID v7 instance identifiers', () async {
+    adapter.document = _validDocument()
+      ..['instanceId'] = '01958b3a-2b4c-7d8e-9f01-23456789abcd';
+
+    final server = await service.discover(origin);
+    expect(server.instanceId, '01958b3a-2b4c-7d8e-9f01-23456789abcd');
+  });
+
   test('requires reconfirmation when the stored instance id changes', () async {
     adapter.document = _validDocument()
       ..['instanceId'] = 'ba6b887c-1673-41a7-af4c-97cfd49e2ad8';

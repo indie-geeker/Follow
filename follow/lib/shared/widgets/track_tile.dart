@@ -14,6 +14,7 @@ class TrackTile extends StatelessWidget {
   final VoidCallback? onMorePressed;
   final bool isPlaying;
   final bool showCover;
+  final bool isDownloaded;
 
   const TrackTile({
     super.key,
@@ -22,6 +23,7 @@ class TrackTile extends StatelessWidget {
     this.onMorePressed,
     this.isPlaying = false,
     this.showCover = true,
+    this.isDownloaded = false,
     this.isFavorite = false,
     this.onFavoriteToggle,
   });
@@ -33,6 +35,7 @@ class TrackTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final effectiveDownloaded = isDownloaded || track.isDownloaded;
 
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -104,9 +107,7 @@ class TrackTile extends StatelessWidget {
                                   ? FontWeight.w600
                                   : FontWeight.w500,
                               color: isPlaying
-                                  ? (isDark
-                                        ? context.followTokens.brandPrimary
-                                        : theme.colorScheme.primary)
+                                  ? (context.followTokens.brandPrimary)
                                   : theme.colorScheme.onSurface,
                             ),
                             maxLines: 1,
@@ -117,7 +118,7 @@ class TrackTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      track.missingSince != null
+                      track.missingSince != null && !effectiveDownloaded
                           ? AppLocalizations.of(
                               context,
                             ).get('missingTrackSource')
@@ -136,7 +137,7 @@ class TrackTile extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (track.isDownloaded)
+                  if (effectiveDownloaded)
                     Container(
                       padding: const EdgeInsets.all(4),
                       margin: const EdgeInsets.only(right: 8),
@@ -151,9 +152,7 @@ class TrackTile extends StatelessWidget {
                       child: Icon(
                         Icons.download_done_rounded,
                         size: 14,
-                        color: isDark
-                            ? context.followTokens.brandPrimary
-                            : theme.colorScheme.primary,
+                        color: context.followTokens.brandPrimary,
                       ),
                     ),
                   Text(

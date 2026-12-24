@@ -1,5 +1,6 @@
 import type { App, Plugin } from 'vue'
 import {
+  ElAlert,
   ElAside,
   ElAvatar,
   ElButton,
@@ -36,6 +37,7 @@ import {
   ElUpload
 } from 'element-plus'
 
+import 'element-plus/es/components/alert/style/css'
 import 'element-plus/es/components/aside/style/css'
 import 'element-plus/es/components/avatar/style/css'
 import 'element-plus/es/components/button/style/css'
@@ -72,6 +74,7 @@ import 'element-plus/es/components/tooltip/style/css'
 import 'element-plus/es/components/upload/style/css'
 
 const components = [
+  ElAlert,
   ElAside,
   ElAvatar,
   ElButton,

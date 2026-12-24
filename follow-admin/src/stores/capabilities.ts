@@ -1,11 +1,14 @@
 import { defineStore } from 'pinia'
 import api from '@/api'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 let inFlightLoad: Promise<void> | null = null
+let loadGeneration = 0
 
 export const useCapabilitiesStore = defineStore('capabilities', {
   state: () => ({
     loaded: false,
+    loadError: '',
     libraryMode: 'managed' as 'direct' | 'managed',
     directLibraryAlias: null as string | null,
     canScanImport: false,
@@ -17,8 +20,10 @@ export const useCapabilitiesStore = defineStore('capabilities', {
   }),
   actions: {
     reset() {
+      loadGeneration += 1
       inFlightLoad = null
       this.loaded = false
+      this.loadError = ''
       this.libraryMode = 'managed'
       this.directLibraryAlias = null
       this.canScanImport = false
@@ -31,6 +36,8 @@ export const useCapabilitiesStore = defineStore('capabilities', {
     async load() {
       if (this.loaded) return
       if (inFlightLoad) return inFlightLoad
+      const generation = ++loadGeneration
+      this.loadError = ''
       inFlightLoad = (async () => {
         try {
           const { data } = await api.get<{
@@ -46,6 +53,7 @@ export const useCapabilitiesStore = defineStore('capabilities', {
               profiles?: string[]
             }
           }>('/api/system/capabilities')
+          if (generation !== loadGeneration) return
           this.direct = data.canDirectSync
           this.libraryMode = data.libraryMode ?? (this.direct ? 'direct' : 'managed')
           this.directLibraryAlias = data.directLibraryAlias ?? null
@@ -57,10 +65,15 @@ export const useCapabilitiesStore = defineStore('capabilities', {
             ? data.transcoding.profiles
             : ['original']
           this.loaded = true
-        } catch {
+          this.loadError = ''
+        } catch (error) {
+          if (generation !== loadGeneration) return
           this.canUpload = false
+          this.loadError = getApiErrorMessage(error, '无法读取服务器能力配置')
         } finally {
-          inFlightLoad = null
+          if (generation === loadGeneration) {
+            inFlightLoad = null
+          }
         }
       })()
       return inFlightLoad

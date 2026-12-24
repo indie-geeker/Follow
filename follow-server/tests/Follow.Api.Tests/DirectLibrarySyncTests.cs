@@ -64,13 +64,14 @@ public sealed class DirectLibrarySyncTests : IDisposable
         await Assert.ThrowsAsync<DomainConflictException>(() => tracks.DeleteTrackAsync(id));
         File.Move(renamed, audio);
         File.Move(audio, Path.Combine(_temp, "paused.flac"));
-        Assert.Equal(1, (await sync.SyncAsync(LibrarySyncTrigger.Manual)).MarkedMissingTracks);
+        // The folder is now empty, which is only accepted as a deletion once confirmed.
+        Assert.Equal(1, (await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true)).MarkedMissingTracks);
         Assert.Null(await resolver.ResolveAudioAsync(id));
         File.Move(Path.Combine(_temp, "paused.flac"), renamed);
         Assert.Equal(1, (await sync.SyncAsync(LibrarySyncTrigger.Manual)).RestoredTracks);
 
         File.Move(renamed, Path.Combine(_temp, "paused.flac"));
-        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+        await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true);
         File.Move(Path.Combine(_temp, "paused.flac"), renamed);
         Assert.True(await tracks.DeleteTrackAsync(id));
         Assert.True(File.Exists(renamed));
@@ -158,7 +159,7 @@ public sealed class DirectLibrarySyncTests : IDisposable
         var deletion = new StorageDeletionQueue(db);
         return (new DirectLibrarySyncService(db, settings, extractor ?? new FixedMetadata(),
             new EmbeddedTrackAssetWriter(storage), storage, deletion, new DirectLibrarySyncGate()),
-            new TrackService(db, storage, deletion, NullLogger<TrackService>.Instance));
+            new TrackService(db, storage, deletion, NullLogger<TrackService>.Instance, settings));
     }
 
     [Fact]
@@ -333,7 +334,7 @@ public sealed class DirectLibrarySyncTests : IDisposable
         Assert.Equal(2024, album.Year);
         Assert.NotNull(album.CoverUrl);
 
-        var (orderedTracks, total) = await trackService.GetTracksAsync(albumId: album.Id);
+        var (orderedTracks, total) = await trackService.GetTracksAsync(new() { AlbumId = album.Id });
         Assert.Equal(2, total);
         Assert.Equal(["First Song", "Second Song"], orderedTracks.Select(t => t.Title).ToArray());
         Assert.Equal(orderedTracks[0].CoverUrl, orderedTracks[1].CoverUrl);
@@ -389,10 +390,10 @@ public sealed class DirectLibrarySyncTests : IDisposable
         // Delete file -> sync -> onlyMissing filter -> PurgeMissingDirectTracksAsync
         File.Delete(Path.Combine(albumDir.FullName, $"{nfdStem}.flac"));
         await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true);
-        var (missingList, missingCount) = await tracks.GetTracksAsync(onlyMissing: true);
+        var (missingList, missingCount) = await tracks.GetTracksAsync(new() { OnlyMissing = true });
         Assert.Equal(1, missingCount);
         Assert.Single(missingList);
-        Assert.Equal(1, await tracks.PurgeMissingDirectTracksAsync());
+        Assert.Equal(1, (await tracks.PurgeMissingDirectTracksAsync()).DeletedCount);
         Assert.Empty(await db.Tracks.ToListAsync());
     }
 
@@ -423,7 +424,7 @@ public sealed class DirectLibrarySyncTests : IDisposable
         File.Delete(Path.Combine(source.FullName, "track2.flac"));
         await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true);
 
-        Assert.Equal(2, await tracks.PurgeMissingDirectTracksAsync());
+        Assert.Equal(2, (await tracks.PurgeMissingDirectTracksAsync()).DeletedCount);
         Assert.Empty(await db.Tracks.ToListAsync());
         var deletionJobs = await db.StorageDeletionJobs.ToListAsync();
         Assert.Single(deletionJobs);
@@ -483,6 +484,384 @@ public sealed class DirectLibrarySyncTests : IDisposable
         Assert.Equal("TitleWithNul", track.Title);
         Assert.Equal("ArtistName", track.Artist?.Name);
         Assert.Equal("AlbumTitle", track.Album?.Title);
+    }
+
+    [Fact]
+    public async Task UnlockTrackMetadata_ClearsExternalFileModifiedAt_SoIncrementalSyncReReadsTags()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_temp, "music-unlock"));
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "song.flac"), [1, 2, 3]);
+
+        await using var db = MakeContext();
+        var metadata = new Dictionary<string, AudioMetadata>
+        {
+            ["song.flac"] = new("Original Title", "Artist", "Album", 180, 900, "flac", Container: "flac")
+        };
+        var (sync, tracks) = MakeServices(db, source.FullName, new MapMetadata(metadata));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        var track = await db.Tracks.SingleAsync();
+        await tracks.UpdateTrackAsync(track.Id, new UpdateTrackRequest("Manual Override", null, null));
+        Assert.True((await db.Tracks.SingleAsync()).MetadataLocked);
+
+        Assert.True(await tracks.UnlockTrackMetadataAsync(track.Id));
+        var unlocked = await db.Tracks.SingleAsync();
+        Assert.False(unlocked.MetadataLocked);
+        Assert.Null(unlocked.ExternalFileModifiedAt);
+
+        // Next incremental sync (without fullRescan or overwriteMetadata) re-reads file tags.
+        var run = await sync.SyncAsync(LibrarySyncTrigger.Manual);
+        Assert.Equal("completed", run.Status);
+        Assert.Equal("Original Title", (await db.Tracks.SingleAsync()).Title);
+    }
+
+    [Fact]
+    public async Task PurgeMissingDirectTracks_PrunesOrphanAlbumAndArtistAndEnqueuesSharedCover()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_temp, "music-orphan-prune"));
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "track1.flac"), [1, 2, 3]);
+        byte[] pngBytesWithWrongMime = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+
+        await using var db = MakeContext();
+        var metadata = new Dictionary<string, AudioMetadata>
+        {
+            ["track1.flac"] = new(
+                "Track 1",
+                "Solo Artist",
+                "Solo Album",
+                180,
+                900,
+                "flac",
+                pngBytesWithWrongMime,
+                "image/jpeg",
+                Container: "flac",
+                PlainLyrics: "Plain embedded lyric line")
+        };
+        var (sync, tracks) = MakeServices(db, source.FullName, new MapMetadata(metadata));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        var synced = await db.Tracks.SingleAsync();
+        Assert.NotNull(synced.CoverUrl);
+        Assert.EndsWith(".png", synced.CoverUrl);
+        Assert.NotNull(synced.LyricsUrl);
+        Assert.Equal("plain", synced.LyricsFormat);
+        Assert.Single(await db.Albums.ToListAsync());
+        Assert.Single(await db.Artists.ToListAsync());
+
+        File.Delete(Path.Combine(source.FullName, "track1.flac"));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true);
+
+        Assert.Equal(1, (await tracks.PurgeMissingDirectTracksAsync()).DeletedCount);
+        Assert.Empty(await db.Tracks.ToListAsync());
+        Assert.Empty(await db.Albums.ToListAsync());
+        Assert.Empty(await db.Artists.ToListAsync());
+        var deletionJobs = await db.StorageDeletionJobs.Select(j => j.ObjectPath).ToListAsync();
+        Assert.Contains(synced.CoverUrl!, deletionJobs);
+        Assert.Contains(synced.LyricsUrl!, deletionJobs);
+    }
+
+    private static AudioMetadata Tags(string title, string artist, string? album, string? albumArtist = null) =>
+        new(title, artist, album, 30, 800, "flac", Container: "flac", AlbumArtist: albumArtist);
+
+    private static readonly byte[] PngCover = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+
+    private DirectoryInfo MakeLibrary(string name, params string[] files)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_temp, name));
+        foreach (var file in files)
+        {
+            var path = Path.Combine(root.FullName, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, System.Text.Encoding.UTF8.GetBytes(file));
+        }
+        return root;
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    public async Task EmptyMount_IsOfflineAndNeverMarksTracksMissingWithoutConfirmation(int trackCount)
+    {
+        var files = Enumerable.Range(0, trackCount).Select(index => $"{index}.flac").ToArray();
+        var source = MakeLibrary("empty-mount", files);
+        await using var db = MakeContext();
+        var (sync, tracks) = MakeServices(db, source.FullName);
+        Assert.True(await sync.IsSourceOnlineAsync());
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        foreach (var file in source.GetFiles()) file.Delete();
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, ".DS_Store"), [1]);
+
+        Assert.False(await sync.IsSourceOnlineAsync());
+        var status = await sync.GetStatusAsync();
+        Assert.Equal("empty", status.SourceState);
+        Assert.False(status.SourceAvailable);
+
+        var run = await sync.SyncAsync(LibrarySyncTrigger.Scheduled);
+        Assert.Equal("failed", run.Status);
+        Assert.True(run.MissingCircuitBreakerTripped);
+        Assert.Equal(trackCount, run.PendingMissingTracks);
+        Assert.Equal(files, run.PendingMissingPaths);
+        Assert.Equal(0, await db.Tracks.CountAsync(track => track.MissingSince != null));
+        await Assert.ThrowsAsync<DomainConflictException>(() => tracks.PurgeMissingDirectTracksAsync());
+
+        // Emptying the library on purpose still works once confirmed.
+        Assert.Equal(trackCount, (await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true)).MarkedMissingTracks);
+        Assert.Equal("available", (await sync.GetStatusAsync()).SourceState);
+    }
+
+    [Fact]
+    public async Task Purge_DeletesOnlyTracksWhoseFilesAreConfirmedGone()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        var source = MakeLibrary("purge", "keep.flac", "back.flac", "gone.flac", "locked/hidden.flac");
+        await using var db = MakeContext();
+        var (sync, tracks) = MakeServices(db, source.FullName);
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+        var away = Path.Combine(_temp, "away.flac");
+        File.Move(Path.Combine(source.FullName, "back.flac"), away);
+        File.Delete(Path.Combine(source.FullName, "gone.flac"));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true);
+        var hidden = await db.Tracks.SingleAsync(track => track.ExternalRelativePath == "locked/hidden.flac");
+        hidden.MissingSince = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        File.Move(away, Path.Combine(source.FullName, "back.flac"));
+
+        var locked = Path.Combine(source.FullName, "locked");
+        File.SetUnixFileMode(locked, UnixFileMode.None);
+        try
+        {
+            var result = await tracks.PurgeMissingDirectTracksAsync();
+            Assert.Equal(1, result.DeletedCount);
+            Assert.Equal(2, result.KeptCount);
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        Assert.Equal(["back.flac", "keep.flac", "locked/hidden.flac"],
+            await db.Tracks.Select(track => track.ExternalRelativePath!).OrderBy(path => path).ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resolver_ReportsAnOfflineLibrarySeparatelyFromADeletedFile(bool leavesEmptyMount)
+    {
+        var source = MakeLibrary("resolver", "a.flac", "b.flac");
+        await using var db = MakeContext();
+        var (sync, _) = MakeServices(db, source.FullName);
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+        var id = (await db.Tracks.AsNoTracking().SingleAsync(track => track.ExternalRelativePath == "a.flac")).Id;
+        var resolver = new TrackMediaResolver(db,
+            new LibraryRuntimeSettings { Mode = LibraryModeKind.Direct, DirectRoot = source.FullName });
+
+        File.Delete(Path.Combine(source.FullName, "a.flac"));
+        Assert.Null(await resolver.ResolveAudioAsync(id));
+
+        Directory.Move(source.FullName, source.FullName + "-ejected");
+        if (leavesEmptyMount) Directory.CreateDirectory(source.FullName);
+        await Assert.ThrowsAsync<LibraryOfflineException>(() => resolver.ResolveAudioAsync(id));
+    }
+
+    [Fact]
+    public async Task UnreadableEntries_KeepTheirTracksAndAreReported()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        var source = MakeLibrary("unreadable-entries", "ok.flac", "album/song.flac");
+        await using var db = MakeContext();
+        var (sync, _) = MakeServices(db, source.FullName);
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        // Readable but not searchable: names are listed while reading each file's details fails.
+        var album = Path.Combine(source.FullName, "album");
+        File.SetUnixFileMode(album, UnixFileMode.UserRead);
+        try
+        {
+            var run = await sync.SyncAsync(LibrarySyncTrigger.Manual, confirmMissing: true);
+            Assert.Equal(0, run.MarkedMissingTracks);
+            // Linux fails on each file, macOS already on listing the folder.
+            Assert.Contains(run.FileFailures!, failure => failure.RelativePath is "album" or "album/song.flac");
+        }
+        finally
+        {
+            File.SetUnixFileMode(album, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public async Task IgnoredFiles_AreGroupedByReasonWithMusicFirst()
+    {
+        var source = MakeLibrary("ignored", "ok.flac", "a.ape", "b.WMA", "disc.cue", "cover.jpg", "ok.lrc", "notes.txt", ".DS_Store");
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "empty.mp3"), []);
+        await using var db = MakeContext();
+        var (sync, _) = MakeServices(db, source.FullName);
+        var run = await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        Assert.Equal(8, run.IgnoredFiles);
+        Assert.Equal(8, run.IgnoredGroups!.Sum(group => group.Count));
+        var unsupported = run.IgnoredGroups![0];
+        Assert.True(unsupported.NeedsAttention);
+        Assert.Equal(["a.ape", "b.WMA"], unsupported.Samples.Order(StringComparer.Ordinal));
+        Assert.Equal(["disc.cue", "empty.mp3"], run.IgnoredGroups
+            .Where(group => group.NeedsAttention).Skip(1).SelectMany(group => group.Samples).Order());
+        Assert.Equal(run.IgnoredGroups!.Count, (await sync.GetRunAsync(run.Id, default))!.IgnoredGroups!.Count);
+    }
+
+    [Fact]
+    public async Task Retagging_RemovesTheAlbumAndArtistLeftEmpty()
+    {
+        var source = MakeLibrary("retag", "a.flac");
+        var tags = new Dictionary<string, AudioMetadata> { ["a.flac"] = Tags("T", "Old Artist", "Old Album") };
+        await using var db = MakeContext();
+        var (sync, _) = MakeServices(db, source.FullName, new MapMetadata(tags));
+        db.Albums.Add(new Album { Title = "Prepared by hand" });
+        await db.SaveChangesAsync();
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        tags["a.flac"] = Tags("T", "New Artist", "New Album");
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "a.flac"), [1, 2]);
+        await sync.SyncAsync(LibrarySyncTrigger.Scheduled);
+
+        Assert.Equal(["New Album", "Prepared by hand"], await db.Albums.Select(album => album.Title).OrderBy(title => title).ToArrayAsync());
+        Assert.Equal("New Artist", (await db.Artists.AsNoTracking().SingleAsync()).Name);
+    }
+
+    [Fact]
+    public async Task FolderCover_AddedOrReplacedLaterIsPickedUpWithoutAFullRescan()
+    {
+        var source = MakeLibrary("cover-later", "a.flac");
+        await using var db = MakeContext();
+        var (sync, _) = MakeServices(db, source.FullName);
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+        var cover = Path.Combine(source.FullName, "cover.png");
+
+        await File.WriteAllBytesAsync(cover, PngCover);
+        Assert.Equal(1, (await sync.SyncAsync(LibrarySyncTrigger.Scheduled)).UpdatedTracks);
+        var first = await db.Tracks.AsNoTracking().SingleAsync();
+        Assert.NotNull(first.CoverUrl);
+        Assert.Equal("folder", first.CoverSource);
+        Assert.NotNull(first.ContentSha256);
+        Assert.Equal(first.CoverUrl, (await db.Albums.AsNoTracking().SingleAsync()).CoverUrl);
+
+        Assert.Equal(0, (await sync.SyncAsync(LibrarySyncTrigger.Scheduled)).UpdatedTracks);
+
+        await File.WriteAllBytesAsync(cover, [.. PngCover, 4]);
+        await sync.SyncAsync(LibrarySyncTrigger.Scheduled);
+        var second = await db.Tracks.AsNoTracking().SingleAsync();
+        Assert.NotEqual(first.CoverUrl, second.CoverUrl);
+        Assert.Equal(second.CoverUrl, (await db.Albums.AsNoTracking().SingleAsync()).CoverUrl);
+        Assert.Contains(await db.StorageDeletionJobs.ToListAsync(), job => job.ObjectPath == first.CoverUrl);
+    }
+
+    [Fact]
+    public async Task ManualCover_SurvivesFileAndFolderChangesUntilExplicitOverwrite()
+    {
+        var source = MakeLibrary("cover-manual", "a.flac");
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "cover.png"), PngCover);
+        await using var db = MakeContext();
+        var (sync, tracks) = MakeServices(db, source.FullName);
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+        var id = (await db.Tracks.AsNoTracking().SingleAsync()).Id;
+        var manual = await tracks.UploadTrackCoverAsync(id, new MemoryStream([.. PngCover, 9]), "m.png", "image/png");
+
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "a.flac"), [1, 2]);
+        await File.WriteAllBytesAsync(Path.Combine(source.FullName, "cover.png"), [.. PngCover, 5]);
+        await sync.SyncAsync(LibrarySyncTrigger.Scheduled);
+        await sync.SyncAsync(LibrarySyncTrigger.Manual, fullRescan: true);
+        Assert.Equal(manual, (await db.Tracks.AsNoTracking().SingleAsync()).CoverUrl);
+
+        await sync.SyncAsync(LibrarySyncTrigger.Manual, overwriteMetadata: true);
+        var overwritten = await db.Tracks.AsNoTracking().SingleAsync();
+        Assert.NotEqual(manual, overwritten.CoverUrl);
+        Assert.Equal("folder", overwritten.CoverSource);
+    }
+
+    [Fact]
+    public async Task UntaggedAlbumFolder_StaysOneAlbumAndKeepsItsIdWhenAFileChanges()
+    {
+        var source = MakeLibrary("guest", "叶惠美/1.flac", "叶惠美/2.flac", "叶惠美/3.flac", "原声带/a.flac", "原声带/b.flac");
+        var tags = new Dictionary<string, AudioMetadata>
+        {
+            ["1.flac"] = Tags("东风破", "周杰伦/费玉清", "叶惠美"),
+            ["2.flac"] = Tags("晴天", "周杰伦", "叶惠美"),
+            ["3.flac"] = Tags("梯田", "周杰伦 feat. 某人", "叶惠美"),
+            ["a.flac"] = Tags("One", "Singer A", "OST"),
+            ["b.flac"] = Tags("Two", "Singer B", "OST")
+        };
+        await using var db = MakeContext();
+        var (sync, tracks) = MakeServices(db, source.FullName, new MapMetadata(tags));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        var albums = await db.Albums.AsNoTracking().Include(album => album.Artist).OrderBy(album => album.Title).ToListAsync();
+        Assert.Equal([("OST", "群星"), ("叶惠美", "周杰伦")], albums.Select(album => (album.Title, album.Artist!.Name)));
+
+        // The album artist's page lists guest tracks as well.
+        var jay = albums[1].Artist!.Id;
+        Assert.Equal(3, (await tracks.GetTracksAsync(new() { ArtistId = jay })).TotalCount);
+
+        foreach (var changed in new[] { "叶惠美/1.flac", "原声带/a.flac" })
+            await File.WriteAllBytesAsync(Path.Combine(source.FullName, changed), [1, 2, 3, 4]);
+        await sync.SyncAsync(LibrarySyncTrigger.Scheduled);
+        Assert.Equal(albums.Select(album => album.Id).Order(),
+            (await db.Albums.AsNoTracking().Select(album => album.Id).ToListAsync()).Order());
+    }
+
+    [Fact]
+    public async Task AlbumGrouping_LeavesUnrelatedAlbumsAndHandEditsAlone()
+    {
+        var source = MakeLibrary("flat", "abba.flac", "queen.flac", "other.flac", "tagged/x.flac", "tagged/y.flac");
+        var tags = new Dictionary<string, AudioMetadata>
+        {
+            ["abba.flac"] = Tags("Waterloo", "ABBA", "Greatest Hits"),
+            ["queen.flac"] = Tags("Bohemian Rhapsody", "Queen", "Greatest Hits"),
+            ["other.flac"] = Tags("Song", "Someone", "Another Album"),
+            ["x.flac"] = Tags("X", "Singer X", "Collection", "Label"),
+            ["y.flac"] = Tags("Y", "Singer Y", "Collection")
+        };
+        await using var db = MakeContext();
+        var (sync, tracks) = MakeServices(db, source.FullName, new MapMetadata(tags));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        Assert.Equal(2, await db.Albums.CountAsync(album => album.Title == "Greatest Hits"));
+        var collection = await db.Albums.AsNoTracking().Include(album => album.Artist).SingleAsync(album => album.Title == "Collection");
+        Assert.Equal("Label", collection.Artist!.Name);
+
+        var y = await db.Tracks.AsNoTracking().SingleAsync(track => track.Title == "Y");
+        var mine = new Album { Title = "Collection" };
+        db.Albums.Add(mine);
+        await db.SaveChangesAsync();
+        await tracks.UpdateTrackAsync(y.Id, new UpdateTrackRequest("Y", y.ArtistId, mine.Id));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual, fullRescan: true);
+        Assert.Equal(mine.Id, (await db.Tracks.AsNoTracking().SingleAsync(track => track.Id == y.Id)).AlbumId);
+    }
+
+    [Fact]
+    public async Task ArtistTrackCount_IncludesAlbumsTheyOwnWithoutCountingTwice()
+    {
+        var source = MakeLibrary("album-artist", "1.flac", "2.flac");
+        await using var db = MakeContext();
+        var (sync, tracks) = MakeServices(db, source.FullName, new MapMetadata(new()
+        {
+            ["1.flac"] = Tags("One", "Performer", "OST", "Album Artist"),
+            ["2.flac"] = Tags("Two", "Album Artist", "OST", "Album Artist")
+        }));
+        await sync.SyncAsync(LibrarySyncTrigger.Manual);
+
+        var storage = new LocalFileStorageService(
+            new StorageRuntimeSettings { Provider = StorageProviderKind.Local, LocalRoot = Path.Combine(_temp, "data") },
+            NullLogger<LocalFileStorageService>.Instance);
+        var artists = await new ArtistService(db, storage, new StorageDeletionQueue(db), NullLogger<ArtistService>.Instance).GetArtistsAsync();
+        Assert.Equal([("Album Artist", 2), ("Performer", 1)], artists.Select(artist => (artist.Name, artist.TrackCount)));
+        Assert.Equal(2, (await tracks.GetTracksAsync(new() { ArtistId = artists[0].Id })).TotalCount);
+    }
+
+    [Fact]
+    public void Migrations_MatchTheCurrentModel()
+    {
+        using var db = new FollowDbContext(new DbContextOptionsBuilder<FollowDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=model-check-only").Options);
+        Assert.False(db.Database.HasPendingModelChanges());
     }
 
     public void Dispose() => Directory.Delete(_temp, recursive: true);

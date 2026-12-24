@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 
 import 'follow_theme_tokens.dart';
@@ -28,12 +29,31 @@ class AppTheme {
           error: tokens.error,
         );
 
+    final textTheme = _textTheme(tokens.textPrimary, tokens.textSecondary);
+
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
       extensions: [tokens],
       colorScheme: scheme,
       scaffoldBackgroundColor: tokens.background,
+      // Cross-fades default to colorScheme.surface, which is lighter than the
+      // page background and reads as a pale veil in dark mode.
+      pageTransitionsTheme: PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(
+            fallbackColor: tokens.background,
+          ),
+          TargetPlatform.iOS: const CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: const CupertinoPageTransitionsBuilder(),
+          TargetPlatform.windows: ZoomPageTransitionsBuilder(
+            backgroundColor: tokens.background,
+          ),
+          TargetPlatform.linux: ZoomPageTransitionsBuilder(
+            backgroundColor: tokens.background,
+          ),
+        },
+      ),
       appBarTheme: AppBarTheme(
         centerTitle: false,
         elevation: 0,
@@ -156,9 +176,34 @@ class AppTheme {
       bottomSheetTheme: BottomSheetThemeData(
         showDragHandle: true,
         backgroundColor: tokens.surface,
+        modalBackgroundColor: tokens.surface,
         surfaceTintColor: Colors.transparent,
+        dragHandleColor: tokens.textSecondary.withValues(alpha: 0.4),
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(tokens.radiusPanel),
+          ),
+        ),
       ),
-      textTheme: _textTheme(tokens.textPrimary, tokens.textSecondary),
+      dialogTheme: DialogThemeData(
+        backgroundColor: tokens.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.radiusPanel),
+        ),
+        titleTextStyle: textTheme.titleLarge,
+        contentTextStyle: textTheme.bodyMedium,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: tokens.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.radiusCard),
+        ),
+        textStyle: textTheme.bodyLarge,
+      ),
+      textTheme: textTheme,
     );
   }
 

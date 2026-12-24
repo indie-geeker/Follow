@@ -4,13 +4,15 @@ import { createInvitationApi } from './invitations'
 const {
   api,
   refreshSession,
-  setSessionExpiredHandler
+  setSessionExpiredHandler,
+  resetSessionExpiredNotification
 } = createHttpClient({ withCredentials: true })
 const invitations = createInvitationApi(api)
 
 export {
   refreshSession,
   setSessionExpiredHandler,
+  resetSessionExpiredNotification,
   invitations
 }
 

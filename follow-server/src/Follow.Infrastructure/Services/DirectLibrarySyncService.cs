@@ -23,11 +23,12 @@ public sealed class DirectLibrarySyncGate
 /// Navidrome-style incremental directory synchronization service.
 /// Reads audio files directly from a read-only mounted library root without copying audio bytes.
 /// </summary>
-public sealed class DirectLibrarySyncService
+public sealed partial class DirectLibrarySyncService
 {
-    // Safety circuit-breaker: if an existing populated direct library suddenly appears
-    // completely empty (e.g. unmounted NAS/drive), abort instead of marking every track missing.
-    private const int EmptyMountCircuitBreakerMinTracks = 10;
+    private const int MaximumPendingMissingPaths = 50;
+    private const string ManualCover = "manual";
+    private const string EmbeddedCover = "embedded";
+    private const string FolderCover = "folder";
     private const int MaximumFailureDetails = 200;
     private const int CommitBatchSize = 50;
     private const int MaxConcurrencyRetries = 3;
@@ -43,6 +44,7 @@ public sealed class DirectLibrarySyncService
         "#recycle",
         "$RECYCLE.BIN",
         "System Volume Information",
+        "__MACOSX",
         ".git"
     };
 
@@ -54,6 +56,11 @@ public sealed class DirectLibrarySyncService
     private readonly StorageDeletionQueue _deletionQueue;
     private readonly DirectLibrarySyncGate _syncGate;
     private readonly ILogger<DirectLibrarySyncService> _logger;
+
+    // Per-run state. The gate allows one run at a time and each run gets its own scope.
+    private Dictionary<string, string> _folderCoverSignatures = new(StringComparer.Ordinal);
+    private readonly HashSet<Guid> _releasedAlbumIds = [];
+    private readonly HashSet<Guid> _releasedArtistIds = [];
 
     public DirectLibrarySyncService(
         FollowDbContext context,
@@ -75,24 +82,9 @@ public sealed class DirectLibrarySyncService
         _logger = logger ?? NullLogger<DirectLibrarySyncService>.Instance;
     }
 
-    public bool IsSourceAvailable()
-    {
-        if (!_settings.IsDirectMode || string.IsNullOrWhiteSpace(_settings.DirectRoot))
-            return false;
-
-        try
-        {
-            var root = new DirectoryInfo(_settings.DirectRoot);
-            if (!root.Exists || MusicImportPathPolicy.IsReparsePoint(root)) return false;
-            using var entries = root.EnumerateFileSystemInfos().GetEnumerator();
-            _ = entries.MoveNext();
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    /// <summary>Whether the library is readable and not suspiciously empty.</summary>
+    public Task<bool> IsSourceOnlineAsync(CancellationToken cancellationToken = default) =>
+        DirectLibrarySource.IsOnlineAsync(_context, _settings, cancellationToken);
 
     public async Task<LibrarySyncStatusDto> GetStatusAsync(CancellationToken cancellationToken = default)
     {
@@ -110,15 +102,23 @@ public sealed class DirectLibrarySyncService
             .ThenByDescending(r => r.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
+        var sourceState = DirectLibrarySource.Probe(_settings) switch
+        {
+            DirectLibrarySourceState.Unavailable => "unavailable",
+            DirectLibrarySourceState.Empty when totalDirect > missingDirect => "empty",
+            _ => "available"
+        };
+
         return new LibrarySyncStatusDto(
             Enabled: _settings.IsDirectMode,
             SourceAlias: _settings.DirectAlias,
-            SourceAvailable: IsSourceAvailable(),
+            SourceAvailable: sourceState == "available",
             IsRunning: _syncGate.IsRunning,
             ScanIntervalMinutes: _settings.ScanIntervalMinutes,
             TotalDirectTracks: totalDirect,
             MissingTracks: missingDirect,
-            LatestRun: latestRun == null ? null : MapRun(latestRun));
+            LatestRun: latestRun == null ? null : MapRun(latestRun),
+            SourceState: sourceState);
     }
 
     public async Task<LibrarySyncRunPageDto> GetRunsAsync(
@@ -250,7 +250,11 @@ public sealed class DirectLibrarySyncService
         fullRescan |= overwriteMetadata;
         var newAssetPaths = new List<string>();
         var failures = new List<LibrarySyncFileFailureDto>();
-        var unreadableDirectories = new List<string>();
+        var unreadablePaths = new List<string>();
+        var ignored = new IgnoredFileTally();
+        _folderCoverSignatures = new(StringComparer.Ordinal);
+        _releasedAlbumIds.Clear();
+        _releasedArtistIds.Clear();
         var now = DateTime.UtcNow;
         var started = false;
         var run = new LibrarySyncRun
@@ -288,16 +292,16 @@ public sealed class DirectLibrarySyncService
                 return MapRun(await _context.LibrarySyncRuns.AsNoTracking()
                     .SingleAsync(row => row.Id == queuedRunId, cancellationToken));
             }
-            if (!IsSourceAvailable())
+            if (DirectLibrarySource.Probe(_settings) == DirectLibrarySourceState.Unavailable)
             {
                 throw new DirectoryNotFoundException(
                     "直读音乐目录不可用或为符号链接，请检查挂载路径。");
             }
 
             var rootPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_settings.DirectRoot));
-            var (discovered, ignoredCount) = EnumerateAudioFiles(rootPath, RecordDirectoryFailure, cancellationToken);
+            var discovered = EnumerateAudioFiles(rootPath, RecordUnreadablePath, ignored, cancellationToken);
             run.ScannedFiles = discovered.Count;
-            run.IgnoredFiles = ignoredCount;
+            run.IgnoredFiles = ignored.Total;
             await FlushRunProgressAsync(run, cancellationToken);
 
             var existingTracks = await _context.Tracks
@@ -313,17 +317,12 @@ public sealed class DirectLibrarySyncService
                     t.Title,
                     t.Artist != null ? t.Artist.Name : null,
                     t.DurationSeconds,
-                    t.ExactDurationMilliseconds))
+                    t.ExactDurationMilliseconds,
+                    t.CoverSource,
+                    t.FolderCoverSignature))
                 .ToListAsync(cancellationToken);
 
             var activeExistingCount = existingTracks.Count(t => t.MissingSince == null);
-            if (!confirmMissing && discovered.Count == 0 && activeExistingCount >= EmptyMountCircuitBreakerMinTracks)
-            {
-                run.MissingCircuitBreakerTripped = true;
-                throw new InvalidOperationException(
-                    $"安全熔断：直读目录扫描到 0 个音频文件，但数据库已有 {activeExistingCount} 首有效曲目。已中止缺失标记以防挂载盘掉线误伤曲库。");
-            }
-
             var discoveredByPath = discovered.ToDictionary(
                 f => f.RelativePath,
                 StringComparer.Ordinal);
@@ -338,13 +337,22 @@ public sealed class DirectLibrarySyncService
             var disappearedCandidates = existingTracks
                 .Where(t => !string.IsNullOrWhiteSpace(t.ExternalRelativePath) &&
                             !discoveredByPath.ContainsKey(t.ExternalRelativePath!) &&
-                            !unreadableDirectories.Any(directory =>
-                                t.ExternalRelativePath!.StartsWith(directory, StringComparison.Ordinal)))
+                            !IsUnreadable(t.ExternalRelativePath!))
                 .ToList();
+
+            // An ejected drive leaves an empty mount behind, whatever the size of the library.
+            var disappearedActive = disappearedCandidates.Where(t => t.MissingSince == null).ToList();
+            if (!confirmMissing && discovered.Count == 0 && disappearedActive.Count > 0)
+            {
+                TripMissingCircuitBreaker(disappearedActive);
+                throw new InvalidOperationException(
+                    $"安全熔断：直读目录扫描到 0 个音频文件，但数据库已有 {activeExistingCount} 首有效曲目。已中止缺失标记以防挂载盘掉线误伤曲库。");
+            }
             var reclaimedIds = new HashSet<Guid>();
             var coverUrlByHash = new Dictionary<string, string>(StringComparer.Ordinal);
             var folderCoverCache = new Dictionary<string, (byte[] Data, string ContentType)?>(StringComparer.Ordinal);
             var replacedCoverUrls = new HashSet<string>(StringComparer.Ordinal);
+            var replacedLyricsUrls = new HashSet<string>(StringComparer.Ordinal);
             var batchFiles = new List<DiscoveredAudioFile>(CommitBatchSize);
             var batchReclaimedIds = new List<Guid>();
             var batchAdded = 0;
@@ -357,12 +365,19 @@ public sealed class DirectLibrarySyncService
             {
                 if (existingByPath.TryGetValue(file.RelativePath, out var existing))
                 {
-                    var unchanged = !fullRescan &&
+                    var audioUnchanged = !fullRescan &&
                         (!_settings.ComputeSha256OnScan || existing.ContentSha256 != null) &&
                         existing.FileSizeBytes == file.SizeBytes &&
                         existing.ExternalFileModifiedAt == file.ModifiedAtUtc;
 
-                    if (unchanged)
+                    // Artwork files sit next to the audio, so the audio's own size and time never reveal them.
+                    var folderCoverStale = existing.CoverSource is not (ManualCover or EmbeddedCover) &&
+                        !string.Equals(
+                            existing.FolderCoverSignature,
+                            FolderCoverSignature(file),
+                            StringComparison.Ordinal);
+
+                    if (audioUnchanged && !folderCoverStale)
                     {
                         if (existing.MissingSince != null)
                         {
@@ -380,15 +395,27 @@ public sealed class DirectLibrarySyncService
 
                     var trackedExisting = await LoadTrackedTrackAsync(existing.Id, cancellationToken);
                     if (trackedExisting == null) return false;
-                    await UpdateExistingTrackFromFileAsync(
-                        trackedExisting,
-                        file,
-                        newAssetPaths,
-                        coverUrlByHash,
-                        folderCoverCache,
-                        replacedCoverUrls,
-                        overwriteMetadata,
-                        cancellationToken);
+                    var fileAssetPaths = new List<string>(2);
+                    try
+                    {
+                        await UpdateExistingTrackFromFileAsync(
+                            trackedExisting,
+                            file,
+                            fileAssetPaths,
+                            coverUrlByHash,
+                            folderCoverCache,
+                            replacedCoverUrls,
+                            replacedLyricsUrls,
+                            overwriteMetadata,
+                            coverOnly: audioUnchanged,
+                            cancellationToken);
+                        newAssetPaths.AddRange(fileAssetPaths);
+                    }
+                    catch
+                    {
+                        await DiscardAssetsAsync(fileAssetPaths);
+                        throw;
+                    }
                     if (trackedExisting.MissingSince != null)
                     {
                         trackedExisting.MissingSince = null;
@@ -412,12 +439,32 @@ public sealed class DirectLibrarySyncService
                     var movedTrack = await LoadTrackedTrackAsync(movedCandidate.Id, cancellationToken);
                     if (movedTrack == null) return false;
                     var wasMissing = movedTrack.MissingSince != null;
-                    await ApplyMetadataToTrackAsync(movedTrack, file, metadata, sha256, overwriteMetadata, cancellationToken);
+                    var fileAssetPaths = new List<string>(2);
+                    try
+                    {
+                        await ApplyExistingTrackUpdateAsync(
+                            movedTrack,
+                            file,
+                            metadata,
+                            sha256,
+                            fileAssetPaths,
+                            coverUrlByHash,
+                            folderCoverCache,
+                            replacedCoverUrls,
+                            replacedLyricsUrls,
+                            overwriteMetadata,
+                            coverOnly: false,
+                            cancellationToken);
+                        newAssetPaths.AddRange(fileAssetPaths);
+                    }
+                    catch
+                    {
+                        await DiscardAssetsAsync(fileAssetPaths);
+                        throw;
+                    }
                     movedTrack.ExternalRelativePath = file.RelativePath;
                     movedTrack.FilePath = BuildExternalTrackKey(file.RelativePath);
-                    movedTrack.ExternalFileModifiedAt = file.ModifiedAtUtc;
                     movedTrack.MissingSince = null;
-                    movedTrack.UpdatedAt = DateTime.UtcNow;
                     reclaimedIds.Add(movedTrack.Id);
                     batchReclaimedIds.Add(movedTrack.Id);
                     batchMoved++;
@@ -425,9 +472,27 @@ public sealed class DirectLibrarySyncService
                     return true;
                 }
 
-                await CreateNewTrackFromFileAsync(file, metadata, sha256, newAssetPaths, coverUrlByHash, folderCoverCache, cancellationToken);
+                var createdAssetPaths = new List<string>(2);
+                try
+                {
+                    await CreateNewTrackFromFileAsync(file, metadata, sha256, createdAssetPaths, coverUrlByHash, folderCoverCache, cancellationToken);
+                    newAssetPaths.AddRange(createdAssetPaths);
+                }
+                catch
+                {
+                    await DiscardAssetsAsync(createdAssetPaths);
+                    throw;
+                }
                 batchAdded++;
                 return true;
+            }
+
+            async Task DiscardAssetsAsync(List<string> paths)
+            {
+                // Later files must not reuse a cover that is about to be deleted.
+                foreach (var stale in coverUrlByHash.Where(pair => paths.Contains(pair.Value)).ToArray())
+                    coverUrlByHash.Remove(stale.Key);
+                await CompensateUnreferencedAssetsAsync(paths);
             }
 
             async Task CommitPendingBatchAsync()
@@ -442,10 +507,10 @@ public sealed class DirectLibrarySyncService
                     run.MovedTracks += batchMoved;
                     run.RestoredTracks += batchRestored;
                     _context.ChangeTracker.Clear();
-                    await EnqueueUnreferencedReplacedCoversAsync(replacedCoverUrls, cancellationToken);
+                    await EnqueueReplacedAssetsAsync(replacedCoverUrls, replacedLyricsUrls, cancellationToken);
                     await FlushRunProgressAsync(run, cancellationToken);
                 }
-                catch (DbUpdateException batchEx) when (batchFiles.Count > 1 && IsRowDataConstraintException(batchEx))
+                catch (DbUpdateException batchEx) when (IsRowDataConstraintException(batchEx))
                 {
                     _logger.LogWarning(
                         batchEx,
@@ -456,48 +521,61 @@ public sealed class DirectLibrarySyncService
                     newAssetPaths.Clear();
                     coverUrlByHash.Clear();
                     replacedCoverUrls.Clear();
+                    replacedLyricsUrls.Clear();
                     foreach (var reclaimedId in batchReclaimedIds)
                         reclaimedIds.Remove(reclaimedId);
 
-                    foreach (var singleFile in batchFiles)
+                    if (batchFiles.Count == 1)
                     {
-                        batchAdded = 0;
-                        batchUpdated = 0;
-                        batchMoved = 0;
-                        batchRestored = 0;
-                        batchReclaimedIds.Clear();
-                        try
+                        RecordFileFailure(batchFiles[0], batchEx);
+                        _logger.LogWarning(
+                            batchEx,
+                            "Failed to persist direct-library file {RelativePath}",
+                            batchFiles[0].RelativePath);
+                    }
+                    else
+                    {
+                        foreach (var singleFile in batchFiles)
                         {
-                            var mutated = await ProcessDiscoveredFileAsync(singleFile);
-                            if (mutated)
+                            batchAdded = 0;
+                            batchUpdated = 0;
+                            batchMoved = 0;
+                            batchRestored = 0;
+                            batchReclaimedIds.Clear();
+                            try
                             {
-                                await SaveBatchWithConcurrencyResolutionAsync(newAssetPaths, overwriteMetadata, cancellationToken);
-                                run.AddedTracks += batchAdded;
-                                run.UpdatedTracks += batchUpdated;
-                                run.MovedTracks += batchMoved;
-                                run.RestoredTracks += batchRestored;
-                                _context.ChangeTracker.Clear();
-                                await EnqueueUnreferencedReplacedCoversAsync(replacedCoverUrls, cancellationToken);
+                                var mutated = await ProcessDiscoveredFileAsync(singleFile);
+                                if (mutated)
+                                {
+                                    await SaveBatchWithConcurrencyResolutionAsync(newAssetPaths, overwriteMetadata, cancellationToken);
+                                    run.AddedTracks += batchAdded;
+                                    run.UpdatedTracks += batchUpdated;
+                                    run.MovedTracks += batchMoved;
+                                    run.RestoredTracks += batchRestored;
+                                    _context.ChangeTracker.Clear();
+                                    await EnqueueReplacedAssetsAsync(replacedCoverUrls, replacedLyricsUrls, cancellationToken);
+                                }
                             }
-                        }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                        {
-                            throw;
-                        }
-                        catch (Exception singleEx)
-                        {
-                            _context.ChangeTracker.Clear();
-                            await CompensateUnreferencedAssetsAsync(newAssetPaths);
-                            newAssetPaths.Clear();
-                            coverUrlByHash.Clear();
-                            replacedCoverUrls.Clear();
-                            foreach (var reclaimedId in batchReclaimedIds)
-                                reclaimedIds.Remove(reclaimedId);
-                            RecordFileFailure(singleFile, singleEx);
-                            _logger.LogWarning(
-                                singleEx,
-                                "Failed to persist direct-library file {RelativePath}",
-                                singleFile.RelativePath);
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (Exception singleEx)
+                            {
+                                _context.ChangeTracker.Clear();
+                                await CompensateUnreferencedAssetsAsync(newAssetPaths);
+                                newAssetPaths.Clear();
+                                coverUrlByHash.Clear();
+                                replacedCoverUrls.Clear();
+                                replacedLyricsUrls.Clear();
+                                foreach (var reclaimedId in batchReclaimedIds)
+                                    reclaimedIds.Remove(reclaimedId);
+                                RecordFileFailure(singleFile, singleEx);
+                                _logger.LogWarning(
+                                    singleEx,
+                                    "Failed to persist direct-library file {RelativePath}",
+                                    singleFile.RelativePath);
+                            }
                         }
                     }
 
@@ -551,15 +629,19 @@ public sealed class DirectLibrarySyncService
                 await CommitPendingBatchAsync();
             }
 
-            var newlyMissingIds = disappearedCandidates
-                .Where(track => track.MissingSince == null && !reclaimedIds.Contains(track.Id))
-                .Select(track => track.Id)
-                .ToArray();
+            // Runs before the circuit breaker below, which must not leave committed files ungrouped.
+            await RegroupUntaggedAlbumsAsync(cancellationToken);
+            await PruneReleasedCatalogAsync(cancellationToken);
+
+            var newlyMissingTracks = disappearedActive
+                .Where(track => !reclaimedIds.Contains(track.Id))
+                .ToList();
+            var newlyMissingIds = newlyMissingTracks.Select(track => track.Id).ToArray();
             var newlyMissing = newlyMissingIds.Length;
             if (!confirmMissing && activeExistingCount >= _settings.MissingCircuitBreakerMinTracks &&
                 newlyMissing * 100L >= (long)activeExistingCount * _settings.MissingCircuitBreakerPercent)
             {
-                run.MissingCircuitBreakerTripped = true;
+                TripMissingCircuitBreaker(newlyMissingTracks);
                 throw new InvalidOperationException(
                     $"安全熔断：{activeExistingCount} 首有效曲目中有 {newlyMissing} 首将标记为缺失。请检查挂载目录后重试。");
             }
@@ -588,8 +670,8 @@ public sealed class DirectLibrarySyncService
             SaveScanFacts(finalRun);
             finalRun.FailureDetailsJson = SerializeFailures();
             finalRun.Status = LibrarySyncStatus.Completed;
-            if (unreadableDirectories.Count != 0)
-                finalRun.ErrorSummary = "部分目录无法读取，已保留这些目录中曲目的原状态。";
+            if (unreadablePaths.Count != 0)
+                finalRun.ErrorSummary = "部分文件或目录无法读取，已保留其中曲目的原状态。";
             finalRun.CompletedAt = DateTime.UtcNow;
             await SaveBatchWithConcurrencyResolutionAsync(newAssetPaths, overwriteMetadata, cancellationToken);
             run = finalRun;
@@ -660,8 +742,25 @@ public sealed class DirectLibrarySyncService
             target.IgnoredFiles = run.IgnoredFiles;
             target.FailedFiles = run.FailedFiles;
             target.FailureDetailsJson = SerializeFailures();
+            target.IgnoredDetailsJson = ignored.Serialize();
             target.MissingCircuitBreakerTripped = run.MissingCircuitBreakerTripped;
+            target.PendingMissingTracks = run.PendingMissingTracks;
+            target.PendingMissingPathsJson = run.PendingMissingPathsJson;
         }
+
+        void TripMissingCircuitBreaker(List<ExistingTrackSnapshot> tracks)
+        {
+            run.MissingCircuitBreakerTripped = true;
+            run.PendingMissingTracks = tracks.Count;
+            run.PendingMissingPathsJson = JsonSerializer.Serialize(tracks
+                .Select(track => track.ExternalRelativePath!)
+                .Order(StringComparer.Ordinal)
+                .Take(MaximumPendingMissingPaths));
+        }
+
+        bool IsUnreadable(string relativePath) => unreadablePaths.Any(path =>
+            relativePath.StartsWith(path, StringComparison.Ordinal) &&
+            (relativePath.Length == path.Length || relativePath[path.Length] == '/'));
 
         void RecordFileFailure(DiscoveredAudioFile file, Exception exception)
         {
@@ -678,22 +777,22 @@ public sealed class DirectLibrarySyncService
             failures.Add(new(file.RelativePath, reason));
         }
 
-        void RecordDirectoryFailure(string relativeDirectory, Exception exception)
+        void RecordUnreadablePath(string relativePath, Exception exception)
         {
-            unreadableDirectories.Add(relativeDirectory.TrimEnd('/') + "/");
+            unreadablePaths.Add(relativePath);
             run.FailedFiles++;
             _logger.LogWarning(
                 exception,
-                "Skipped unreadable direct-library directory {RelativeDirectory}",
-                relativeDirectory);
+                "Skipped unreadable direct-library path {RelativePath}",
+                relativePath);
             if (failures.Count >= MaximumFailureDetails) return;
             var reason = exception switch
             {
-                UnauthorizedAccessException => "目录无读取权限",
-                DirectoryNotFoundException => "扫描期间目录已移走或删除",
-                _ => "目录读取失败"
+                UnauthorizedAccessException => "无读取权限",
+                FileNotFoundException or DirectoryNotFoundException => "扫描期间已移走或删除",
+                _ => "读取失败"
             };
-            failures.Add(new(relativeDirectory, reason));
+            failures.Add(new(relativePath, reason));
         }
     }
 
@@ -702,12 +801,17 @@ public sealed class DirectLibrarySyncService
         bool overwriteMetadata,
         CancellationToken cancellationToken)
     {
+        var revertedAssetPaths = new List<string>();
         for (var attempt = 0; ; attempt++)
         {
             try
             {
                 await _context.SaveChangesAsync(cancellationToken);
                 uncommittedAssetPaths.Clear();
+                if (revertedAssetPaths.Count > 0)
+                {
+                    await CompensateUnreferencedAssetsAsync(revertedAssetPaths);
+                }
                 return;
             }
             catch (DbUpdateConcurrencyException ex) when (attempt < MaxConcurrencyRetries)
@@ -720,12 +824,21 @@ public sealed class DirectLibrarySyncService
                     var dbValues = await entry.GetDatabaseValuesAsync(cancellationToken);
                     if (dbValues == null)
                     {
+                        if (!string.IsNullOrWhiteSpace(track.CoverUrl) && uncommittedAssetPaths.Contains(track.CoverUrl))
+                            revertedAssetPaths.Add(track.CoverUrl);
+                        if (!string.IsNullOrWhiteSpace(track.LyricsUrl) && uncommittedAssetPaths.Contains(track.LyricsUrl))
+                            revertedAssetPaths.Add(track.LyricsUrl);
                         entry.State = EntityState.Detached;
                         continue;
                     }
 
                     var dbMetadataLocked = dbValues.GetValue<bool>(nameof(Track.MetadataLocked));
                     entry.OriginalValues.SetValues(dbValues);
+
+                    // An administrator may upload a cover while its file is being scanned.
+                    var dbCoverSource = dbValues.GetValue<string?>(nameof(Track.CoverSource));
+                    if (dbCoverSource == ManualCover && !overwriteMetadata)
+                        KeepDatabaseCover();
 
                     if (dbMetadataLocked && !overwriteMetadata)
                     {
@@ -736,14 +849,18 @@ public sealed class DirectLibrarySyncService
                         track.Album = null;
                         track.MetadataLocked = true;
 
-                        var dbCover = dbValues.GetValue<string?>(nameof(Track.CoverUrl));
-                        if (!string.IsNullOrWhiteSpace(dbCover))
-                            track.CoverUrl = dbCover;
+                        KeepDatabaseCover();
 
                         var dbLyrics = dbValues.GetValue<string?>(nameof(Track.LyricsUrl));
                         var dbLyricsSource = dbValues.GetValue<string?>(nameof(Track.LyricsSource));
                         if (!string.IsNullOrWhiteSpace(dbLyrics) || string.Equals(dbLyricsSource, "manual", StringComparison.Ordinal))
                         {
+                            if (!string.IsNullOrWhiteSpace(track.LyricsUrl) &&
+                                !string.Equals(track.LyricsUrl, dbLyrics, StringComparison.Ordinal) &&
+                                uncommittedAssetPaths.Contains(track.LyricsUrl))
+                            {
+                                revertedAssetPaths.Add(track.LyricsUrl);
+                            }
                             track.LyricsUrl = dbLyrics;
                             track.LyricsSource = dbLyricsSource;
                             track.LyricsFormat = dbValues.GetValue<string?>(nameof(Track.LyricsFormat));
@@ -753,6 +870,21 @@ public sealed class DirectLibrarySyncService
                     else if (overwriteMetadata)
                     {
                         track.MetadataLocked = false;
+                    }
+
+                    void KeepDatabaseCover()
+                    {
+                        var dbCover = dbValues.GetValue<string?>(nameof(Track.CoverUrl));
+                        if (string.IsNullOrWhiteSpace(dbCover)) return;
+                        if (!string.IsNullOrWhiteSpace(track.CoverUrl) &&
+                            !string.Equals(track.CoverUrl, dbCover, StringComparison.Ordinal) &&
+                            uncommittedAssetPaths.Contains(track.CoverUrl))
+                        {
+                            revertedAssetPaths.Add(track.CoverUrl);
+                        }
+                        track.CoverUrl = dbCover;
+                        track.CoverSource = dbCoverSource;
+                        track.FolderCoverSignature = dbValues.GetValue<string?>(nameof(Track.FolderCoverSignature));
                     }
                 }
             }
@@ -819,13 +951,16 @@ public sealed class DirectLibrarySyncService
         name.StartsWith("._", StringComparison.Ordinal) ||
         name.StartsWith('.');
 
-    private (List<DiscoveredAudioFile> Files, int IgnoredCount) EnumerateAudioFiles(
+    private List<DiscoveredAudioFile> EnumerateAudioFiles(
         string rootPath,
-        Action<string, Exception> onDirectoryError,
+        Action<string, Exception> onUnreadable,
+        IgnoredFileTally ignored,
         CancellationToken cancellationToken)
     {
         var files = new List<DiscoveredAudioFile>();
-        var ignoredCount = 0;
+        var folderCovers = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        string RelativePathOf(FileSystemInfo entry) => Path.GetRelativePath(rootPath, entry.FullName)
+            .Replace(Path.DirectorySeparatorChar, '/');
         var stack = new Stack<DirectoryInfo>();
         stack.Push(new DirectoryInfo(rootPath));
 
@@ -839,20 +974,31 @@ public sealed class DirectLibrarySyncService
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or DirectoryNotFoundException or IOException)
             {
-                var relativeDir = Path.GetRelativePath(rootPath, directory.FullName)
-                    .Replace(Path.DirectorySeparatorChar, '/');
+                var relativeDir = RelativePathOf(directory);
                 if (relativeDir == ".")
                     throw;
-                onDirectoryError(relativeDir, ex);
+                onUnreadable(relativeDir, ex);
                 continue;
             }
 
             foreach (var entry in entries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (MusicImportPathPolicy.IsReparsePoint(entry))
+                bool isReparsePoint;
+                try
                 {
-                    ignoredCount++;
+                    isReparsePoint = MusicImportPathPolicy.IsReparsePoint(entry);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Could be a file or a whole folder; either way its tracks must not count as gone.
+                    onUnreadable(RelativePathOf(entry), ex);
+                    continue;
+                }
+
+                if (isReparsePoint)
+                {
+                    ignored.Add(IgnoredFileTally.SymbolicLink, RelativePathOf(entry));
                     continue;
                 }
 
@@ -860,7 +1006,7 @@ public sealed class DirectLibrarySyncService
                 {
                     if (ShouldIgnoreDirectoryName(childDir.Name))
                     {
-                        ignoredCount++;
+                        ignored.Add(IgnoredFileTally.Hidden, RelativePathOf(entry));
                         continue;
                     }
                     stack.Push(childDir);
@@ -872,23 +1018,43 @@ public sealed class DirectLibrarySyncService
 
                 if (ShouldIgnoreFileName(file.Name))
                 {
-                    ignoredCount++;
+                    ignored.Add(IgnoredFileTally.Hidden, RelativePathOf(entry));
                     continue;
                 }
 
-                var relativePath = Path.GetRelativePath(rootPath, file.FullName)
-                    .Replace(Path.DirectorySeparatorChar, '/');
+                long fileLength;
+                DateTime lastWriteTimeUtc;
+                try
+                {
+                    fileLength = file.Length;
+                    lastWriteTimeUtc = file.LastWriteTimeUtc;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    onUnreadable(RelativePathOf(entry), ex);
+                    continue;
+                }
+
+                var relativePath = RelativePathOf(entry);
+                if (IsFolderCoverCandidate(file.Name, fileLength))
+                {
+                    if (!folderCovers.TryGetValue(directory.FullName, out var covers))
+                        folderCovers[directory.FullName] = covers = [];
+                    covers.Add($"{file.Name}|{fileLength}|{lastWriteTimeUtc.Ticks}");
+                }
                 try
                 {
                     AudioFilePolicy.ValidateCandidate(
                         relativePath,
-                        file.Length,
+                        fileLength,
                         _settings.MaximumFileBytes,
                         _settings.MaximumRelativePathLength);
                 }
                 catch (Exception ex) when (ex is ArgumentException or DomainValidationException)
                 {
-                    ignoredCount++;
+                    ignored.Add(
+                        IgnoredFileTally.Classify(file.Name, fileLength, _settings.MaximumFileBytes),
+                        relativePath);
                     continue;
                 }
 
@@ -897,18 +1063,29 @@ public sealed class DirectLibrarySyncService
                     relativePath,
                     file.Name,
                     file.Extension.ToLowerInvariant(),
-                    file.Length,
-                    MusicImportScanner.NormalizeDatabaseTimestamp(file.LastWriteTimeUtc)));
+                    fileLength,
+                    MusicImportScanner.NormalizeDatabaseTimestamp(lastWriteTimeUtc)));
             }
         }
 
         files.Sort((a, b) => string.Compare(a.RelativePath, b.RelativePath, StringComparison.Ordinal));
-        return (files, ignoredCount);
+        _folderCoverSignatures = folderCovers.ToDictionary(
+            pair => pair.Key,
+            pair => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+                string.Join('\n', pair.Value.Order(StringComparer.Ordinal))))),
+            StringComparer.Ordinal);
+        return files;
     }
+
+    private string? FolderCoverSignature(DiscoveredAudioFile file) =>
+        Path.GetDirectoryName(file.FullPath) is { } directory
+            ? _folderCoverSignatures.GetValueOrDefault(directory)
+            : null;
 
     private async Task<(AudioMetadata Metadata, byte[]? Sha256)> ReadFileFactsAsync(
         DiscoveredAudioFile file,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool skipHash = false)
     {
         await using var stream = new FileStream(
             file.FullPath,
@@ -919,7 +1096,7 @@ public sealed class DirectLibrarySyncService
             FileOptions.Asynchronous | FileOptions.SequentialScan);
 
         byte[]? sha256 = null;
-        if (_settings.ComputeSha256OnScan)
+        if (_settings.ComputeSha256OnScan && !skipHash)
         {
             sha256 = await SHA256.HashDataAsync(stream, cancellationToken);
             stream.Position = 0;
@@ -985,11 +1162,12 @@ public sealed class DirectLibrarySyncService
         }
     }
 
-    private async Task EnqueueUnreferencedReplacedCoversAsync(
+    private async Task EnqueueReplacedAssetsAsync(
         HashSet<string> replacedCoverUrls,
+        HashSet<string> replacedLyricsUrls,
         CancellationToken cancellationToken)
     {
-        if (replacedCoverUrls.Count == 0)
+        if (replacedCoverUrls.Count == 0 && replacedLyricsUrls.Count == 0)
             return;
 
         var enqueuedAny = false;
@@ -1003,7 +1181,19 @@ public sealed class DirectLibrarySyncService
             }
         }
 
+        foreach (var oldLyricsUrl in replacedLyricsUrls)
+        {
+            var stillReferenced = await _context.Tracks
+                .AsNoTracking()
+                .AnyAsync(t => t.LyricsUrl == oldLyricsUrl, cancellationToken);
+            if (!stillReferenced && _deletionQueue.TryEnqueue(oldLyricsUrl))
+            {
+                enqueuedAny = true;
+            }
+        }
+
         replacedCoverUrls.Clear();
+        replacedLyricsUrls.Clear();
         if (enqueuedAny)
         {
             await _context.SaveChangesAsync(cancellationToken);
@@ -1018,20 +1208,62 @@ public sealed class DirectLibrarySyncService
         Dictionary<string, string> coverUrlByHash,
         Dictionary<string, (byte[] Data, string ContentType)?> folderCoverCache,
         HashSet<string> replacedCoverUrls,
+        HashSet<string> replacedLyricsUrls,
         bool overwriteMetadata,
+        bool coverOnly,
         CancellationToken cancellationToken)
     {
-        var (metadata, sha256) = await ReadFileFactsAsync(file, cancellationToken);
+        var (metadata, sha256) = await ReadFileFactsAsync(file, cancellationToken, skipHash: coverOnly);
+        await ApplyExistingTrackUpdateAsync(
+            track,
+            file,
+            metadata,
+            sha256,
+            newAssetPaths,
+            coverUrlByHash,
+            folderCoverCache,
+            replacedCoverUrls,
+            replacedLyricsUrls,
+            overwriteMetadata,
+            coverOnly,
+            cancellationToken);
+    }
+
+    private async Task ApplyExistingTrackUpdateAsync(
+        Track track,
+        DiscoveredAudioFile file,
+        AudioMetadata metadata,
+        byte[]? sha256,
+        List<string> newAssetPaths,
+        Dictionary<string, string> coverUrlByHash,
+        Dictionary<string, (byte[] Data, string ContentType)?> folderCoverCache,
+        HashSet<string> replacedCoverUrls,
+        HashSet<string> replacedLyricsUrls,
+        bool overwriteMetadata,
+        bool coverOnly,
+        CancellationToken cancellationToken)
+    {
         var fileChanged = track.FileSizeBytes != file.SizeBytes ||
             track.ExternalFileModifiedAt != file.ModifiedAtUtc;
 
-        var (coverData, coverContentType) = ResolveCoverData(file, metadata, folderCoverCache);
+        var (coverData, coverContentType, coverSource) = ResolveCoverData(file, metadata, folderCoverCache);
         var hasCover = coverData != null && coverContentType != null;
-        var shouldWriteCover = hasCover && (track.CoverUrl == null || overwriteMetadata);
-        var hasEmbeddedLyrics = !string.IsNullOrWhiteSpace(metadata.TimedLyrics);
+        var folderCoverSignature = FolderCoverSignature(file);
+        var folderCoverChanged = coverSource == FolderCover && track.CoverSource == FolderCover &&
+            !string.Equals(track.FolderCoverSignature, folderCoverSignature, StringComparison.Ordinal);
+        var shouldRefreshCover = overwriteMetadata ||
+            ((fileChanged || folderCoverChanged) && !track.MetadataLocked && track.CoverSource != ManualCover);
+        var shouldWriteCover = hasCover && (track.CoverUrl == null || shouldRefreshCover);
+        var embeddedLyricsText = !string.IsNullOrWhiteSpace(metadata.TimedLyrics)
+            ? metadata.TimedLyrics
+            : metadata.PlainLyrics;
+        var embeddedLyricsFormat = !string.IsNullOrWhiteSpace(metadata.TimedLyrics)
+            ? "synced"
+            : (!string.IsNullOrWhiteSpace(metadata.PlainLyrics) ? "plain" : null);
+        var hasEmbeddedLyrics = embeddedLyricsText != null;
         var isProtectedLyrics = track.LyricsInstrumental ||
             string.Equals(track.LyricsSource, "manual", StringComparison.Ordinal);
-        var shouldWriteLyrics = hasEmbeddedLyrics && !isProtectedLyrics &&
+        var shouldWriteLyrics = !coverOnly && hasEmbeddedLyrics && !isProtectedLyrics &&
             (track.LyricsUrl == null ||
              overwriteMetadata ||
              (fileChanged && string.Equals(track.LyricsSource, "embedded", StringComparison.Ordinal)));
@@ -1057,8 +1289,9 @@ public sealed class DirectLibrarySyncService
                     track.Id,
                     writeCoverBytes ? coverData : null,
                     writeCoverBytes ? coverContentType : null,
-                    shouldWriteLyrics ? metadata.TimedLyrics : null,
-                    cancellationToken);
+                    shouldWriteLyrics ? embeddedLyricsText : null,
+                    cancellationToken,
+                    allowPlainLyrics: true);
                 newAssetPaths.AddRange(writtenAssets.NewObjectPaths);
                 if (writeCoverBytes && writtenAssets.CoverUrl != null)
                 {
@@ -1068,17 +1301,18 @@ public sealed class DirectLibrarySyncService
             }
         }
 
-        await ApplyMetadataToTrackAsync(track, file, metadata, sha256, overwriteMetadata, cancellationToken);
+        if (!coverOnly)
+            await ApplyMetadataToTrackAsync(track, file, metadata, sha256, overwriteMetadata, cancellationToken);
 
         if (shouldWriteLyrics && writtenAssets?.LyricsUrl != null)
         {
             var oldLyricsUrl = track.LyricsUrl;
             track.LyricsUrl = writtenAssets.LyricsUrl;
             track.LyricsSource = "embedded";
-            track.LyricsFormat = "synced";
+            track.LyricsFormat = embeddedLyricsFormat ?? "synced";
             track.LyricsInstrumental = false;
             if (oldLyricsUrl != null && !string.Equals(oldLyricsUrl, writtenAssets.LyricsUrl, StringComparison.Ordinal))
-                _deletionQueue.TryEnqueue(oldLyricsUrl);
+                replacedLyricsUrls.Add(oldLyricsUrl);
         }
 
         if (shouldWriteCover && resolvedCoverUrl != null)
@@ -1087,7 +1321,7 @@ public sealed class DirectLibrarySyncService
             track.CoverUrl = resolvedCoverUrl;
             if (track.Album != null &&
                 (track.Album.CoverUrl == null ||
-                 (overwriteMetadata && oldCoverUrl != null &&
+                 (shouldRefreshCover && oldCoverUrl != null &&
                   string.Equals(track.Album.CoverUrl, oldCoverUrl, StringComparison.Ordinal))))
             {
                 track.Album.CoverUrl = resolvedCoverUrl;
@@ -1095,6 +1329,12 @@ public sealed class DirectLibrarySyncService
             if (oldCoverUrl != null && !string.Equals(oldCoverUrl, resolvedCoverUrl, StringComparison.Ordinal))
                 replacedCoverUrls.Add(oldCoverUrl);
         }
+
+        if (hasCover && (track.CoverSource == null || (shouldWriteCover && resolvedCoverUrl != null)))
+            track.CoverSource = coverSource;
+        track.FolderCoverSignature = track.CoverSource is ManualCover or EmbeddedCover
+            ? null
+            : folderCoverSignature;
 
         if (track.Album != null && track.Album.CoverUrl == null && track.CoverUrl != null)
             track.Album.CoverUrl = track.CoverUrl;
@@ -1113,7 +1353,7 @@ public sealed class DirectLibrarySyncService
         CancellationToken cancellationToken)
     {
         var trackId = Guid.NewGuid();
-        var (coverData, coverContentType) = ResolveCoverData(file, metadata, folderCoverCache);
+        var (coverData, coverContentType, coverSource) = ResolveCoverData(file, metadata, folderCoverCache);
         var hasCover = coverData != null && coverContentType != null;
         string? resolvedCoverUrl = null;
         string? coverCacheKey = null;
@@ -1123,6 +1363,13 @@ public sealed class DirectLibrarySyncService
             coverUrlByHash.TryGetValue(coverCacheKey, out resolvedCoverUrl);
         }
 
+        var embeddedLyricsText = !string.IsNullOrWhiteSpace(metadata.TimedLyrics)
+            ? metadata.TimedLyrics
+            : metadata.PlainLyrics;
+        var embeddedLyricsFormat = !string.IsNullOrWhiteSpace(metadata.TimedLyrics)
+            ? "synced"
+            : (!string.IsNullOrWhiteSpace(metadata.PlainLyrics) ? "plain" : null);
+
         // Write embedded assets BEFORE creating Artist/Album/Track entities so a storage error
         // never leaves orphan entities attached to DbContext.
         var writeCoverBytes = hasCover && resolvedCoverUrl == null;
@@ -1130,8 +1377,9 @@ public sealed class DirectLibrarySyncService
             trackId,
             writeCoverBytes ? coverData : null,
             writeCoverBytes ? coverContentType : null,
-            metadata.TimedLyrics,
-            cancellationToken);
+            embeddedLyricsText,
+            cancellationToken,
+            allowPlainLyrics: true);
 
         newAssetPaths.AddRange(assets.NewObjectPaths);
         if (writeCoverBytes && assets.CoverUrl != null)
@@ -1181,9 +1429,12 @@ public sealed class DirectLibrarySyncService
             Album = album,
             AlbumId = album?.Id,
             CoverUrl = resolvedCoverUrl,
+            CoverSource = resolvedCoverUrl == null ? null : coverSource,
+            FolderCoverSignature = coverSource == EmbeddedCover ? null : FolderCoverSignature(file),
+            AlbumArtistTagged = !string.IsNullOrWhiteSpace(metadata.AlbumArtist),
             LyricsUrl = assets.LyricsUrl,
             LyricsSource = assets.LyricsUrl == null ? null : "embedded",
-            LyricsFormat = assets.LyricsUrl == null ? null : "synced"
+            LyricsFormat = assets.LyricsUrl == null ? null : (embeddedLyricsFormat ?? "synced")
         };
 
         if (album != null && album.CoverUrl == null && resolvedCoverUrl != null)
@@ -1196,7 +1447,7 @@ public sealed class DirectLibrarySyncService
 
     private const int MaxFolderCoverCacheEntries = 4;
 
-    private static (byte[]? Data, string? ContentType) ResolveCoverData(
+    private static (byte[]? Data, string? ContentType, string? Source) ResolveCoverData(
         DiscoveredAudioFile file,
         AudioMetadata metadata,
         Dictionary<string, (byte[] Data, string ContentType)?> folderCoverCache)
@@ -1206,12 +1457,12 @@ public sealed class DirectLibrarySyncService
                 metadata.CoverContentType,
                 out var embeddedContentType))
         {
-            return (metadata.CoverData, embeddedContentType);
+            return (metadata.CoverData, embeddedContentType, EmbeddedCover);
         }
 
         var directory = Path.GetDirectoryName(file.FullPath);
         if (string.IsNullOrEmpty(directory))
-            return (null, null);
+            return (null, null, null);
 
         if (!folderCoverCache.TryGetValue(directory, out var folderCover))
         {
@@ -1224,9 +1475,16 @@ public sealed class DirectLibrarySyncService
         }
 
         return folderCover.HasValue
-            ? (folderCover.Value.Data, folderCover.Value.ContentType)
-            : (null, null);
+            ? (folderCover.Value.Data, folderCover.Value.ContentType, FolderCover)
+            : (null, null, null);
     }
+
+    private static bool IsFolderCoverCandidate(string fileName, long length) =>
+        length is > 0 and <= EmbeddedTrackAssetWriter.MaxCoverBytes &&
+        FolderCoverBaseNames.Contains(
+            Path.GetFileNameWithoutExtension(fileName).Normalize(System.Text.NormalizationForm.FormC),
+            StringComparer.OrdinalIgnoreCase) &&
+        FolderCoverExtensions.Contains(Path.GetExtension(fileName), StringComparer.OrdinalIgnoreCase);
 
     private static (byte[] Data, string ContentType)? TryReadFolderCover(string directoryPath)
     {
@@ -1291,8 +1549,11 @@ public sealed class DirectLibrarySyncService
         bool overwriteMetadata,
         CancellationToken cancellationToken)
     {
+        track.AlbumArtistTagged = !string.IsNullOrWhiteSpace(metadata.AlbumArtist);
         if (!track.MetadataLocked || overwriteMetadata)
         {
+            if (track.AlbumId is { } previousAlbumId) _releasedAlbumIds.Add(previousAlbumId);
+            if (track.ArtistId is { } previousArtistId) _releasedArtistIds.Add(previousArtistId);
             var artist = await GetOrCreateArtistAsync(metadata.Artist, cancellationToken);
             var albumArtist = !string.IsNullOrWhiteSpace(metadata.AlbumArtist)
                 ? await GetOrCreateArtistAsync(metadata.AlbumArtist, cancellationToken)
@@ -1450,9 +1711,9 @@ public sealed class DirectLibrarySyncService
 
     private static string Truncate(string value, int maxLength)
     {
-        var sanitized = value.Contains('\0', StringComparison.Ordinal)
+        var sanitized = (value.Contains('\0', StringComparison.Ordinal)
             ? value.Replace("\0", string.Empty, StringComparison.Ordinal)
-            : value;
+            : value).Normalize(System.Text.NormalizationForm.FormC);
         return sanitized.Length <= maxLength ? sanitized : sanitized[..maxLength];
     }
 
@@ -1461,7 +1722,7 @@ public sealed class DirectLibrarySyncService
         if (string.IsNullOrWhiteSpace(value)) return null;
         var trimmed = (value.Contains('\0', StringComparison.Ordinal)
             ? value.Replace("\0", string.Empty, StringComparison.Ordinal)
-            : value).Trim();
+            : value).Trim().Normalize(System.Text.NormalizationForm.FormC);
         if (trimmed.Length == 0) return null;
         return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
@@ -1488,7 +1749,14 @@ public sealed class DirectLibrarySyncService
             : [],
         run.OverwriteMetadata,
         run.ForceMissing,
-        run.MissingCircuitBreakerTripped);
+        run.MissingCircuitBreakerTripped,
+        run.IgnoredDetailsJson is { } ignoredJson
+            ? JsonSerializer.Deserialize<LibrarySyncIgnoredGroupDto[]>(ignoredJson)
+            : [],
+        run.PendingMissingTracks,
+        run.PendingMissingPathsJson is { } pendingJson
+            ? JsonSerializer.Deserialize<string[]>(pendingJson)
+            : []);
 
     private sealed record DiscoveredAudioFile(
         string FullPath,
@@ -1508,5 +1776,7 @@ public sealed class DirectLibrarySyncService
         string Title,
         string? ArtistName,
         int DurationSeconds,
-        long? ExactDurationMilliseconds);
+        long? ExactDurationMilliseconds,
+        string? CoverSource,
+        string? FolderCoverSignature);
 }

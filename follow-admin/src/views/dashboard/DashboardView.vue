@@ -42,24 +42,16 @@
       </button>
     </section>
 
-    <section v-if="capabilities.direct" class="glass-workspace tasks-panel">
+    <section v-if="capabilities.direct" class="glass-workspace tasks-panel direct-sync-panel">
       <div class="panel-heading">
         <div>
           <h2>{{ syncStatus?.sourceAlias ?? capabilities.directLibraryAlias ?? '直读目录' }}</h2>
-          <p v-if="syncStatus">
-            {{ syncStatus.sourceAvailable ? '目录可读' : '目录不可读' }}
-            · {{ syncStatus.totalDirectTracks }} 首，{{ syncStatus.missingTracks }} 首缺失
-          </p>
-          <p v-if="syncStatus?.latestRun">
-            最近同步 {{ formatDateTime(syncStatus.latestRun.createdAt, 'medium') }}
-            · {{ syncLabels[syncStatus.latestRun.status] ?? syncStatus.latestRun.status }}
-          </p>
-          <p v-else-if="syncStatus">暂无同步记录</p>
         </div>
-        <div>
+        <div class="direct-sync-actions">
           <el-button
             type="primary"
-            :disabled="!syncStatus?.sourceAvailable || syncStatus.isRunning || syncStatus.latestRun?.status === 'queued' || syncing"
+            :loading="syncing"
+            :disabled="!syncStatus || sourceState === 'unavailable' || syncStatus.isRunning || syncStatus.latestRun?.status === 'queued' || syncing"
             @click="sync"
           >
             增量同步
@@ -67,8 +59,50 @@
           <el-button @click="router.push({ name: 'LibrarySync' })">查看同步记录</el-button>
         </div>
       </div>
+
+      <div v-if="syncStatus" class="direct-sync-body">
+        <div class="direct-sync-metrics">
+          <el-tag :type="syncStatus.sourceAvailable ? 'success' : 'danger'" size="small">
+            {{ sourceStateLabels[sourceState] }}
+          </el-tag>
+          <span>
+            共索引 {{ syncStatus.totalDirectTracks.toLocaleString('zh-CN') }} 首
+            （正常 {{ Math.max(0, syncStatus.totalDirectTracks - syncStatus.missingTracks).toLocaleString('zh-CN') }} 首
+            <template v-if="syncStatus.missingTracks > 0">
+              ·
+              <el-button
+                link
+                type="warning"
+                class="missing-count-link"
+                @click="router.push({ name: 'Tracks', query: { missing: 'only' } })"
+              >
+                缺失 {{ syncStatus.missingTracks.toLocaleString('zh-CN') }} 首
+              </el-button>
+            </template>
+            <template v-else>· 缺失 0 首</template>）
+          </span>
+        </div>
+        <p class="direct-sync-run-meta">
+          <template v-if="syncStatus.latestRun">
+            最近同步：{{ formatDateTime(syncStatus.latestRun.createdAt, 'medium') }}
+            · {{ syncLabels[syncStatus.latestRun.status] ?? syncStatus.latestRun.status }}
+          </template>
+          <template v-else>暂无同步记录</template>
+        </p>
+      </div>
+
       <div
-        v-if="syncStatus?.latestRun?.missingCircuitBreakerTripped"
+        v-if="syncStatus && !syncStatus.sourceAvailable"
+        class="dashboard-notice"
+        role="alert"
+      >
+        <span>{{ sourceState === 'empty'
+          ? '音乐目录是空的，外置硬盘可能未连接。曲目不会被标记为缺失，重新连接后即可恢复播放。'
+          : '直读音乐目录当前不可访问，请检查宿主机挂载路径或外置硬盘连接状态。' }}</span>
+        <el-button link type="danger" @click="loadSync">重新检查</el-button>
+      </div>
+      <div
+        v-else-if="syncStatus?.latestRun?.missingCircuitBreakerTripped"
         class="dashboard-notice dashboard-notice--warning"
         role="alert"
       >
@@ -180,6 +214,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { isAxiosError } from 'axios'
+import { ElMessage } from 'element-plus'
 import { useCapabilitiesStore } from '@/stores/capabilities'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { useRouter } from 'vue-router'
@@ -199,6 +235,7 @@ import { formatDateTime } from '@/utils/formatters'
 import { musicImportBatchStatusLabels, musicImportBatchStatusTones } from '@/types/musicImport'
 import type { MusicImportBatchStatus, MusicImportBatchSummary } from '@/types/musicImport'
 import type { DashboardStats } from '@/types/music'
+import { sourceStateLabels, sourceStateOf } from '@/utils/librarySync'
 
 const router = useRouter()
 const capabilities = useCapabilitiesStore()
@@ -206,6 +243,7 @@ const managed = computed(() => capabilities.loaded && !capabilities.direct)
 const syncStatus = ref<{
   sourceAlias: string
   sourceAvailable: boolean
+  sourceState?: string
   totalDirectTracks: number
   missingTracks: number
   isRunning: boolean
@@ -217,6 +255,7 @@ const syncStatus = ref<{
     missingCircuitBreakerTripped?: boolean
   }
 }>()
+const sourceState = computed(() => sourceStateOf(syncStatus.value))
 const syncLabels: Record<string, string> = {
   queued: '等待中', running: '扫描中', completed: '已完成', failed: '失败', cancelled: '已取消'
 }
@@ -284,13 +323,18 @@ async function loadSync() {
 }
 
 async function sync() {
+  if (syncing.value) return
   syncing.value = true
   try {
     await api.post('/api/admin/library/sync', { fullRescan: false })
+    ElMessage.success('已提交增量同步任务')
     syncFastUntil = Date.now() + 15000
     await loadSync()
   } catch (error) {
     syncError.value = getApiErrorMessage(error, '无法启动同步')
+    if (isAxiosError(error) && error.response?.status === 409) {
+      await loadSync()
+    }
   } finally {
     syncing.value = false
   }
@@ -551,6 +595,38 @@ h1 {
   overflow: hidden;
 }
 .tasks-panel { flex: 1; }
+.tasks-panel.direct-sync-panel { flex: 0 0 auto; }
+.direct-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.direct-sync-actions .el-button {
+  margin-left: 0;
+}
+.direct-sync-body {
+  display: grid;
+  gap: 8px;
+  padding: 0 20px 16px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+.direct-sync-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.missing-count-link {
+  padding: 0;
+  height: auto;
+  vertical-align: baseline;
+}
+.direct-sync-run-meta {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
 .recent-panel { flex: 1.15; }
 .panel-heading {
   display: flex;

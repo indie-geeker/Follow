@@ -196,9 +196,10 @@ echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
 echo "JWT_SECRET=$(openssl rand -hex 32)"
 echo "ADMIN_PASSWORD=$(openssl rand -hex 16)"
 echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)"
+echo "FOLLOW_INSTANCE_ID=$(uuidgen | tr '[:upper:]' '[:lower:]')"
 ```
 
-写入 `/opt/follow/.env`（注意替换 `<TAG>` 与上面生成的强密钥）：
+写入 `/opt/follow/.env`（注意替换 `<TAG>`、域名与上面生成的强密钥）：
 
 ```bash
 cat > /opt/follow/.env << 'EOF'
@@ -226,6 +227,13 @@ POSTGRES_PASSWORD=请替换为随机强密码
 
 # 至少 32 字节的高熵随机值
 JWT_SECRET=请替换为至少32字节随机密钥
+
+# 服务器稳定公开身份与发现元数据（必填；FOLLOW_INSTANCE_ID 须为持久化 UUID，升级/恢复期间不可修改）
+FOLLOW_INSTANCE_ID=请替换为uuidgen生成的UUID
+FOLLOW_INSTANCE_NAME=Family Music
+FOLLOW_PRIVACY_POLICY_URL=https://music.yourdomain.com/privacy
+FOLLOW_TERMS_URL=https://music.yourdomain.com/terms
+FOLLOW_SUPPORT_URL=https://music.yourdomain.com/support
 
 # 后端启动时自动初始化/同步的管理员账号（密码 6~128 字符，不含空白与控制字符）
 ADMIN_USERNAME=admin
@@ -724,15 +732,22 @@ fvm flutter build appbundle --release --dart-define=API_URL=https://music.yourdo
 
 约 30 GB 的家庭曲库建议在 `.env` 设置 `FOLLOW_LIBRARY_COMPUTE_SHA256=true`（容器内对应 `Library__ComputeSha256OnScan=true`）。启用后的第一次同步会读取已有文件以补算哈希，后续增量同步只读取新增或有变化的文件。SHA-256 用于识别字节完全相同的移动文件。若需改标签并移动文件，先在原路径改标签并同步，再移动并同步，便可按更新后的哈希保留原曲目 ID。
 
-增量同步保留后台手工编辑的标题、艺术家和专辑。“强制以文件标签覆盖”会重新读取全部文件并解除相应曲目的手工锁定。默认有效曲目至少 20 首且本次将新增缺失的比例达到 30% 时，直读扫描会停止并保存熔断记录。可用 `FOLLOW_LIBRARY_MISSING_MIN_TRACKS` 和 `FOLLOW_LIBRARY_MISSING_PERCENT` 调整阈值。核实挂载及删除范围后，可从同步记录页显式确认本次缺失标记。
+增量同步保留后台手工编辑的标题、艺术家和专辑，以及手工上传的封面。“强制以文件标签覆盖”会重新读取全部文件，覆盖这些内容并解除相应曲目的手工锁定。
 
-`FOLLOW_AUTH_REGISTRATION_MODE` 默认是 `AdminOnly`，家庭成员由管理员创建账号。确实需要开放注册时设为 `Open`。部署环境管理员的密码通过部署配置更新并在重启时同步。
+- **封面**：后来放入或替换的 `cover.jpg` 等目录封面会在下一次增量同步时生效，无需全量扫描。
+- **专辑归组**：文件带有专辑艺术家（Album Artist）标签时以标签为准。缺少该标签时，同一目录内的同名专辑会合并为一张，不会因客串歌手而拆分；没有主要艺术家的合辑归入「群星」。混放多张专辑的目录只合并主要艺术家相同的曲目。
+- **改标签后的空条目**：曲目全部移走的旧专辑和旧艺术家会自动删除；填写过简介等资料的艺术家会保留。
+- **忽略的文件**：同步记录会按原因列出未收录的文件，APE、WMA、DSF 等暂不支持的音频、CUE 整轨和符号链接会单独提示并给出路径。
+
+音乐目录变为空目录时（外置硬盘断开后常见），无论曲库大小，同步都会停止且不标记缺失，`/health/ready` 返回 503，客户端提示音乐硬盘未连接。此外，默认有效曲目至少 20 首且本次将新增缺失的比例达到 30% 时，直读扫描会停止并保存熔断记录。可用 `FOLLOW_LIBRARY_MISSING_MIN_TRACKS` 和 `FOLLOW_LIBRARY_MISSING_PERCENT` 调整阈值。同步记录会显示受影响的曲目数量和示例路径，核实挂载及删除范围后，可从同步页显式确认本次缺失标记。
+
+Follow 采用**仅限邀请注册（Invitation-Only）**模型，无公开注册入口；管理员通过管理后台创建一次性邀请链接或二维码供家庭成员加入。部署环境管理员的密码通过部署配置更新并在重启时同步。
 
 ```bash
 docker compose -f docker-compose.local.yml -f docker-compose.direct.yml up -d --build
 ```
 
-管理后台的「曲库同步」可触发增量扫描或重新读取全部标签。每次提交会返回任务 ID，页面可用同一个链接查询排队、运行和最终结果。服务重启后继续处理排队任务，已开始但被意外中断的任务会记录为失败。源文件在容器内以只读方式挂载。只有已成功扫描的目录才会判定文件缺失，扫描失败的目录保留原有曲目状态。可用 `FOLLOW_LIBRARY_STARTUP_SCAN` 控制启动扫描，用 `FOLLOW_LIBRARY_SCAN_INTERVAL_MINUTES` 控制周期扫描，设为 0 时关闭周期扫描。
+管理后台的「曲库同步」可触发增量扫描或重新读取全部标签。每次提交会返回任务 ID，页面可用同一个链接查询排队、运行和最终结果。服务重启后继续处理排队任务，已开始但被意外中断的任务会记录为失败。源文件在容器内以只读方式挂载。只有已成功扫描的目录才会判定文件缺失，无法读取的文件或目录保留原有曲目状态。可用 `FOLLOW_LIBRARY_STARTUP_SCAN` 控制启动扫描，用 `FOLLOW_LIBRARY_SCAN_INTERVAL_MINUTES` 控制周期扫描，设为 0 时关闭周期扫描。
 
 部署时选定曲库模式。替换存储配置前需备份数据库及媒体，并迁移已有对象键对应的文件。更换配置本身不会搬运媒体。
 
@@ -778,14 +793,20 @@ Flutter 的设置分别保存在线播放与下载音质。已下载文件按其
      chmod -R a+rX "/Users/你的用户名/FollowMusic"
      ```
    - 若将音乐放在 `~/Music`、`~/Desktop`、`~/Documents` 或外接移动硬盘，请在 macOS「系统设置 → 隐私与安全性」中确保 OrbStack / Docker Desktop 已被授予对应的文件夹或**可移动宗卷 / 完全磁盘访问**权限。
-3. **准备 `.env`**：复制 `.env.example` 为 `.env`（`chmod 600 .env`），填写强密码、`JWT_SECRET`、`ADMIN_*` 以及你的音乐目录路径：
+3. **准备 `.env`**：复制 `.env.example` 为 `.env`（`chmod 600 .env`），填写强密码、`JWT_SECRET`、`ADMIN_*`、**5 个必填实例发现变量**以及你的音乐目录路径（`FOLLOW_INSTANCE_ID` 可在终端执行 `uuidgen | tr '[:upper:]' '[:lower:]'` 生成后长期保留）：
    ```dotenv
+   FOLLOW_INSTANCE_ID=请替换为uuidgen生成的UUID
+   FOLLOW_INSTANCE_NAME=Family Music
+   FOLLOW_PRIVACY_POLICY_URL=https://music.yourdomain.com/privacy
+   FOLLOW_TERMS_URL=https://music.yourdomain.com/terms
+   FOLLOW_SUPPORT_URL=https://music.yourdomain.com/support
+
    FOLLOW_MUSIC_LIBRARY_PATH=/Users/你的用户名/FollowMusic
    FOLLOW_LIBRARY_COMPUTE_SHA256=true
    ```
    - 直读模式现已支持 **`.mp3`、`.flac`、`.wav`、`.aac`、`.ogg`、`.m4a`、`.opus`、`.aiff`/`.aif`**，会自动忽略 macOS 生成的 `._*` AppleDouble 资源分叉、`.DS_Store`、`__MACOSX` 等隐藏元数据。
    - 若音频文件无内嵌封面，同步时会自动回退读取同目录的 `cover` / `folder` / `front` / `album`（`.jpg`/`.jpeg`/`.png`/`.webp`）；同名 `.lrc` 旁车歌词已兼容 macOS APFS 的中文/日文 NFD 文件名。
-4. **原生 `arm64` 构建并启动**（叠加 [docker-compose.macmini.yml](../docker-compose.macmini.yml) 自动启用容器内存上限、`.NET GC 60%` 堆硬限制为 FFmpeg 留出原生内存空间、日志轮转、PostgreSQL 低内存参数、2 GiB 转码缓存上限与外网友好限流）：
+4. **原生 `arm64` 构建并启动**（叠加 [docker-compose.macmini.yml](../docker-compose.macmini.yml) 自动启用容器内存上限、`.NET GC 60%` 堆硬限制为 FFmpeg 留出原生内存空间、数据库连接池上限 `35`、日志轮转、PostgreSQL 低内存参数、2 GiB 转码缓存上限、双网段可信反代与外网友好限流）：
    ```bash
    docker compose \
      -f docker-compose.local.yml \
@@ -793,11 +814,70 @@ Flutter 的设置分别保存在线播放与下载音质。已下载文件按其
      -f docker-compose.macmini.yml \
      up -d --build
    ```
+   - 可在 `.env` 中加入以下一行，之后直接使用 `docker compose up -d --build`、`docker compose logs api` 等命令即可，不必每次重复三个 `-f` 参数。本章后续命令均以此为前提：
+     ```dotenv
+     COMPOSE_FILE=docker-compose.local.yml:docker-compose.direct.yml:docker-compose.macmini.yml
+     ```
    - 三个容器总内存上限约 **1.64 GB**（`api 1g` + `postgres 512m` + `admin 128m`），且日志限制单文件 10 MB × 3 份，防止挤占 256 GB 硬盘。
    - **本机预览浏览器注意**：管理后台认证 Cookie 带 `Secure` 标记。本机通过 `http://127.0.0.1:3000` 访问时请使用 **Chrome / Edge**；macOS **Safari** 以及局域网非 HTTPS IP（如 `http://192.168.x.x:3000`）会拒收 `Secure` Cookie，外网及 Safari 请务必通过云服务器的 **HTTPS 域名**访问。
-   - 如本机容器网段不是 `172.16.0.0/12`（例如部分 OrbStack/Colima 自定义网络），请通过 `docker network inspect follow_web --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'` 查看并写入 `.env` 的 `FOLLOW_TRUSTED_PROXY_NETWORK`。
+   - `docker-compose.macmini.yml` 默认同时信任 `172.16.0.0/12` 与 `192.168.0.0/16`（覆盖标准 Docker、OrbStack 及 Docker Desktop for Mac 在 `follow_local` 与 `follow_web` 双网段的反代跳点）。若你的自定义网段不在此范围内，可通过 `docker network inspect follow_web follow_local --format '{{.Name}}: {{range .IPAM.Config}}{{.Subnet}}{{end}}'` 查看，并在 `.env` 中通过 `FOLLOW_TRUSTED_PROXY_NETWORK` / `FOLLOW_TRUSTED_PROXY_NETWORK_EXTRA`（也支持逗号分隔多个 CIDR）配置。
 
-### 3. 云服务器隧道与 Nginx 反向代理
+### 3. 外接硬盘与断电重启
+
+音乐放在外接硬盘时，Mac mini 重启后硬盘可能晚于 Docker 挂载。此时 API 容器会因找不到音乐目录而启动失败，且 Docker 不会重试。仓库提供了一个守护任务，每分钟检查一次，硬盘就绪后自动启动 API：
+
+```bash
+scripts/macmini/install-library-watcher.sh
+```
+
+- 硬盘重新连接后，如果容器仍读不到音乐，守护任务会重启 API（间隔至少 10 分钟，最多 3 次）。硬盘在线时手动停止的 API 不会被重新启动。
+- 日志位于 `~/Library/Logs/follow-library-watcher.log`。更新代码后重新执行上面的命令即可更新，加 `--uninstall` 可移除。项目目录移动后也需要重新安装。
+- **自动登录**：OrbStack、Docker Desktop 和守护任务都在用户登录后才运行。要在断电恢复后无人值守启动，需在「系统设置 → 用户与群组」开启自动登录，并让 OrbStack / Docker Desktop 随登录启动。开启 FileVault 时无法自动登录，重启后需要手动输入一次密码，请自行权衡安全与便利。
+- 硬盘离线期间，曲目、收藏和播放列表都会保留，已下载到客户端的歌曲仍可播放。请勿在此时确认缺失标记。
+- 如果你确实清空了音乐目录，`docker compose up -d` 会因 API 未就绪而不启动管理后台。可执行 `docker compose up -d --no-deps admin` 启动后台，再到「曲库同步」确认缺失。
+
+### 4. 备份与恢复
+
+音乐文件由你自行备份。Follow 自身的数据分为两部分，缺一不可：PostgreSQL（账号、收藏、播放列表、手工编辑）和 `follow_storage` 卷（封面与歌词）。在项目目录执行：
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+mkdir -p .local-backups
+STAMP=$(date +%Y%m%d-%H%M%S)
+
+docker compose exec -T postgres sh -c \
+  'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' \
+  > ".local-backups/follow-$STAMP.dump"
+docker compose run --rm --no-deps -T --entrypoint tar api \
+  -C /var/lib/follow/storage -czf - . > ".local-backups/storage-$STAMP.tar.gz"
+
+# 核验备份可以读取
+docker compose exec -T postgres pg_restore --list < ".local-backups/follow-$STAMP.dump" > /dev/null
+tar -tzf ".local-backups/storage-$STAMP.tar.gz" > /dev/null
+ls -lh .local-backups/*"$STAMP"*
+```
+
+请把 `.local-backups` 和加密后的 `.env` 复制到另一块硬盘或其他设备。Time Machine 只会备份这些导出的文件，不能代替上述步骤，因为直接复制运行中的数据库文件可能无法恢复。每次更新 Follow 前都应先备份。
+
+恢复会**覆盖当前数据**，请先确认文件名。在新机器上需先准备好 `.env` 并执行 `docker compose up -d postgres`：
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+STAMP=替换为备份时间，例如20261222-030000
+
+docker compose stop api admin
+docker compose exec -T postgres sh -c \
+  'exec pg_restore --clean --if-exists --no-owner --exit-on-error --single-transaction --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' \
+  < ".local-backups/follow-$STAMP.dump"
+docker compose run --rm --no-deps -T --entrypoint tar api \
+  -C /var/lib/follow/storage -xzf - < ".local-backups/storage-$STAMP.tar.gz"
+docker compose up -d
+```
+
+### 5. 云服务器隧道与 Nginx 反向代理
 
 推荐使用 **FRP（TCP 模式）** 或 **Tailscale / WireGuard** 将云服务器与 Mac mini 的 `127.0.0.1:3000` 打通（**不建议**在 FRP 中再套一层 HTTP 代理，以免出现多层 `X-Forwarded-For` 导致真实客户端 IP 识别失效）：
 
@@ -865,8 +945,8 @@ Flutter 的设置分别保存在线播放与下载音质。已下载文件按其
   }
   ```
 
-### 4. 外网听歌省流建议
+### 6. 外网听歌省流建议
 
 - **开启客户端按需转码**：在 Flutter 客户端「设置 → 音质」中，将在线播放音质设为 **192 kbps（标准/高）** 或 **128 kbps（省流）**。相比直接传输 30~50 MB 的无损 FLAC，流量消耗降低约 **80%~88%**，在 2~5 Mbps 带宽的轻量云服务器上也能快速起播、拖动不卡顿。管理后台试听播放器也支持一键切换「原始 / 192k」并自动在 Safari 等不支持 OGG/Opus 的浏览器中回退转码流。
 - **验证真实 IP、在线会话与音频拖动**：上线后通过 `https://music.yourdomain.com` 登录管理后台，点击右上角管理员菜单的「**在线会话**」应显示你的外网真实 IP 而非 `172.x.x.x`（并支持单设备下线、全设备下线与「修改密码」）；播放歌曲拖动进度条时 Network 面板应返回 `206 Partial Content`。
-- **直读曲库日常维护**：删除硬盘曲目并同步后，可在管理后台「曲目管理」切换「仅缺失曲目」并点击「**批量清理缺失曲目**」清理失效索引；手工编辑过的直读曲目也会显示「元数据已锁定」并支持在编辑弹窗内单首解除锁定。
+- **直读曲库日常维护**：删除硬盘曲目并同步后，可在管理后台「曲目管理」切换「仅缺失曲目」并点击「**清理全部缺失曲目**」清理失效索引。该操作不受当前搜索和筛选影响，会一并删除这些曲目的收藏、播放列表条目和播放记录。清理前会逐一检查硬盘，文件仍在或无法确认的曲目会保留，硬盘离线时拒绝执行；手工编辑过的直读曲目也会显示「元数据已锁定」并支持在编辑弹窗内单首解除锁定。

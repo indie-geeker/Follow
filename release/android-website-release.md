@@ -4,7 +4,7 @@ Follow for Android is distributed from the product website rather than Google Pl
 
 ## One-time publisher setup
 
-1. Replace the placeholder `com.follow.follow` application ID with the final publisher-owned reverse-DNS identifier before the first public release. Never change it after users install the app.
+1. Confirm that the release APK uses application ID `com.indiegeeker.follow`. Keep the published application ID for subsequent updates.
 2. Create a production signing keystore outside the repository. Keep an encrypted backup and record the alias securely; losing the key prevents trustworthy in-place upgrades.
 3. Copy `follow/android/key.properties.example` to `follow/android/key.properties` and fill in the external keystore path and credentials. Both the properties file and common keystore extensions are ignored by Git.
 
@@ -31,4 +31,4 @@ Before publication, also verify:
 
 ## Release stop conditions
 
-Do not publish when the application ID is still a placeholder, the signing certificate differs from the established production certificate, signature verification fails, the manifest digest differs, HTTP or user-installed CA trust is required, or physical-device upgrade and playback checks have not been recorded.
+Do not publish when the APK application ID differs from `com.indiegeeker.follow`, the signing certificate differs from the established production certificate, signature verification fails, the manifest digest differs, HTTP or user-installed CA trust is required, or physical-device upgrade and playback checks have not been recorded.

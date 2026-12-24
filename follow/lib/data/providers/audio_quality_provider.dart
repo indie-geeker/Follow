@@ -36,6 +36,19 @@ final downloadAudioQualityProvider =
       () => AudioQualityPreference(true),
     );
 
+/// Quality the server is still preparing while the current one keeps playing.
+class PendingAudioQuality extends Notifier<AudioQuality?> {
+  @override
+  AudioQuality? build() => null;
+
+  void set(AudioQuality? quality) => state = quality;
+}
+
+final pendingAudioQualityProvider =
+    NotifierProvider<PendingAudioQuality, AudioQuality?>(
+      PendingAudioQuality.new,
+    );
+
 final availableAudioQualitiesProvider =
     FutureProvider.autoDispose<List<AudioQuality>>((ref) async {
       if (ref.watch(currentUserProvider) == null) {

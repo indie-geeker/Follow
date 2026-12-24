@@ -240,6 +240,12 @@ defineExpose({
     height: 40px;
   }
 
+  .player-quality {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    justify-self: start;
+  }
+
   .player-close {
     grid-column: 2;
     grid-row: 1;

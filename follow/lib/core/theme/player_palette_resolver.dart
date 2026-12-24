@@ -84,12 +84,16 @@ class PlayerPaletteResolver {
     }
   }
 
+  void clearCache() {
+    _cache.clear();
+  }
+
   static Future<ColorScheme> _extractColorScheme(
     ImageProvider<Object> imageProvider,
     Brightness brightness,
   ) {
     return ColorScheme.fromImageProvider(
-      provider: imageProvider,
+      provider: ResizeImage.resizeIfNeeded(256, 256, imageProvider),
       brightness: brightness,
       dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
       contrastLevel: 0.5,

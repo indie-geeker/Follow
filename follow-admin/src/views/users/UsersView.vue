@@ -4,12 +4,30 @@
       <div class="header-left">
         <p class="page-subtitle">管理系统用户</p>
       </div>
-      <el-button type="primary" :icon="Plus" class="invite-button" @click="openInviteDialog">
-        邀请用户
-      </el-button>
+      <div class="header-actions">
+        <el-button :icon="Ticket" @click="openInvitationsDialog">
+          邀请记录
+        </el-button>
+        <el-button type="primary" :icon="Plus" class="invite-button" @click="openInviteDialog">
+          邀请用户
+        </el-button>
+      </div>
     </div>
 
     <el-card class="content-card admin-list-card">
+      <el-alert
+        v-if="loadError"
+        :title="loadError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="list-error-alert"
+      >
+        <template #default>
+          <el-button link type="primary" @click="loadUsers">重试</el-button>
+        </template>
+      </el-alert>
+
       <form class="list-toolbar users-toolbar" @submit.prevent="handleSearch">
         <el-input
           v-model="searchQuery"
@@ -33,6 +51,7 @@
         </el-select>
         <el-button native-type="submit" type="primary" :loading="loading">搜索</el-button>
         <el-button native-type="button" @click="resetFilters">重置</el-button>
+        <el-button native-type="button" :icon="Refresh" :loading="loading" @click="loadUsers">刷新</el-button>
       </form>
 
       <el-table
@@ -113,20 +132,29 @@
       />
     </el-card>
 
-    <el-dialog v-model="resetVisible" title="重置成员密码" width="min(520px, calc(100vw - 32px))"
+    <el-dialog v-model="resetVisible" :title="resetCompleted ? '成员密码已重置' : '重置成员密码'" width="min(520px, calc(100vw - 32px))"
       :close-on-click-modal="false" :show-close="!resetBusy" :close-on-press-escape="!resetBusy"
-      @closed="resetPassword = ''">
-      <p>{{ resetUser?.username }} 的所有设备将在重置后退出。请复制临时密码并安全交付给成员。</p>
+      @closed="resetPasswordDialogState">
+      <p v-if="resetCompleted">
+        <strong>{{ resetUser?.username }}</strong> 的密码已重置，所有旧设备均已退出。请确认已复制下方临时密码再关闭窗口。
+      </p>
+      <p v-else>{{ resetUser?.username }} 的所有设备将在重置后退出。请复制临时密码并安全交付给成员。</p>
       <el-input v-model="resetPassword" aria-label="新临时密码" autocomplete="new-password"
-        type="password" show-password :disabled="resetBusy">
+        :type="resetCompleted ? 'text' : 'password'" :show-password="!resetCompleted" :readonly="resetCompleted" :disabled="resetBusy">
         <template #append>
-          <el-button :icon="Refresh" aria-label="生成临时密码" @click="resetPassword = generateTemporaryPassword()" />
-          <el-button :icon="CopyDocument" aria-label="复制临时密码" @click="copyPassword(resetPassword)" />
+          <el-button v-if="!resetCompleted" :icon="Refresh" :disabled="resetBusy" aria-label="生成临时密码" @click="resetPassword = generateTemporaryPassword()" />
+          <el-button :icon="CopyDocument" :disabled="resetBusy" aria-label="复制临时密码" @click="copyPassword(resetPassword)" />
         </template>
       </el-input>
       <template #footer>
-        <el-button :disabled="resetBusy" @click="resetVisible = false">取消</el-button>
-        <el-button type="primary" :loading="resetBusy" @click="submitReset">确认重置</el-button>
+        <template v-if="resetCompleted">
+          <el-button :icon="CopyDocument" @click="copyPassword(resetPassword)">复制临时密码</el-button>
+          <el-button type="primary" @click="resetVisible = false">已复制并关闭</el-button>
+        </template>
+        <template v-else>
+          <el-button :disabled="resetBusy" @click="resetVisible = false">取消</el-button>
+          <el-button type="primary" :loading="resetBusy" @click="submitReset">确认重置</el-button>
+        </template>
       </template>
     </el-dialog>
 
@@ -137,6 +165,9 @@
       append-to-body
       destroy-on-close
       :close-on-click-modal="false"
+      :close-on-press-escape="!inviteSubmitting && !inviteResult"
+      :show-close="!inviteSubmitting"
+      :before-close="handleInviteDialogBeforeClose"
       @closed="resetInviteFlow"
     >
       <template v-if="inviteResult">
@@ -185,7 +216,18 @@
             <el-button :icon="Link" @click="copyInvitationPageUrl">
               复制网页邀请链接
             </el-button>
+            <el-button text @click="showManualCopy = !showManualCopy">
+              {{ showManualCopy ? '隐藏明文链接' : '手动复制链接' }}
+            </el-button>
           </div>
+
+          <el-input
+            v-if="showManualCopy"
+            :model-value="invitationDeepLink"
+            readonly
+            aria-label="完整应用邀请链接"
+            @focus="($event.target as HTMLInputElement)?.select()"
+          />
 
           <code class="redacted-link">{{ redactedInvitationDeepLink }}</code>
         </div>
@@ -210,6 +252,16 @@
           class="invite-form"
           @submit.prevent="issueInvitation"
         >
+          <el-form-item v-if="isNonHttpsAdminOrigin" label="公开 HTTPS 服务器地址" prop="publicOrigin">
+            <el-input
+              v-model="inviteForm.publicOrigin"
+              type="url"
+              autocomplete="off"
+              placeholder="https://music.example.com"
+            />
+            <p class="field-hint">当前通过本机 HTTP 访问管理后台，请填写对外提供服务的 HTTPS 域名以生成家人可用的邀请链接与二维码。</p>
+          </el-form-item>
+
           <el-form-item label="指定邮箱（可选）" prop="intendedEmail">
             <el-input
               v-model="inviteForm.intendedEmail"
@@ -252,19 +304,90 @@
         </template>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="invitationsDialogVisible"
+      title="邀请记录与撤销"
+      width="min(760px, calc(100vw - 32px))"
+      append-to-body
+    >
+      <div class="invitations-toolbar">
+        <p class="field-hint">可查看近期生成的家庭成员邀请状态，并随时撤销尚未使用的邀请。</p>
+        <el-button size="small" :icon="Refresh" :loading="invitationsLoading" @click="loadInvitations">
+          刷新
+        </el-button>
+      </div>
+
+      <el-alert
+        v-if="invitationsError"
+        :title="invitationsError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="list-error-alert"
+      />
+
+      <el-table
+        :data="invitationList"
+        v-loading="invitationsLoading"
+        empty-text="暂无邀请记录"
+        max-height="420"
+        class="custom-table"
+      >
+        <el-table-column label="角色" width="110">
+          <template #default="{ row }">
+            <el-tag :type="row.role === 'Admin' ? 'danger' : 'info'" size="small">
+              {{ row.role === 'Admin' ? '管理员' : '普通成员' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="限定邮箱" min-width="180">
+          <template #default="{ row }">
+            <span>{{ row.intendedEmail || '不限' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag :type="invitationStatusTagType(row.status)" size="small">
+              {{ invitationStatusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="过期时间" min-width="165">
+          <template #default="{ row }">
+            <span>{{ formatInvitationExpiry(row.expiresAt) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90" align="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.status === 'pending'"
+              link
+              type="danger"
+              :loading="revokingInvitationId === row.id"
+              :disabled="Boolean(revokingInvitationId)"
+              @click="revokeInvitation(row)"
+            >
+              撤销
+            </el-button>
+            <span v-else class="muted-cell">—</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, onBeforeUnmount } from 'vue'
-import { CopyDocument, Link, Plus, Refresh, Search, UserFilled, WarningFilled } from '@element-plus/icons-vue'
+import { CopyDocument, Link, Plus, Refresh, Search, Ticket, UserFilled, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import QrcodeVue from 'qrcode.vue'
 import api, { invitations } from '@/api'
 import { createLatestRequestGate } from '@/utils/latestRequest'
 import AdminPagination from '@/components/AdminPagination.vue'
 import { useAuthStore } from '@/stores/auth'
-import type { InvitationIssueResult, InvitationRole } from '@/types/invitation'
+import type { InvitationIssueResult, InvitationListItem, InvitationRole, InvitationStatus } from '@/types/invitation'
 import type { AdminUser, AdminUserPageResponse } from '@/types/music'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { isConfirmDismissed } from '@/utils/confirm'
@@ -284,6 +407,7 @@ import {
 } from '@/utils/userCredentials'
 
 interface InviteForm {
+  publicOrigin: string
   intendedEmail: string
   role: InvitationRole
   expiresInHours: number
@@ -291,7 +415,13 @@ interface InviteForm {
 
 const authStore = useAuthStore()
 const loading = ref(false)
+const loadError = ref('')
 const users = ref<AdminUser[]>([])
+const invitationsDialogVisible = ref(false)
+const invitationsLoading = ref(false)
+const invitationsError = ref('')
+const invitationList = ref<InvitationListItem[]>([])
+const revokingInvitationId = ref<string | null>(null)
 const searchQuery = ref('')
 const appliedSearch = ref('')
 const roleFilter = ref<'all' | 'Admin' | 'Member'>('all')
@@ -300,12 +430,23 @@ const resetVisible = ref(false)
 const resetUser = ref<AdminUser>()
 const resetPassword = ref('')
 const resetBusy = ref(false)
+const resetCompleted = ref(false)
 const inviteDialogVisible = ref(false)
+const isNonHttpsAdminOrigin = typeof window !== 'undefined' && window.location.protocol !== 'https:'
+const lastPublicOrigin = ref('')
+const inviteCopied = ref(false)
+const showManualCopy = ref(false)
 
 function openReset(user: AdminUser) {
   resetUser.value = user
   resetPassword.value = generateTemporaryPassword()
+  resetCompleted.value = false
   resetVisible.value = true
+}
+
+function resetPasswordDialogState() {
+  resetPassword.value = ''
+  resetCompleted.value = false
 }
 
 async function submitReset() {
@@ -319,8 +460,8 @@ async function submitReset() {
   resetBusy.value = true
   try {
     await api.post(`/api/admin/users/${resetUser.value.id}/reset-password`, { password: resetPassword.value })
+    resetCompleted.value = true
     ElMessage.success('密码已重置，成员的所有设备已退出')
-    resetVisible.value = false
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error, '重置密码失败'))
   } finally {
@@ -332,6 +473,7 @@ const inviteFormRef = ref<FormInstance>()
 const inviteResult = ref<InvitationIssueResult | null>(null)
 const invitationOrigin = ref('')
 const inviteForm = reactive<InviteForm>({
+  publicOrigin: '',
   intendedEmail: '',
   role: 'Member',
   expiresInHours: 48
@@ -348,6 +490,21 @@ function isCurrentUser(user: AdminUser): boolean {
 }
 
 const inviteRules: FormRules<InviteForm> = {
+  publicOrigin: [{
+    validator: (_rule, value: string, callback) => {
+      if (!isNonHttpsAdminOrigin) {
+        callback()
+        return
+      }
+      try {
+        normalizeInvitationOrigin(value || '')
+        callback()
+      } catch (err) {
+        callback(err instanceof Error ? err : new Error('请输入有效的 HTTPS 服务器地址'))
+      }
+    },
+    trigger: ['blur', 'change']
+  }],
   intendedEmail: [{
     validator: (_rule, value: string, callback) => completeValidation(
       value.trim() ? validateEmail(value) : null,
@@ -375,6 +532,7 @@ const redactedInvitationDeepLink = computed(() =>
 async function loadUsers() {
   const token = usersRequestGate.begin()
   loading.value = true
+  loadError.value = ''
   try {
     const response = await api.get<AdminUserPageResponse>('/api/admin/users', {
       params: {
@@ -389,10 +547,70 @@ async function loadUsers() {
     pagination.total = response.data.totalCount
   } catch (error) {
     if (usersRequestGate.isLatest(token)) {
-      ElMessage.error(getApiErrorMessage(error, '加载用户失败'))
+      loadError.value = getApiErrorMessage(error, '加载用户失败')
+      ElMessage.error(loadError.value)
     }
   } finally {
     if (usersRequestGate.isLatest(token)) loading.value = false
+  }
+}
+
+function invitationStatusLabel(status: InvitationStatus): string {
+  switch (status) {
+    case 'pending': return '待使用'
+    case 'used': return '已使用'
+    case 'revoked': return '已撤销'
+    case 'expired': return '已过期'
+  }
+}
+
+function invitationStatusTagType(status: InvitationStatus): 'success' | 'info' | 'warning' | 'danger' {
+  switch (status) {
+    case 'pending': return 'success'
+    case 'used': return 'info'
+    case 'revoked': return 'danger'
+    case 'expired': return 'warning'
+  }
+}
+
+function openInvitationsDialog() {
+  invitationsDialogVisible.value = true
+  void loadInvitations()
+}
+
+async function loadInvitations() {
+  invitationsLoading.value = true
+  invitationsError.value = ''
+  try {
+    invitationList.value = await invitations.list(50)
+  } catch (error) {
+    invitationsError.value = getApiErrorMessage(error, '加载邀请记录失败')
+  } finally {
+    invitationsLoading.value = false
+  }
+}
+
+async function revokeInvitation(item: InvitationListItem) {
+  if (revokingInvitationId.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确定撤销此邀请${item.intendedEmail ? `（${item.intendedEmail}）` : ''}？撤销后对应二维码和链接将立即失效。`,
+      '撤销邀请',
+      { type: 'warning' }
+    )
+  } catch (error) {
+    if (isConfirmDismissed(error)) return
+  }
+
+  revokingInvitationId.value = item.id
+  try {
+    await invitations.revoke(item.id)
+    ElMessage.success('邀请已撤销')
+    await loadInvitations()
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, '撤销邀请失败'))
+  } finally {
+    revokingInvitationId.value = null
   }
 }
 
@@ -440,10 +658,49 @@ function openInviteDialog() {
 function resetInviteFlow() {
   inviteResult.value = null
   invitationOrigin.value = ''
+  inviteCopied.value = false
+  showManualCopy.value = false
+  inviteForm.publicOrigin = lastPublicOrigin.value
   inviteForm.intendedEmail = ''
   inviteForm.role = 'Member'
   inviteForm.expiresInHours = 48
   inviteFormRef.value?.clearValidate()
+}
+
+async function handleInviteDialogBeforeClose(done: () => void) {
+  if (inviteSubmitting.value) return
+  if (inviteResult.value && !inviteCopied.value) {
+    try {
+      await ElMessageBox.confirm(
+        '该一次性邀请尚未复制，关闭后密钥将被立即清除且无法再次查看。确定关闭？',
+        '尚未复制邀请',
+        { type: 'warning', confirmButtonText: '仍要关闭', cancelButtonText: '返回复制' }
+      )
+    } catch {
+      return
+    }
+  }
+  done()
+}
+
+function fallbackCopyText(value: string): boolean {
+  if (typeof document === 'undefined') return false
+  const textarea = document.createElement('textarea')
+  textarea.value = value
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  let copied = false
+  try {
+    copied = document.execCommand('copy')
+  } catch {
+    copied = false
+  } finally {
+    document.body.removeChild(textarea)
+  }
+  return copied
 }
 
 async function copyPassword(password: string) {
@@ -453,7 +710,11 @@ async function copyPassword(password: string) {
     await navigator.clipboard.writeText(password)
     ElMessage.success('临时密码已复制')
   } catch {
-    ElMessage.warning('复制失败，请手动选择密码复制')
+    if (fallbackCopyText(password)) {
+      ElMessage.success('临时密码已复制')
+    } else {
+      ElMessage.warning('复制失败，请手动选择密码复制')
+    }
   }
 }
 
@@ -465,7 +726,13 @@ async function issueInvitation() {
 
   inviteSubmitting.value = true
   try {
-    const origin = normalizeInvitationOrigin(window.location.origin)
+    const rawOrigin = isNonHttpsAdminOrigin
+      ? inviteForm.publicOrigin
+      : window.location.origin
+    const origin = normalizeInvitationOrigin(rawOrigin)
+    if (isNonHttpsAdminOrigin) {
+      lastPublicOrigin.value = origin
+    }
     const result = await invitations.issue({
       intendedEmail: inviteForm.intendedEmail.trim()
         ? normalizeEmail(inviteForm.intendedEmail)
@@ -475,6 +742,8 @@ async function issueInvitation() {
     })
     invitationOrigin.value = origin
     inviteResult.value = result
+    inviteCopied.value = false
+    showManualCopy.value = false
     ElMessage.success('一次性邀请已生成')
   } catch (error: unknown) {
     ElMessage.error(getApiErrorMessage(error, '创建邀请失败'))
@@ -490,20 +759,29 @@ async function copyInvitationText() {
     token: inviteResult.value.token,
     expiresAt: inviteResult.value.expiresAt
   })
-  await copyToClipboard(text, '完整邀请已复制')
+  const copied = await copyToClipboard(text, '完整邀请已复制')
+  if (copied) inviteCopied.value = true
 }
 
 async function copyInvitationPageUrl() {
   if (!inviteResult.value) return
-  await copyToClipboard(invitationPageUrl.value, '网页邀请链接已复制')
+  const copied = await copyToClipboard(invitationPageUrl.value, '网页邀请链接已复制')
+  if (copied) inviteCopied.value = true
 }
 
-async function copyToClipboard(value: string, successMessage: string) {
+async function copyToClipboard(value: string, successMessage: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(value)
     ElMessage.success(successMessage)
+    return true
   } catch {
-    ElMessage.warning('复制失败，请检查浏览器剪贴板权限后重试')
+    if (fallbackCopyText(value)) {
+      ElMessage.success(successMessage)
+      return true
+    }
+    showManualCopy.value = true
+    ElMessage.warning('复制失败，已展开完整链接供手动复制')
+    return false
   }
 }
 
@@ -539,6 +817,28 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.header-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.list-error-alert {
+  margin-bottom: 12px;
+}
+
+.invitations-toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.muted-cell {
+  color: var(--text-muted);
+}
+
 .invite-button {
   min-width: 120px;
   height: 42px;

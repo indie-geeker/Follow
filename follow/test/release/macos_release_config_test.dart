@@ -36,7 +36,7 @@ void main() {
     ).readAsStringSync();
 
     expect(project, contains('PrivacyInfo.xcprivacy in Resources'));
-    expect(project, contains('path = PrivacyInfo.xcprivacy;'));
+    expect(project, contains('path = Runner/PrivacyInfo.xcprivacy;'));
     _expectPublisherOperatedServerManifest(manifest);
   });
 
@@ -46,6 +46,7 @@ void main() {
       'com.apple.security.app-sandbox': true,
       'com.apple.security.network.client': true,
       'com.apple.security.files.user-selected.read-write': true,
+      'com.apple.security.files.bookmarks.app-scope': true,
       'keychain-access-groups': <dynamic>[],
     });
 

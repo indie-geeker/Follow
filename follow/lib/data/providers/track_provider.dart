@@ -1,11 +1,13 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/data/models/track_filter.dart';
 import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/search_debounce.dart';
+import 'package:follow/data/providers/track_filter_provider.dart';
 
 part 'track_provider.g.dart';
 
-/// Fetch all tracks with pagination
+/// Fetch the library's tracks with pagination, reloading when the filter changes
 @riverpod
 class TracksNotifier extends _$TracksNotifier {
   int _currentPage = 1;
@@ -13,18 +15,26 @@ class TracksNotifier extends _$TracksNotifier {
   bool _isLoadingMore = false;
   bool _hasLoadMoreError = false;
   int _generation = 0;
+  int? _totalCount;
+  TrackFilter _filter = const TrackFilter();
 
   @override
   Future<List<Track>> build() async {
+    // Later pages must use the filter the first page was loaded with.
+    final filter = _filter = ref.watch(trackFilterProvider);
     final generation = ++_generation;
+    _totalCount = null;
     _currentPage = 1;
     _hasMore = true;
     _isLoadingMore = false;
     _hasLoadMoreError = false;
-    final response = await ref.read(apiServiceProvider).getTracks(page: 1);
+    final response = await ref
+        .read(apiServiceProvider)
+        .getTracks(page: 1, filter: filter);
     if (!ref.mounted || generation != _generation) return response.tracks;
     _currentPage = response.page;
     _hasMore = response.page < response.totalPages;
+    _totalCount = response.totalCount;
     return response.tracks;
   }
 
@@ -33,18 +43,26 @@ class TracksNotifier extends _$TracksNotifier {
     if (_hasLoadMoreError && !retry) return;
 
     final generation = _generation;
+    final wasError = _hasLoadMoreError;
     _isLoadingMore = true;
     _hasLoadMoreError = false;
+    if (wasError) {
+      final current = state.value;
+      if (current != null) {
+        state = AsyncValue.data(List<Track>.of(current));
+      }
+    }
     try {
       final nextPage = _currentPage + 1;
       final response = await ref
           .read(apiServiceProvider)
-          .getTracks(page: nextPage);
+          .getTracks(page: nextPage, filter: _filter);
       if (!ref.mounted || generation != _generation) return;
       _currentPage = response.page;
       _hasMore = response.page < response.totalPages;
+      _totalCount = response.totalCount;
       final current = state.value ?? const <Track>[];
-      state = AsyncValue.data([...current, ...response.tracks]);
+      state = AsyncValue.data(_mergeTracksById(current, response.tracks));
     } catch (_) {
       if (!ref.mounted || generation != _generation) return;
       _hasLoadMoreError = true;
@@ -62,16 +80,20 @@ class TracksNotifier extends _$TracksNotifier {
 
   Future<void> refresh() async {
     final generation = ++_generation;
+    _totalCount = null;
     _currentPage = 1;
     _hasMore = true;
     _isLoadingMore = false;
     _hasLoadMoreError = false;
     state = const AsyncValue.loading();
     final result = await AsyncValue.guard(() async {
-      final response = await ref.read(apiServiceProvider).getTracks(page: 1);
+      final response = await ref
+          .read(apiServiceProvider)
+          .getTracks(page: 1, filter: _filter);
       if (!ref.mounted || generation != _generation) return response.tracks;
       _currentPage = response.page;
       _hasMore = response.page < response.totalPages;
+      _totalCount = response.totalCount;
       return response.tracks;
     });
     if (!ref.mounted || generation != _generation) return;
@@ -80,6 +102,9 @@ class TracksNotifier extends _$TracksNotifier {
 
   bool get hasMore => _hasMore;
   bool get hasLoadMoreError => _hasLoadMoreError;
+
+  /// How many tracks match the filter, or null until the first page arrives.
+  int? get totalCount => _totalCount;
 }
 
 /// Fetch user favorites
@@ -126,8 +151,15 @@ class SearchTracks extends _$SearchTracks {
     if (_hasLoadMoreError && !retry) return;
 
     final generation = _generation;
+    final wasError = _hasLoadMoreError;
     _isLoadingMore = true;
     _hasLoadMoreError = false;
+    if (wasError) {
+      final current = state.value;
+      if (current != null) {
+        state = AsyncValue.data(List<Track>.of(current));
+      }
+    }
     try {
       final nextPage = _currentPage + 1;
       final response = await ref
@@ -137,7 +169,7 @@ class SearchTracks extends _$SearchTracks {
       _currentPage = response.page;
       _hasMore = response.page < response.totalPages;
       final current = state.value ?? const <Track>[];
-      state = AsyncValue.data([...current, ...response.tracks]);
+      state = AsyncValue.data(_mergeTracksById(current, response.tracks));
     } catch (_) {
       if (!ref.mounted || generation != _generation) return;
       _hasLoadMoreError = true;
@@ -158,6 +190,18 @@ class SearchTracks extends _$SearchTracks {
 
 const _collectionPageSize = 100;
 const _maxCollectionPages = 50;
+
+List<Track> _mergeTracksById(List<Track> current, List<Track> incoming) {
+  if (incoming.isEmpty) return current;
+  final seenIds = {for (final track in current) track.id};
+  final merged = List<Track>.of(current);
+  for (final track in incoming) {
+    if (seenIds.add(track.id)) {
+      merged.add(track);
+    }
+  }
+  return merged;
+}
 
 Future<List<Track>> _fetchAllCollectionTracks(
   Ref ref, {

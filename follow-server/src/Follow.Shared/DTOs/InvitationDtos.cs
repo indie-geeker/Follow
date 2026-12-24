@@ -26,3 +26,13 @@ public sealed record InvitationAcceptRequest(
     string Email,
     string Password,
     string? DeviceName = null);
+
+public sealed record InvitationListItemDto(
+    Guid Id,
+    string Role,
+    string? IntendedEmail,
+    string Status,
+    DateTime CreatedAt,
+    DateTime ExpiresAt,
+    DateTime? UsedAt,
+    DateTime? RevokedAt);

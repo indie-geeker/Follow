@@ -47,7 +47,7 @@ public class UserMusicService : IUserMusicService
                 f.Track.LyricsInstrumental, f.Track.LyricsFormat,
                 f.Track.Codec, f.Track.IsLossless, f.Track.SampleRateHz, f.Track.BitDepth, f.Track.BitRateKbps,
                 TrackAudioVersion.Create(f.Track.ContentSha256, f.Track.FilePath, f.Track.FileSizeBytes, f.Track.ExternalFileModifiedAt),
-                f.Track.TrackNumber, f.Track.DiscNumber))
+                f.Track.TrackNumber, f.Track.DiscNumber, f.Track.MetadataLocked))
             .ToListAsync();
     }
 
@@ -126,7 +126,7 @@ public class UserMusicService : IUserMusicService
                 h.Track.LyricsInstrumental, h.Track.LyricsFormat,
                 h.Track.Codec, h.Track.IsLossless, h.Track.SampleRateHz, h.Track.BitDepth, h.Track.BitRateKbps,
                 TrackAudioVersion.Create(h.Track.ContentSha256, h.Track.FilePath, h.Track.FileSizeBytes, h.Track.ExternalFileModifiedAt),
-                h.Track.TrackNumber, h.Track.DiscNumber),
+                h.Track.TrackNumber, h.Track.DiscNumber, h.Track.MetadataLocked),
                 h.PlayedAt,
                 h.PlayDurationSeconds))
             .ToListAsync();
@@ -186,22 +186,34 @@ public class UserMusicService : IUserMusicService
         
         if (count > 300)
         {
-            // Identify records to delete (keep top 300 newest)
-            // We want to remove the oldest ones.
-            // Ordering by PlayedAt DESC gives newest first.
-            // Skip 300 gives us the ones to delete.
-            
-            var recordsToDelete = await _context.PlayHistories
+            var oldestIds = await _context.PlayHistories
+                .AsNoTracking()
                 .Where(h => h.UserId == userId)
                 .OrderByDescending(h => h.PlayedAt)
                 .ThenBy(h => h.Id)
                 .Skip(300)
+                .Select(h => h.Id)
                 .ToListAsync();
 
-            if (recordsToDelete.Any())
+            if (oldestIds.Count > 0)
             {
-                _context.PlayHistories.RemoveRange(recordsToDelete);
-                await _context.SaveChangesAsync();
+                if (_context.Database.IsRelational())
+                {
+                    await _context.PlayHistories
+                        .Where(h => oldestIds.Contains(h.Id))
+                        .ExecuteDeleteAsync();
+                }
+                else
+                {
+                    var recordsToDelete = await _context.PlayHistories
+                        .Where(h => oldestIds.Contains(h.Id))
+                        .ToListAsync();
+                    if (recordsToDelete.Count > 0)
+                    {
+                        _context.PlayHistories.RemoveRange(recordsToDelete);
+                        await _context.SaveChangesAsync();
+                    }
+                }
             }
         }
     }

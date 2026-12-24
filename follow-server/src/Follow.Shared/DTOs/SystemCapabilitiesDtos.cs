@@ -8,6 +8,7 @@ public sealed record SystemCapabilitiesDto(
     string? DirectLibraryAlias = null,
     bool LrcLibEnabled = false,
     TranscodingCapabilitiesDto? Transcoding = null,
-    bool CanScanImport = false);
+    bool CanScanImport = false,
+    bool TrackFilters = false);
 
 public sealed record TranscodingCapabilitiesDto(bool Enabled, bool Available, IReadOnlyList<string> Profiles);

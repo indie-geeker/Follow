@@ -8,7 +8,7 @@ Follow 是家庭音乐服务的单仓库，包含 .NET API、Vue 管理后台和
 - 本地目录托管使用 `docker compose -f docker-compose.local.yml up -d --build`。
 - 只读曲库在本地目录托管配置后追加 `-f docker-compose.direct.yml`，并在 `.env` 设置 `FOLLOW_MUSIC_LIBRARY_PATH`。使用发布镜像时，将基础配置换为 `docker-compose.release.local.yml`。
 
-本地开发版本固定为 Flutter 3.47.6（Dart 3.13.5）、.NET SDK 10.0.401、Node 24.21.0 和 pnpm 12.9.1。仓库根目录 `mise.toml` 管理 .NET、Node 和 pnpm，`global.json` 固定 .NET SDK；Flutter 由 `follow/.fvmrc` 管理。在 `follow/` 中使用 `fvm flutter` 和 `fvm dart`，在 `follow-admin/` 中使用 `pnpm install`、`pnpm dev`。
+本地开发版本固定为 Flutter 3.47.9（Dart 3.13.7）、.NET SDK 10.0.401、Node 24.21.0 和 pnpm 12.9.1。仓库根目录 `mise.toml` 管理 .NET、Node 和 pnpm，`global.json` 固定 .NET SDK；Flutter 由 `follow/.fvmrc` 管理。在 `follow/` 中使用 `fvm flutter` 和 `fvm dart`，在 `follow-admin/` 中使用 `pnpm install`、`pnpm dev`。
 
 音乐初始化与浏览器上传都先进入分析和人工复核，不会在分析阶段自动创建正式曲目。API 镜像固定使用官方 `fpcalc 1.6.1` 发布包，并按 amd64/arm64 分别校验 SHA-256；托管模式的 `/health/ready` 检查指纹工具是否就绪。只读曲库模式检查音乐目录是否可读。
 

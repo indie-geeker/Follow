@@ -2,11 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/utils/duration_utils.dart';
 
+/// Opacity of the buffered part of a progress bar, drawn in the neutral
+/// foreground color so that it stays apart from the colored played part.
+const bufferedTrackAlpha = 0.35;
+
 /// A reusable progress bar for audio playback.
 /// Shows current position, duration, and supports seeking via drag.
 class PlayerProgressBar extends StatefulWidget {
   final Duration position;
   final Duration duration;
+
+  /// How far the audio is loaded, shown as a fill behind the played part.
+  final Duration buffered;
   final ValueChanged<Duration> onSeek;
   final bool showTimeLabels;
   final double height;
@@ -18,6 +25,7 @@ class PlayerProgressBar extends StatefulWidget {
     required this.position,
     required this.duration,
     required this.onSeek,
+    this.buffered = Duration.zero,
     this.showTimeLabels = true,
     this.height = 6,
     this.thumbRadius = 8,
@@ -36,6 +44,12 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
     if (_isDragging) return _dragProgress;
     if (widget.duration.inMilliseconds <= 0) return 0.0;
     return (widget.position.inMilliseconds / widget.duration.inMilliseconds)
+        .clamp(0.0, 1.0);
+  }
+
+  double get _bufferedProgress {
+    if (widget.duration.inMilliseconds <= 0) return 0.0;
+    return (widget.buffered.inMilliseconds / widget.duration.inMilliseconds)
         .clamp(0.0, 1.0);
   }
 
@@ -125,6 +139,22 @@ class _PlayerProgressBarState extends State<PlayerProgressBar> {
                             color: _trackColor(),
                             borderRadius: BorderRadius.circular(
                               widget.height / 2,
+                            ),
+                          ),
+                        ),
+                        // Buffered fill
+                        FractionallySizedBox(
+                          key: const ValueKey('player-buffered-fill'),
+                          widthFactor: _bufferedProgress,
+                          child: Container(
+                            height: widget.height,
+                            decoration: BoxDecoration(
+                              color: _foregroundColor(
+                                alpha: bufferedTrackAlpha,
+                              ),
+                              borderRadius: BorderRadius.circular(
+                                widget.height / 2,
+                              ),
                             ),
                           ),
                         ),

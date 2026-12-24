@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/data/models/track_filter.dart';
 import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/data/services/api/api_service.dart';
@@ -113,6 +114,7 @@ class _RaceTrackApi extends ApiService {
     String? search,
     String? artistId,
     String? albumId,
+    TrackFilter filter = const TrackFilter(),
   }) async {
     requestedPages.add(page);
     if (page == 2 && !resolvePage2Immediately) {
@@ -142,6 +144,7 @@ class _MultiPageCollectionTrackApi extends ApiService {
     String? search,
     String? artistId,
     String? albumId,
+    TrackFilter filter = const TrackFilter(),
   }) async {
     expect(pageSize, 100);
     if (albumId != null) {
@@ -180,6 +183,7 @@ class _PagedTrackApi extends ApiService {
     String? search,
     String? artistId,
     String? albumId,
+    TrackFilter filter = const TrackFilter(),
   }) async {
     requestedPages.add(page);
     await Future<void>.delayed(const Duration(milliseconds: 10));

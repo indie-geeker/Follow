@@ -44,8 +44,8 @@ if (isReleaseBuildRequested && !hasReleaseSigning) {
 }
 
 android {
-    namespace = "com.follow.follow"
-    compileSdk = flutter.compileSdkVersion
+    namespace = "com.indiegeeker.follow"
+    compileSdk = libs.versions.compileSdk.get().toInt()
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -53,12 +53,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
 
     defaultConfig {
-        applicationId = "com.follow.follow"
+        applicationId = "com.indiegeeker.follow"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -84,6 +86,7 @@ android {
 
     buildTypes {
         release {
+            // Without a release key the artifact stays unsigned, never debug-signed.
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }

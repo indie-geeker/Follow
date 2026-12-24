@@ -11,6 +11,19 @@
     </div>
 
     <el-card class="content-card admin-list-card">
+      <el-alert
+        v-if="loadError"
+        :title="loadError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="list-error-alert"
+      >
+        <template #default>
+          <el-button link type="primary" @click="loadAlbums">重试</el-button>
+        </template>
+      </el-alert>
+
       <div class="list-toolbar">
         <el-input
           v-model="searchQuery"
@@ -21,6 +34,7 @@
           class="list-toolbar__search"
         />
         <el-checkbox v-model="onlyEmpty">仅看空专辑</el-checkbox>
+        <el-button :icon="Refresh" :loading="loading" @click="loadAlbums">刷新</el-button>
         <span class="list-toolbar__meta" role="status" aria-live="polite">
           共 {{ filteredAlbums.length }} / {{ albums.length }} 张专辑
         </span>
@@ -28,7 +42,7 @@
 
       <el-table
         height="100%"
-        :data="filteredAlbums"
+        :data="pagedAlbums"
         v-loading="loading"
         :empty-text="searchQuery.trim() || onlyEmpty ? '没有匹配的专辑' : '暂无专辑'"
         class="custom-table"
@@ -39,6 +53,7 @@
               <el-image
                 v-if="toCoverProxyUrl(row.coverUrl)"
                 :src="toCoverProxyUrl(row.coverUrl)"
+                lazy
                 class="album-cover"
                 fit="cover"
               />
@@ -61,7 +76,15 @@
         </el-table-column>
         <el-table-column label="曲目数" width="90" align="center">
           <template #default="{ row }">
-            <span :class="{ 'empty-value': !(row.trackCount ?? 0) }">{{ row.trackCount ?? 0 }}</span>
+            <el-button
+              v-if="(row.trackCount ?? 0) > 0"
+              link
+              type="primary"
+              @click="router.push({ name: 'Tracks', query: { albumId: row.id } })"
+            >
+              {{ row.trackCount }}
+            </el-button>
+            <span v-else class="empty-value">0</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150">
@@ -73,6 +96,13 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <AdminPagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="filteredAlbums.length"
+        @size-change="page = 1"
+      />
     </el-card>
 
     <el-dialog
@@ -142,12 +172,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, onBeforeUnmount, computed } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, computed, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import type { UploadRequestHandler } from 'element-plus/es/components/upload/src/upload'
-import { Plus, Collection, Search } from '@element-plus/icons-vue'
+import { Plus, Collection, Refresh, Search } from '@element-plus/icons-vue'
 import api from '@/api'
 import { createApiUpload } from '@/api/upload'
+import AdminPagination from '@/components/AdminPagination.vue'
 import type { Album, ArtistRef, CoverUploadResponse } from '@/types/music'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { normalizeCoverObjectKey, toCoverProxyUrl } from '@/utils/coverUrl'
@@ -165,11 +197,15 @@ interface AlbumForm {
   coverUrl: string
 }
 
+const router = useRouter()
 const loading = ref(false)
+const loadError = ref('')
 const saving = ref(false)
 const uploadingCover = ref(false)
 const searchQuery = ref('')
 const onlyEmpty = ref(false)
+const page = ref(1)
+const pageSize = ref(50)
 const albums = ref<Album[]>([])
 const artists = ref<ArtistRef[]>([])
 const dialogVisible = ref(false)
@@ -211,6 +247,15 @@ const filteredAlbums = computed(() => {
   })
 })
 
+const pagedAlbums = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return filteredAlbums.value.slice(start, start + pageSize.value)
+})
+
+watch([searchQuery, onlyEmpty], () => {
+  page.value = 1
+})
+
 const coverUploadUrl = computed(() => `/api/albums/${form.id}/cover`)
 const rawUploadAlbumCover = createApiUpload(() => coverUploadUrl.value)
 
@@ -235,6 +280,7 @@ const uploadAlbumCover: UploadRequestHandler = async (options) => {
 async function loadAlbums() {
   const token = loadGate.begin()
   loading.value = true
+  loadError.value = ''
   try {
     const [albumsRes, artistsRes] = await Promise.all([
       api.get<Album[]>('/api/albums'),
@@ -244,7 +290,10 @@ async function loadAlbums() {
     albums.value = albumsRes.data
     artists.value = artistsRes.data
   } catch (err) {
-    if (loadGate.isLatest(token)) ElMessage.error(getApiErrorMessage(err, '加载专辑失败'))
+    if (loadGate.isLatest(token)) {
+      loadError.value = getApiErrorMessage(err, '加载专辑失败')
+      ElMessage.error(loadError.value)
+    }
   } finally {
     if (loadGate.isLatest(token)) loading.value = false
   }
@@ -323,6 +372,10 @@ onBeforeUnmount(() => loadGate.invalidate())
 </script>
 
 <style scoped>
+.list-error-alert {
+  margin-bottom: 12px;
+}
+
 .add-btn {
   padding: 12px 20px;
   font-weight: 600;

@@ -25,6 +25,11 @@ void main() {
     expect(find.byType(SvgPicture), findsNothing);
     expect(find.byType(Shimmer), findsOneWidget);
     expect(tester.getSize(find.byKey(const Key('skeleton'))).height, 216);
+    final bar = find.descendant(
+      of: find.byKey(const Key('skeleton-content')),
+      matching: find.byType(DecoratedBox),
+    );
+    expect(tester.getSize(bar.first), const Size(800, 64));
   });
 
   testWidgets('disables shimmer under reduced motion', (tester) async {

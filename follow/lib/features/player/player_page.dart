@@ -18,8 +18,12 @@ import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/core/theme/player_palette_provider.dart';
 import 'package:follow/core/utils/duration_utils.dart';
+import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/features/player/player_track_intent.dart';
+import 'package:follow/shared/gestures/drag_commit.dart';
 import 'package:follow/shared/widgets/lyrics/interactive_lyrics_view.dart';
+import 'package:follow/shared/widgets/marquee_text.dart';
+import 'package:follow/shared/widgets/mini_player.dart';
 import 'package:follow/shared/widgets/play_queue_sheet.dart';
 import 'package:follow/shared/widgets/player/folded_track_queue.dart';
 import 'package:follow/shared/widgets/player/player_cover_art.dart';
@@ -27,8 +31,10 @@ import 'package:follow/shared/widgets/player/player_aurora_background.dart';
 import 'package:follow/shared/widgets/player/player_main_controls.dart';
 import 'package:follow/shared/widgets/player/player_volume_control.dart';
 import 'package:follow/shared/widgets/player/playlist_gallery_drawer.dart';
+import 'package:follow/shared/widgets/player_progress_bar.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
+import 'package:follow/shared/widgets/surfaces/app_sheet.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 import 'package:follow/shared/widgets/track_options_sheet.dart';
@@ -48,6 +54,7 @@ const playerPlaylistGallerySemanticsKey = ValueKey(
 const playerPlaylistGuidanceOpacityKey = ValueKey(
   'player-playlist-guidance-opacity',
 );
+const playerPlaylistCloseSurfaceKey = ValueKey('player-playlist-close-surface');
 const playerTopChromeSurfaceKey = ValueKey('player-top-chrome-surface');
 const playerLyricsSurfaceKey = ValueKey('player-lyrics-surface');
 const playerQueueSurfaceKey = ValueKey('player-queue-surface');
@@ -69,8 +76,8 @@ class PlayerPage extends ConsumerStatefulWidget {
 
 class _PlayerPageState extends ConsumerState<PlayerPage> {
   static const _playlistOpenThreshold = 88.0;
-  static const _pageDismissThreshold = 96.0;
-  static const _pageDismissVelocity = 700.0;
+  static const _playlistCloseThreshold = 64.0;
+  static const _pageDismissFraction = 0.16;
   static const _foldedQueueIdleDuration = Duration(seconds: 2);
   static const _trackCommitIdleDuration = Duration(milliseconds: 120);
 
@@ -81,6 +88,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   double _queueRevealProgress = 0;
   bool _playlistGalleryOpen = false;
   bool _playlistDragActive = false;
+  double _playlistDragOrigin = 0;
   bool _queueOpen = false;
   bool _recordGestureActive = false;
   bool _lyricsGestureActive = false;
@@ -97,6 +105,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   Offset? _pageDismissDragOrigin;
   VelocityTracker? _pageDismissVelocityTracker;
   final _topChromeDismissExclusionKey = GlobalKey();
+  final _pullStripDismissExclusionKey = GlobalKey();
   final _recordDismissExclusionKey = GlobalKey();
   final _controlDeckDismissExclusionKey = GlobalKey();
   Timer? _foldedQueueAutoCloseTimer;
@@ -158,11 +167,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   void _showMoreMenu(BuildContext context, Track track) {
     _dismissFoldedQueueForExternalInteraction();
-    showModalBottomSheet<void>(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
+    showAppSheet<void>(
+      context,
       builder: (_) => TrackOptionsSheet(track: track),
     );
   }
@@ -619,7 +625,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   void _handlePlaylistPullStart() {
     _restoreTrackIntentToCurrent();
     _dismissFoldedQueueForExternalInteraction();
-    setState(() => _playlistDragActive = true);
+    setState(() {
+      _playlistDragActive = true;
+      _playlistDragOrigin = _playlistPullDistance;
+    });
   }
 
   void _handlePlaylistPullUpdate(
@@ -635,10 +644,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   void _handlePlaylistPullEnd(DragEndDetails details, double galleryHeight) {
-    final velocity = details.velocity.pixelsPerSecond.dy;
-    final shouldOpen = velocity <= -700
-        ? false
-        : _playlistPullDistance >= _playlistOpenThreshold || velocity >= 700;
+    // Judge the drag from where it started, so closing an open gallery takes
+    // the same small push as opening it.
+    final wasOpen = _playlistGalleryOpen;
+    final distance = _playlistPullDistance - _playlistDragOrigin;
+    final committed =
+        (wasOpen ? distance < 0 : distance > 0) &&
+        shouldCommitDrag(
+          distance: distance,
+          velocity: details.velocity.pixelsPerSecond.dy,
+          threshold: wasOpen ? _playlistCloseThreshold : _playlistOpenThreshold,
+          minimumDistance: 24,
+        );
+    final shouldOpen = wasOpen != committed;
     setState(() {
       _playlistGalleryOpen = shouldOpen;
       _playlistDragActive = false;
@@ -651,7 +669,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         _lyricsHorizontalDrag = 0;
       }
     });
-    if (shouldOpen) HapticFeedback.selectionClick();
+    if (committed) HapticFeedback.selectionClick();
   }
 
   void _cancelPlaylistPull(double galleryHeight) {
@@ -670,6 +688,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   bool _isPageDismissExcluded(Offset point) {
     return _containsGlobalPoint(_topChromeDismissExclusionKey, point) ||
+        _containsGlobalPoint(_pullStripDismissExclusionKey, point) ||
         _containsGlobalPoint(_recordDismissExclusionKey, point) ||
         _containsGlobalPoint(_controlDeckDismissExclusionKey, point);
   }
@@ -717,9 +736,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         ?.getVelocity()
         .pixelsPerSecond
         .dy;
-    final shouldDismiss =
-        _pageDismissOffset >= _pageDismissThreshold ||
-        (velocity ?? 0) >= _pageDismissVelocity;
+    final shouldDismiss = shouldCommitDrag(
+      distance: _pageDismissOffset,
+      velocity: velocity ?? 0,
+      threshold: MediaQuery.sizeOf(context).height * _pageDismissFraction,
+      minimumDistance: 48,
+    );
     _clearPageDismissTracking();
     if (shouldDismiss) {
       setState(() {
@@ -764,6 +786,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         _pageDismissInProgress = false;
         _pageDismissOffset = 0;
       });
+    }
+  }
+
+  /// Leaves the player from any layer. System back steps through the layers
+  /// instead, so this deliberately bypasses the [PopScope].
+  void _closePlayer() {
+    _cancelTrackCommitTimer();
+    _submittedOccurrences.clear();
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop();
+    } else {
+      context.router.maybePop();
     }
   }
 
@@ -849,6 +884,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         appBar: AppBar(
           backgroundColor: Colors.transparent,
           leading: IconButton(
+            tooltip: l10n.get('close'),
             icon: const Icon(Icons.keyboard_arrow_down),
             onPressed: () => context.router.maybePop(),
           ),
@@ -926,86 +962,105 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     final topChromeAlpha = 0.22 * (1 - playlistRevealProgress);
     final topChromeBlur = 18.0 * (1 - playlistRevealProgress);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final showingLyrics = _visualMode == _PlayerVisualMode.lyrics;
+    final trackInfoHeight = compactHeight ? 64.0 : 104.0;
     final playerScaffold = Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        key: _topChromeDismissExclusionKey,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        flexibleSpace: ClipRect(
-          child: BackdropFilter.grouped(
-            key: ValueKey('player-top-chrome'),
-            filter: ImageFilter.blur(
-              sigmaX: topChromeBlur,
-              sigmaY: topChromeBlur,
+      // The whole top chrome pulls the gallery, not just the visible handle.
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(kToolbarHeight + 48),
+        child: _buildPlaylistPullDetector(
+          galleryHeight: galleryHeight,
+          child: AppBar(
+            key: _topChromeDismissExclusionKey,
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            flexibleSpace: ClipRect(
+              child: BackdropFilter.grouped(
+                key: ValueKey('player-top-chrome'),
+                filter: ImageFilter.blur(
+                  sigmaX: topChromeBlur,
+                  sigmaY: topChromeBlur,
+                ),
+                child: ColoredBox(
+                  key: playerTopChromeSurfaceKey,
+                  color: palette.scrim.withValues(alpha: topChromeAlpha),
+                ),
+              ),
             ),
-            child: ColoredBox(
-              key: playerTopChromeSurfaceKey,
-              color: palette.scrim.withValues(alpha: topChromeAlpha),
+            leading: IconButton(
+              tooltip: l10n.get('close'),
+              icon: Icon(
+                Icons.keyboard_arrow_down,
+                color: _foregroundColor(context),
+              ),
+              onPressed: _closePlayer,
+            ),
+            title: MarqueeText(
+              showingLyrics ? currentTrack.title : '',
+              style: TextStyle(color: _foregroundColor(context), fontSize: 16),
+            ),
+            centerTitle: true,
+            actions: [
+              IconButton(
+                key: const ValueKey('player-visual-mode-toggle'),
+                tooltip: _visualMode == _PlayerVisualMode.lyrics
+                    ? l10n.get('recordView')
+                    : l10n.get('lyricsView'),
+                icon: Icon(
+                  _visualMode == _PlayerVisualMode.lyrics
+                      ? Icons.album_rounded
+                      : Icons.lyrics_outlined,
+                  color: _visualMode == _PlayerVisualMode.lyrics
+                      ? palette.primaryControl
+                      : _foregroundColor(context),
+                ),
+                onPressed: () {
+                  if (_visualMode == _PlayerVisualMode.lyrics) {
+                    _showRecord();
+                  } else {
+                    _showLyrics(MediaQuery.sizeOf(context).width);
+                  }
+                },
+              ),
+              IconButton(
+                key: const ValueKey('player-favorite-button'),
+                tooltip: isFavorite
+                    ? l10n.get('unfavorite')
+                    : l10n.get('favorite'),
+                icon: Icon(
+                  isFavorite
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  color: isFavorite ? tokens.error : _foregroundColor(context),
+                ),
+                onPressed: () async {
+                  try {
+                    await ref
+                        .read(isFavoriteProvider(currentTrack.id).notifier)
+                        .toggle();
+                  } catch (_) {
+                    if (context.mounted) {
+                      SnackBarHelper.showError(
+                        context,
+                        l10n.get('operationFailed'),
+                      );
+                    }
+                  }
+                },
+              ),
+              IconButton(
+                icon: Icon(Icons.more_horiz, color: _foregroundColor(context)),
+                onPressed: () => _showMoreMenu(context, currentTrack),
+              ),
+              const SizedBox(width: 4),
+            ],
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(48),
+              child: _buildPlaylistPullHandle(galleryHeight: galleryHeight),
             ),
           ),
-        ),
-        leading: IconButton(
-          icon: Icon(
-            Icons.keyboard_arrow_down,
-            color: _foregroundColor(context),
-          ),
-          onPressed: () {
-            _cancelTrackCommitTimer();
-            _submittedOccurrences.clear();
-            context.router.maybePop();
-          },
-        ),
-        title: Text(
-          _visualMode == _PlayerVisualMode.lyrics ? currentTrack.title : '',
-          style: TextStyle(color: _foregroundColor(context), fontSize: 16),
-        ),
-        centerTitle: true,
-        actions: [
-          IconButton(
-            key: const ValueKey('player-visual-mode-toggle'),
-            tooltip: _visualMode == _PlayerVisualMode.lyrics
-                ? l10n.get('recordView')
-                : l10n.get('lyricsView'),
-            icon: Icon(
-              _visualMode == _PlayerVisualMode.lyrics
-                  ? Icons.album_rounded
-                  : Icons.lyrics_outlined,
-              color: _visualMode == _PlayerVisualMode.lyrics
-                  ? palette.primaryControl
-                  : _foregroundColor(context),
-            ),
-            onPressed: () {
-              if (_visualMode == _PlayerVisualMode.lyrics) {
-                _showRecord();
-              } else {
-                _showLyrics(MediaQuery.sizeOf(context).width);
-              }
-            },
-          ),
-          IconButton(
-            key: const ValueKey('player-favorite-button'),
-            tooltip: isFavorite ? l10n.get('unfavorite') : l10n.get('favorite'),
-            icon: Icon(
-              isFavorite
-                  ? Icons.favorite_rounded
-                  : Icons.favorite_border_rounded,
-              color: isFavorite ? tokens.error : _foregroundColor(context),
-            ),
-            onPressed: () {
-              ref.read(isFavoriteProvider(currentTrack.id).notifier).toggle();
-            },
-          ),
-          IconButton(
-            icon: Icon(Icons.more_horiz, color: _foregroundColor(context)),
-            onPressed: () => _showMoreMenu(context, currentTrack),
-          ),
-          const SizedBox(width: 4),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(48),
-          child: _buildPlaylistPullHandle(galleryHeight: galleryHeight),
         ),
       ),
       body: PlayerAuroraBackground(
@@ -1032,20 +1087,30 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                         lyricsAsync: lyricsAsync,
                         audioService: audioService,
                         recordSize: compactHeight ? 150 : 280,
+                        galleryHeight: galleryHeight,
                         isPlaying: isPlaying,
                         palette: palette,
                       ),
                     ),
-                    SizedBox(
-                      key: const ValueKey('player-track-info-slot'),
-                      height: compactHeight ? 64 : 104,
-                      child: _visualMode == _PlayerVisualMode.lyrics
-                          ? const SizedBox.shrink()
-                          : _buildTrackInfo(
-                              visualTrack,
-                              isDark,
-                              compact: compactHeight,
-                            ),
+                    _LyricsLayoutTransition(
+                      collapsed: showingLyrics,
+                      builder: (context, progress) => SizedBox(
+                        key: const ValueKey('player-track-info-slot'),
+                        height: trackInfoHeight * (1 - progress),
+                        child: showingLyrics
+                            ? null
+                            : ClipRect(
+                                child: OverflowBox(
+                                  minHeight: trackInfoHeight,
+                                  maxHeight: trackInfoHeight,
+                                  child: _buildTrackInfo(
+                                    visualTrack,
+                                    isDark,
+                                    compact: compactHeight,
+                                  ),
+                                ),
+                              ),
+                      ),
                     ),
                   ],
                 ),
@@ -1095,62 +1160,89 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                 ),
               Padding(
                 padding: EdgeInsets.fromLTRB(
-                  compactHeight ? 12 : 20,
+                  compactHeight ? 12 : 16,
                   compactHeight ? 4 : 8,
-                  compactHeight ? 12 : 20,
-                  compactHeight ? 8 : 20,
+                  compactHeight ? 12 : 16,
+                  compactHeight ? 8 : 16,
                 ),
                 child: KeyedSubtree(
                   key: _controlDeckDismissExclusionKey,
                   child: GlassPanel(
                     key: const ValueKey('player-control-deck'),
                     tier: GlassTier.standard,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: compactHeight ? 8 : 12,
-                      vertical: compactHeight ? 4 : 8,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _PlayerTimeline(
-                          trackDurationSeconds: currentTrack.durationSeconds,
-                          palette: palette,
-                          foregroundColor: _foregroundColor(context),
-                          audioService: audioService,
+                    // Lyrics keep only the mini bar; the full deck folds down
+                    // into it and the lyrics take over the freed space.
+                    child: _CollapsingDeck(
+                      collapsed: showingLyrics,
+                      mini: MiniPlayer(embedded: true, onTap: _showRecord),
+                      full: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compactHeight ? 8 : 12,
+                          vertical: compactHeight ? 4 : 12,
                         ),
-                        if (!compactHeight)
-                          PlayerVolumeControl(
-                            palette: palette,
-                            onInteractionStart:
-                                _dismissFoldedQueueForExternalInteraction,
-                          ),
-                        AudioQualityMenu(track: currentTrack),
-                        SizedBox(height: compactHeight ? 2 : 6),
-                        Listener(
-                          onPointerDown: (_) {
-                            _cancelTrackCommitTimer();
-                            _dismissFoldedQueueForExternalInteraction();
-                          },
-                          child: PlayerMainControls(
-                            palette: palette,
-                            isPlaying: isPlaying,
-                            isBuffering: isBuffering,
-                            onPlayPause: () {
-                              if (isPlaying) {
-                                _runCommittedAudioAction(audioService.pause);
-                              } else {
-                                _runCommittedAudioAction(audioService.play);
-                              }
-                            },
-                            onPrevious: () => _runCommittedAudioAction(
-                              audioService.playPrevious,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _PlayerTimeline(
+                              trackDurationSeconds:
+                                  currentTrack.durationSeconds,
+                              palette: palette,
+                              foregroundColor: _foregroundColor(context),
+                              audioService: audioService,
                             ),
-                            onNext: () =>
-                                _runCommittedAudioAction(audioService.playNext),
-                            onShowQueue: () => _showPlayQueue(context, palette),
-                          ),
+                            SizedBox(height: compactHeight ? 0 : 4),
+                            Listener(
+                              onPointerDown: (_) {
+                                _cancelTrackCommitTimer();
+                                _dismissFoldedQueueForExternalInteraction();
+                              },
+                              child: PlayerMainControls(
+                                palette: palette,
+                                compact: compactHeight,
+                                isPlaying: isPlaying,
+                                isBuffering: isBuffering,
+                                onPlayPause: () {
+                                  if (isPlaying || isBuffering) {
+                                    _runCommittedAudioAction(
+                                      audioService.pause,
+                                    );
+                                  } else {
+                                    _runCommittedAudioAction(audioService.play);
+                                  }
+                                },
+                                onPrevious: () => _runCommittedAudioAction(
+                                  audioService.playPrevious,
+                                ),
+                                onNext: () => _runCommittedAudioAction(
+                                  audioService.playNext,
+                                ),
+                              ),
+                            ),
+                            if (!compactHeight) ...[
+                              const SizedBox(height: 4),
+                              PlayerVolumeControl(
+                                palette: palette,
+                                onInteractionStart:
+                                    _dismissFoldedQueueForExternalInteraction,
+                              ),
+                            ],
+                            Listener(
+                              onPointerDown: (_) {
+                                _cancelTrackCommitTimer();
+                                _dismissFoldedQueueForExternalInteraction();
+                              },
+                              child: PlayerSecondaryControls(
+                                onShowQueue: () =>
+                                    _showPlayQueue(context, palette),
+                                child: AudioQualityMenu(
+                                  track: currentTrack,
+                                  showLabel: true,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -1235,17 +1327,31 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                         _playlistPullDistance,
                         0,
                       ),
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _playlistGalleryOpen ? _closeTopLayer : null,
-                        child: Listener(
-                          onPointerDown: (_) {
-                            if (!_foldedQueueInteractionActive) {
-                              _dismissFoldedQueueForExternalInteraction();
-                            }
-                          },
-                          child: playerScaffold,
-                        ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Listener(
+                            onPointerDown: (_) {
+                              if (!_foldedQueueInteractionActive) {
+                                _dismissFoldedQueueForExternalInteraction();
+                              }
+                            },
+                            child: playerScaffold,
+                          ),
+                          // While the gallery is open the displaced player is
+                          // one large target: tap or push it up to close.
+                          if (_playlistGalleryOpen)
+                            Semantics(
+                              button: true,
+                              label: l10n.get('pushUpClosePlaylists'),
+                              child: _buildPlaylistPullDetector(
+                                key: playerPlaylistCloseSurfaceKey,
+                                galleryHeight: galleryHeight,
+                                onTap: _closeTopLayer,
+                                child: const SizedBox.expand(),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ],
@@ -1258,57 +1364,81 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     );
   }
 
-  Widget _buildPlaylistPullHandle({required double galleryHeight}) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final progress = (_playlistPullDistance / galleryHeight).clamp(0.0, 1.0);
-    final guidanceProgress = (_playlistPullDistance / _playlistOpenThreshold)
-        .clamp(0.0, 1.0);
+  Widget _buildPlaylistPullDetector({
+    Key? key,
+    required double galleryHeight,
+    VoidCallback? onTap,
+    required Widget child,
+  }) {
     return GestureDetector(
-      key: playerPlaylistPullHandleKey,
+      key: key,
       behavior: HitTestBehavior.opaque,
+      onTap: onTap,
       onVerticalDragStart: (_) => _handlePlaylistPullStart(),
       onVerticalDragUpdate: (details) =>
           _handlePlaylistPullUpdate(details, galleryHeight),
       onVerticalDragEnd: (details) =>
           _handlePlaylistPullEnd(details, galleryHeight),
       onVerticalDragCancel: () => _cancelPlaylistPull(galleryHeight),
-      child: SizedBox(
-        height: 48,
-        child: Opacity(
-          key: playerPlaylistGuidanceOpacityKey,
-          opacity: math.max(0.7, guidanceProgress),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              AnimatedContainer(
-                duration: reduceMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 120),
-                width: 42 + progress * 14,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: _foregroundColor(
-                    context,
-                    alpha: 0.24 + progress * 0.3,
+      child: child,
+    );
+  }
+
+  Widget _buildPlaylistPullHandle({required double galleryHeight}) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final progress = (_playlistPullDistance / galleryHeight).clamp(0.0, 1.0);
+    final guidanceProgress = (_playlistPullDistance / _playlistOpenThreshold)
+        .clamp(0.0, 1.0);
+    final l10n = AppLocalizations.of(context);
+    final hint = _playlistGalleryOpen
+        ? l10n.get('pushUpClosePlaylists')
+        : _playlistPullDistance >= _playlistOpenThreshold
+        ? l10n.get('releaseOpenPlaylists')
+        : null;
+    return SizedBox(
+      key: playerPlaylistPullHandleKey,
+      height: 48,
+      child: Opacity(
+        key: playerPlaylistGuidanceOpacityKey,
+        opacity: math.max(0.7, guidanceProgress),
+        // Left of center: the tonearm base sits on the center line.
+        child: Align(
+          alignment: const Alignment(-0.72, 0),
+          child: Semantics(
+            label: hint ?? l10n.get('pullDownSwitchPlaylists'),
+            excludeSemantics: true,
+            // The hint hangs below the bar, so the bar never moves for it.
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                AnimatedContainer(
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 120),
+                  width: 42 + progress * 14,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: _foregroundColor(
+                      context,
+                      alpha: 0.24 + progress * 0.3,
+                    ),
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                  borderRadius: BorderRadius.circular(2),
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _playlistGalleryOpen
-                    ? AppLocalizations.of(context).get('pushUpClosePlaylists')
-                    : _playlistPullDistance >= _playlistOpenThreshold
-                    ? AppLocalizations.of(context).get('releaseOpenPlaylists')
-                    : AppLocalizations.of(
-                        context,
-                      ).get('pullDownSwitchPlaylists'),
-                style: TextStyle(
-                  fontSize: 11,
-                  color: _foregroundColor(context, alpha: 0.5),
-                ),
-              ),
-            ],
+                if (hint != null)
+                  Positioned(
+                    top: 8,
+                    child: Text(
+                      hint,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: _foregroundColor(context, alpha: 0.5),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1325,6 +1455,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     required AsyncValue<List<LyricLine>> lyricsAsync,
     required AudioPlayerService audioService,
     required double recordSize,
+    required double galleryHeight,
     required bool isPlaying,
     required PlayerPalette palette,
   }) {
@@ -1347,6 +1478,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           key: playerQueueSurfaceKey,
           clipBehavior: Clip.hardEdge,
           children: [
+            // The gap between the handle and the record belongs to the pull
+            // gesture too, otherwise a slightly low pull closes the player.
+            Positioned(
+              key: _pullStripDismissExclusionKey,
+              left: 0,
+              right: 0,
+              top: 0,
+              height: math.max(0, (constraints.maxHeight - recordSize) / 2),
+              child: _buildPlaylistPullDetector(
+                galleryHeight: galleryHeight,
+                child: const SizedBox.expand(),
+              ),
+            ),
             Positioned(
               left: 18,
               top: math.max(0, (constraints.maxHeight - recordSize) / 2),
@@ -1474,7 +1618,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       },
       onHorizontalDragEnd: (details) {
         final velocity = details.velocity.pixelsPerSecond.dx;
-        final shouldReturn = _lyricsHorizontalDrag >= 56 || velocity >= 700;
+        final shouldReturn = shouldCommitDrag(
+          distance: _lyricsHorizontalDrag,
+          velocity: velocity,
+          threshold: 56,
+        );
         setState(() => _lyricsGestureActive = false);
         if (shouldReturn) {
           _showRecord();
@@ -1522,7 +1670,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                   : const [],
             ),
             textAlign: TextAlign.center,
-            maxLines: 2,
+            maxLines: compact ? 1 : 2,
             overflow: TextOverflow.ellipsis,
           ),
           SizedBox(height: compact ? 2 : 8),
@@ -1560,8 +1708,72 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           playbackPosition: positionAsync.value ?? Duration.zero,
           foregroundColor: _foregroundColor(context),
           onSeek: audioService.seek,
+          onRefresh: () => ref.invalidate(currentTrackLyricsProvider),
         );
       },
+    );
+  }
+}
+
+/// Animates between the record layout (0) and the lyrics layout (1). Only the
+/// mode change animates, so rotating the device still lays out at once.
+class _LyricsLayoutTransition extends StatelessWidget {
+  const _LyricsLayoutTransition({
+    required this.collapsed,
+    required this.builder,
+  });
+
+  final bool collapsed;
+  final Widget Function(BuildContext context, double progress) builder;
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(end: collapsed ? 1 : 0),
+    duration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 280),
+    curve: Curves.easeOutCubic,
+    builder: (context, progress, _) => builder(context, progress),
+  );
+}
+
+/// Folds the full control deck down into the mini bar: the deck's top edge
+/// travels down while the bar unfolds at the bottom.
+class _CollapsingDeck extends StatelessWidget {
+  const _CollapsingDeck({
+    required this.collapsed,
+    required this.full,
+    required this.mini,
+  });
+
+  final bool collapsed;
+  final Widget full;
+  final Widget mini;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget reveal(double factor, bool active, Widget child) => ClipRect(
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: factor,
+        child: Opacity(
+          opacity: factor,
+          child: IgnorePointer(
+            ignoring: !active,
+            child: ExcludeSemantics(excluding: !active, child: child),
+          ),
+        ),
+      ),
+    );
+    return _LyricsLayoutTransition(
+      collapsed: collapsed,
+      builder: (context, progress) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (progress < 1) reveal(1 - progress, !collapsed, full),
+          if (progress > 0) reveal(progress, collapsed, mini),
+        ],
+      ),
     );
   }
 }
@@ -1589,6 +1801,8 @@ class _PlayerTimelineState extends ConsumerState<_PlayerTimeline> {
   @override
   Widget build(BuildContext context) {
     final position = ref.watch(playerPositionProvider).value ?? Duration.zero;
+    final buffered =
+        ref.watch(playerBufferedPositionProvider).value ?? Duration.zero;
     final streamDuration = ref.watch(playerDurationProvider).value;
     final trackDuration = Duration(seconds: widget.trackDurationSeconds);
     final fallbackDuration = trackDuration.inSeconds > 0
@@ -1613,12 +1827,19 @@ class _PlayerTimelineState extends ConsumerState<_PlayerTimeline> {
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
               activeTrackColor: widget.palette.progress,
               inactiveTrackColor: widget.foregroundColor.withValues(alpha: 0.2),
+              secondaryActiveTrackColor: widget.foregroundColor.withValues(
+                alpha: bufferedTrackAlpha,
+              ),
               thumbColor: widget.palette.progress,
               overlayColor: widget.palette.progress.withValues(alpha: 0.14),
               trackShape: const RoundedRectSliderTrackShape(),
             ),
             child: Slider(
               value: effectiveMs,
+              secondaryTrackValue: buffered.inMilliseconds.toDouble().clamp(
+                0.0,
+                maxMs,
+              ),
               min: 0,
               max: maxMs,
               onChangeStart: (value) {
@@ -1627,9 +1848,20 @@ class _PlayerTimelineState extends ConsumerState<_PlayerTimeline> {
               onChanged: (value) {
                 setState(() => _dragValueMs = value);
               },
-              onChangeEnd: (value) {
+              onChangeEnd: (value) async {
                 setState(() => _dragValueMs = null);
-                widget.audioService.seek(Duration(milliseconds: value.toInt()));
+                try {
+                  await widget.audioService.seek(
+                    Duration(milliseconds: value.toInt()),
+                  );
+                } catch (_) {
+                  if (context.mounted) {
+                    SnackBarHelper.showError(
+                      context,
+                      AppLocalizations.of(context).get('cannotSeekPlayback'),
+                    );
+                  }
+                }
               },
             ),
           ),

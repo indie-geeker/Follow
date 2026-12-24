@@ -13,9 +13,11 @@ import 'package:follow/data/services/server/invitation_link_parser.dart';
 import 'package:follow/data/services/server/invitation_service.dart';
 import 'package:follow/data/services/server/server_discovery_service.dart';
 import 'package:follow/data/services/server/server_origin_policy.dart';
+import 'package:follow/data/services/server/server_profile_store.dart';
 import 'package:follow/features/onboarding/invitation_scanner_page.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 typedef DiscoverServer =
     Future<ServerInstance> Function(Uri origin, {required bool allowDebugHttp});
@@ -119,7 +121,10 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
         allowDebugHttp: kDebugMode,
       );
       if (server.capabilities['invitations'] != true) {
-        throw const FormatException('该服务器未启用邀请加入功能');
+        if (!mounted) return;
+        throw FormatException(
+          AppLocalizations.of(context).get('invitationServerDisabled'),
+        );
       }
       final invitationService =
           widget.createInvitationService?.call(server) ??
@@ -136,19 +141,23 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
       });
     } on InvitationLinkException catch (error) {
       if (!mounted) return;
-      setState(() => _error = _mapLinkError(error));
+      final l10n = AppLocalizations.of(context);
+      setState(() => _error = _mapLinkError(l10n, error));
     } on ServerDiscoveryException catch (error) {
       if (!mounted) return;
-      setState(() => _error = _mapDiscoveryError(error));
+      final l10n = AppLocalizations.of(context);
+      setState(() => _error = _mapDiscoveryError(l10n, error));
     } on DioException catch (error) {
       if (!mounted) return;
-      setState(() => _error = _mapInvitationApiError(error));
+      final l10n = AppLocalizations.of(context);
+      setState(() => _error = _mapInvitationApiError(l10n, error));
     } on FormatException catch (error) {
       if (!mounted) return;
       setState(() => _error = error.message);
     } on Object {
       if (!mounted) return;
-      setState(() => _error = '无法验证邀请，请检查链接和网络连接后重试。');
+      final l10n = AppLocalizations.of(context);
+      setState(() => _error = l10n.get('invitationVerifyFailed'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -178,62 +187,91 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
         password: _passwordController.text,
         deviceName: clientDeviceName(),
       );
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final originPolicy = ServerOriginPolicy(
+          isDebug: kDebugMode,
+          isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
+        );
+        await ServerProfileStore(prefs, originPolicy: originPolicy).save(server);
+      } catch (_) {}
       await ref
           .read(authProvider.notifier)
           .completeInvitationSignIn(
             serverOrigin: server.origin.toString(),
             authResponse: response,
           );
-      if (mounted) {
+      if (mounted && Navigator.of(context).canPop()) {
         Navigator.of(context).pop(true);
       }
     } on DioException catch (error) {
       if (!mounted) return;
-      setState(() => _error = _mapInvitationApiError(error));
+      final l10n = AppLocalizations.of(context);
+      setState(() => _error = _mapInvitationApiError(l10n, error));
     } on Object {
       if (!mounted) return;
-      setState(() => _error = '创建账号失败，请重试。');
+      final l10n = AppLocalizations.of(context);
+      setState(() => _error = l10n.get('invitationCreateAccountFailed'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  String _mapLinkError(InvitationLinkException error) {
+  String _mapLinkError(AppLocalizations l10n, InvitationLinkException error) {
     return switch (error.code) {
-      'invalid_server' => '邀请中的服务器地址无效，必须为可信 HTTPS 源地址。',
-      _ => '邀请链接格式无效，请粘贴完整的 follow://join 邀请链接。',
+      'invalid_server' => l10n.get('invitationInvalidServer'),
+      _ => l10n.get('invitationInvalidLink'),
     };
   }
 
-  String _mapDiscoveryError(ServerDiscoveryException error) {
+  String _mapDiscoveryError(
+    AppLocalizations l10n,
+    ServerDiscoveryException error,
+  ) {
     return switch (error.failure) {
-      ServerDiscoveryFailure.timeout => '连接服务器超时，请检查网络或地址。',
-      ServerDiscoveryFailure.unavailable => '无法连接到目标服务器，请检查网络或地址。',
-      ServerDiscoveryFailure.invalidDocument => '该地址不是有效的 Follow 服务器。',
-      ServerDiscoveryFailure.unsupportedProtocol => '服务器协议版本不受当前客户端支持。',
-      ServerDiscoveryFailure.clientUpdateRequired => '需要更新 Follow 客户端才能连接该服务器。',
-      ServerDiscoveryFailure.crossOriginRedirect => '服务器发生了不安全的重定向，已拒绝连接。',
-      ServerDiscoveryFailure.certificateRejected => '服务器 TLS 证书不受信任，已拒绝连接。',
-      ServerDiscoveryFailure.missingCapability => '服务器未启用所需的自托管能力。',
-      ServerDiscoveryFailure.invalidPolicyUrl => '服务器公开元数据中的链接无效。',
-      ServerDiscoveryFailure.instanceChanged => '服务器实例身份已变更，已拒绝连接。',
+      ServerDiscoveryFailure.timeout => l10n.get('discoveryTimeout'),
+      ServerDiscoveryFailure.unavailable => l10n.get('discoveryUnavailable'),
+      ServerDiscoveryFailure.invalidDocument => l10n.get(
+        'discoveryInvalidDocument',
+      ),
+      ServerDiscoveryFailure.unsupportedProtocol => l10n.get(
+        'discoveryUnsupportedProtocol',
+      ),
+      ServerDiscoveryFailure.clientUpdateRequired => l10n.get(
+        'discoveryClientUpdateRequired',
+      ),
+      ServerDiscoveryFailure.crossOriginRedirect => l10n.get(
+        'discoveryCrossOriginRedirect',
+      ),
+      ServerDiscoveryFailure.certificateRejected => l10n.get(
+        'discoveryCertificateRejected',
+      ),
+      ServerDiscoveryFailure.missingCapability => l10n.get(
+        'discoveryMissingCapability',
+      ),
+      ServerDiscoveryFailure.invalidPolicyUrl => l10n.get(
+        'discoveryInvalidPolicyUrl',
+      ),
+      ServerDiscoveryFailure.instanceChanged => l10n.get(
+        'discoveryInstanceChanged',
+      ),
     };
   }
 
-  String _mapInvitationApiError(DioException error) {
+  String _mapInvitationApiError(AppLocalizations l10n, DioException error) {
     final data = error.response?.data;
     final errorCode = data is Map ? data['errorCode'] : null;
     final message = data is Map ? data['message'] : null;
     return switch (errorCode) {
-      'invitation_invalid' => '邀请链接无效，请向管理员确认。',
-      'invitation_used' => '此邀请已被使用，每个邀请仅可使用一次。',
-      'invitation_revoked' => '此邀请已被管理员撤销。',
-      'invitation_expired' => '此邀请已过期，请向管理员索取新邀请。',
-      'invitation_email_mismatch' => '输入的邮箱与邀请指定邮箱不一致。',
-      'identity_conflict' => '用户名或邮箱已被占用，请更换后重试。',
-      'account_details_invalid' => '用户名、邮箱或密码不符合要求（密码需 6–128 位且不含空白）。',
+      'invitation_invalid' => l10n.get('invitationApiInvalid'),
+      'invitation_used' => l10n.get('invitationApiUsed'),
+      'invitation_revoked' => l10n.get('invitationApiRevoked'),
+      'invitation_expired' => l10n.get('invitationApiExpired'),
+      'invitation_email_mismatch' => l10n.get('invitationApiEmailMismatch'),
+      'identity_conflict' => l10n.get('invitationApiIdentityConflict'),
+      'account_details_invalid' => l10n.get('invitationApiDetailsInvalid'),
       _ when message is String && message.isNotEmpty => message,
-      _ => '服务器未接受该邀请，请稍后重试。',
+      _ => l10n.get('invitationApiRejected'),
     };
   }
 
@@ -251,7 +289,9 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
         elevation: 0,
       ),
       extendBodyBehindAppBar: true,
+      resizeToAvoidBottomInset: false,
       body: AuroraBackground(
+        avoidKeyboard: true,
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
@@ -274,7 +314,7 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        '粘贴管理员发送的邀请链接或扫描二维码，确认服务器信息后自行设置账号密码。',
+                        l10n.get('invitationJoinIntro'),
                         style: TextStyle(
                           color: tokens.textSecondary,
                           fontSize: 13,
@@ -366,7 +406,11 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                '角色：${inspection.role == 'Admin' ? '管理员' : '普通成员'}',
+                                l10n.format('invitationRoleLabel', {
+                                  'role': inspection.role == 'Admin'
+                                      ? l10n.get('roleAdmin')
+                                      : l10n.get('roleMember'),
+                                }),
                                 style: TextStyle(
                                   color: tokens.textSecondary,
                                   fontSize: 12,
@@ -439,8 +483,11 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                                   ),
                                 ),
                                 validator: (v) {
-                                  if (v == null || v.length < 6) {
+                                  if (v == null || v.length < 6 || v.length > 128) {
                                     return l10n.get('passwordLengthError');
+                                  }
+                                  if (RegExp(r'\s').hasMatch(v)) {
+                                    return l10n.get('passwordWhitespaceError');
                                   }
                                   return null;
                                 },
@@ -456,7 +503,7 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                                           strokeWidth: 2,
                                         ),
                                       )
-                                    : const Text('确认并加入服务器'),
+                                    : Text(l10n.get('confirmAndJoinServer')),
                               ),
                             ],
                           ),

@@ -102,8 +102,6 @@ class _LibrarySearchBoxState extends ConsumerState<LibrarySearchBox> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     return TapRegion(
       groupId: _tapRegionGroupId,
@@ -128,32 +126,26 @@ class _LibrarySearchBoxState extends ConsumerState<LibrarySearchBox> {
               controller: _controller,
               focusNode: _focusNode,
               style: TextStyle(
-                color: isDark ? Colors.white : theme.colorScheme.onSurface,
+                color: context.followTokens.textPrimary,
                 fontSize: 14,
               ),
               decoration: InputDecoration(
                 hintText: l10n.get('searchLibraryHint'),
                 hintStyle: TextStyle(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.5)
-                      : theme.colorScheme.onSurfaceVariant,
+                  color: context.followTokens.textSecondary,
                   fontSize: 13,
                 ),
                 prefixIcon: Icon(
                   Icons.search,
                   size: 20,
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.5)
-                      : theme.colorScheme.onSurfaceVariant,
+                  color: context.followTokens.textSecondary,
                 ),
                 suffixIcon: _controller.text.isNotEmpty
                     ? IconButton(
                         icon: Icon(
                           Icons.clear,
                           size: 16,
-                          color: isDark
-                              ? Colors.white.withValues(alpha: 0.5)
-                              : theme.colorScheme.onSurfaceVariant,
+                          color: context.followTokens.textSecondary,
                         ),
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
@@ -168,7 +160,10 @@ class _LibrarySearchBoxState extends ConsumerState<LibrarySearchBox> {
                   vertical: 0,
                   horizontal: 8,
                 ),
+                filled: false,
                 border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
                 isDense: true,
               ),
               onChanged: (value) {
@@ -244,11 +239,7 @@ class _SearchResultsPopup extends ConsumerWidget {
                   padding: const EdgeInsets.all(16),
                   child: Text(
                     l10n.get('noResults'),
-                    style: TextStyle(
-                      color: isDark
-                          ? context.followTokens.textSecondary
-                          : theme.colorScheme.onSurfaceVariant,
-                    ),
+                    style: TextStyle(color: context.followTokens.textSecondary),
                   ),
                 );
               }

@@ -1,4 +1,5 @@
 using Follow.Core.Entities;
+using Follow.Core.Exceptions;
 using Follow.Core.Interfaces;
 using Follow.Core.Services;
 using Follow.Infrastructure.Data;
@@ -77,12 +78,16 @@ public sealed class TrackMediaResolver : ITrackMediaResolver
         }
         catch
         {
+            ThrowIfLibraryOffline();
             return null;
         }
 
         var fileInfo = new FileInfo(fullPath);
         if (!fileInfo.Exists || MusicImportPathPolicy.IsReparsePoint(fileInfo))
+        {
+            ThrowIfLibraryOffline();
             return null;
+        }
 
         var modified = MusicImportScanner.NormalizeDatabaseTimestamp(fileInfo.LastWriteTimeUtc);
         if (fileInfo.Length != track.FileSizeBytes || modified != track.ExternalFileModifiedAt)
@@ -99,6 +104,16 @@ public sealed class TrackMediaResolver : ITrackMediaResolver
             ETag: etag,
             Facts: facts,
             AudioVersion: audioVersion);
+    }
+
+    /// <summary>
+    /// Only called once a file could not be resolved, so normal playback never pays for the probe.
+    /// The track is indexed as present, which makes an empty root an offline drive, not a deletion.
+    /// </summary>
+    private void ThrowIfLibraryOffline()
+    {
+        if (DirectLibrarySource.Probe(_librarySettings) != DirectLibrarySourceState.Available)
+            throw new LibraryOfflineException();
     }
 
     internal static void EnsureNoReparsePoints(string root, string relativePath)

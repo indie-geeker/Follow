@@ -23,16 +23,28 @@ class AlbumsTab extends ConsumerWidget {
     return albumsAsync.when(
       data: (albums) {
         if (albums.isEmpty) {
-          return AppStateView(
-            kind: AppStateKind.emptyLibrary,
-            title: l10n.get('noAlbums'),
-            description: l10n.get('noAlbumsDesc'),
+          return RefreshIndicator(
+            onRefresh: () => ref.read(albumsProvider.notifier).refresh(),
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: AppStateView(
+                    kind: AppStateKind.emptyLibrary,
+                    title: l10n.get('noAlbums'),
+                    description: l10n.get('noAlbumsDesc'),
+                  ),
+                ),
+              ),
+            ),
           );
         }
 
         return RefreshIndicator(
           onRefresh: () => ref.read(albumsProvider.notifier).refresh(),
           child: GridView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.all(16),
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
               maxCrossAxisExtent: 200,
@@ -113,9 +125,7 @@ class _AlbumCard extends StatelessWidget {
                     album.title,
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: isDark
-                          ? Colors.white
-                          : theme.colorScheme.onSurface,
+                      color: context.followTokens.textPrimary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -126,9 +136,7 @@ class _AlbumCard extends StatelessWidget {
                     album.artist?.name ??
                         AppLocalizations.of(context).get('unknownArtist'),
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: isDark
-                          ? context.followTokens.textSecondary
-                          : theme.colorScheme.onSurfaceVariant,
+                      color: context.followTokens.textSecondary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,

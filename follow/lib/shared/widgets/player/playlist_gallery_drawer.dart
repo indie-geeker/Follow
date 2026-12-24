@@ -267,7 +267,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
                           context,
                         ).colorScheme.primary.withValues(alpha: 0.04),
                         palette.secondary.withValues(alpha: 0.18),
-                        Colors.transparent,
+                        palette.secondary.withValues(alpha: 0),
                       ],
                     ),
                   ),
@@ -563,6 +563,7 @@ class _PlaylistRecordCard extends StatelessWidget {
     if (coverUri != null) {
       return CachedNetworkImage(
         imageUrl: coverUri.toString(),
+        memCacheWidth: 600,
         fit: BoxFit.cover,
         errorWidget: (_, __, ___) => _placeholder(context),
         placeholder: (_, __) => _placeholder(context),

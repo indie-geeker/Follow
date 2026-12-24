@@ -17,6 +17,8 @@ import 'package:follow/features/player/player_page.dart';
 import 'package:follow/shared/widgets/lyrics/interactive_lyrics_view.dart';
 import 'package:follow/shared/widgets/lyrics/lyrics_failure_view.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/marquee_text.dart';
+import 'package:follow/shared/widgets/mini_player.dart';
 import 'package:follow/shared/widgets/play_queue_sheet.dart';
 import 'package:follow/shared/widgets/player_progress_bar.dart';
 import 'package:follow/shared/widgets/player/folded_track_queue.dart';
@@ -30,7 +32,7 @@ import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 
 const _firstTrack = Track(
   id: 'track-1',
-  title: 'First track',
+  title: 'First',
   durationSeconds: 180,
   artist: Artist(id: 'artist-1', name: 'Artist'),
 );
@@ -187,11 +189,14 @@ _pumpPlayerPage(
         )
       else
         playerPositionProvider.overrideWith((ref) => positionStream),
+      playerBufferedPositionProvider.overrideWithValue(
+        const AsyncData(Duration(seconds: 90)),
+      ),
       playerDurationProvider.overrideWithValue(
         const AsyncData(Duration(seconds: 180)),
       ),
       playerVolumeProvider.overrideWithValue(const AsyncData(0.65)),
-      isFavoriteProvider.overrideWith(_FakeIsFavorite.new),
+      isFavoriteProvider.overrideWith2((_) => _FakeIsFavorite()),
       if (lifecycleEvents == null)
         currentTrackLyricsProvider.overrideWithValue(lyrics)
       else
@@ -298,11 +303,14 @@ _pumpLyricsOverlay(
         )
       else
         playerPositionProvider.overrideWith((ref) => positionStream),
+      playerBufferedPositionProvider.overrideWithValue(
+        const AsyncData(Duration(seconds: 90)),
+      ),
       playerDurationProvider.overrideWithValue(
         const AsyncData(Duration(seconds: 180)),
       ),
       playerVolumeProvider.overrideWithValue(const AsyncData(0.65)),
-      isFavoriteProvider.overrideWith(_FakeIsFavorite.new),
+      isFavoriteProvider.overrideWith2((_) => _FakeIsFavorite()),
       currentTrackLyricsProvider.overrideWithValue(lyrics),
       currentLyricIndexProvider.overrideWithValue(2),
     ],
@@ -368,6 +376,7 @@ void main() {
         )
         .first;
     expect(tester.widget<Slider>(progress).value, 11000);
+    expect(tester.widget<Slider>(progress).secondaryTrackValue, 90000);
   });
 
   testWidgets('position ticks do not rebuild the complete lyrics overlay', (
@@ -398,6 +407,8 @@ void main() {
       tester.widget<PlayerProgressBar>(find.byType(PlayerProgressBar)).position,
       const Duration(seconds: 11),
     );
+    final bufferedFill = find.byKey(const ValueKey('player-buffered-fill'));
+    expect(tester.widget<FractionallySizedBox>(bufferedFill).widthFactor, 0.5);
   });
 
   testWidgets('player keeps an opaque underlay behind the translated page', (
@@ -530,7 +541,12 @@ void main() {
 
     await _showLyricsPage(tester);
 
-    final titleRect = tester.getRect(find.text(_firstTrack.title));
+    final titleRect = tester.getRect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text(_firstTrack.title),
+      ),
+    );
     expect(titleRect.top, greaterThanOrEqualTo(topInset));
     expect(find.byIcon(Icons.keyboard_arrow_down), findsOneWidget);
   });
@@ -540,14 +556,16 @@ void main() {
   ) async {
     await _pumpPlayerPage(tester, lyrics: AsyncData(_lyrics));
 
-    Text appBarTitle() {
+    MarqueeText appBarTitle() {
       final appBar = tester.widget<AppBar>(find.byType(AppBar));
-      return appBar.title! as Text;
+      return appBar.title! as MarqueeText;
     }
 
-    expect(appBarTitle().data, isEmpty);
+    expect(appBarTitle().text, isEmpty);
     await _showLyricsPage(tester);
-    expect(appBarTitle().data, _firstTrack.title);
+    expect(appBarTitle().text, _firstTrack.title);
+    // The pull handle is only a bar at rest; its hint must not come back.
+    expect(find.text('下拉切换歌单'), findsNothing);
   });
 
   testWidgets('closed playlist drawer is invisible and excluded', (
@@ -1017,7 +1035,7 @@ void main() {
   });
 
   testWidgets(
-    'mobile player renders vinyl without dots and keeps controls stable',
+    'mobile player renders vinyl without dots and fits a long title',
     (tester) async {
       const longTitleTrack = Track(
         id: 'long-title',
@@ -1032,16 +1050,13 @@ void main() {
         track: longTitleTrack,
       );
 
-      final progressSlider = find.byType(Slider).first;
       expect(find.byKey(vinylRecordSurfaceKey), findsOneWidget);
       expect(find.byKey(vinylGroovesKey), findsOneWidget);
       expect(find.byType(PageView), findsOneWidget);
       expect(find.byKey(playlistGalleryPageViewKey), findsOneWidget);
-      final coverSliderY = tester.getTopLeft(progressSlider).dy;
 
       await _showLyricsPage(tester);
 
-      expect(tester.getTopLeft(progressSlider).dy, closeTo(coverSliderY, 0.01));
       expect(tester.takeException(), isNull);
     },
   );
@@ -2047,6 +2062,113 @@ void main() {
 
     expect(find.byKey(playerPlaylistGalleryKey), findsOneWidget);
     expect(tester.getTopLeft(playerBack).dy, closeTo(initialTop, 0.1));
+  });
+
+  testWidgets('pulling the toolbar or the gap above the record opens gallery', (
+    tester,
+  ) async {
+    await _pumpPlayerPage(tester, lyrics: AsyncData(_lyrics));
+    final back = find.byIcon(Icons.keyboard_arrow_down).first;
+    final initialTop = tester.getTopLeft(back).dy;
+    final handle = tester.getRect(find.byKey(playerPlaylistPullHandleKey));
+
+    for (final start in [
+      Offset(handle.center.dx, handle.top - 20),
+      Offset(20, handle.bottom + 16),
+    ]) {
+      await tester.dragFrom(start, const Offset(0, 160));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(back).dy, greaterThan(initialTop + 250));
+      expect(pageTranslation(tester), Offset.zero);
+
+      // A short push up on the displaced player is enough to close it.
+      await tester.drag(
+        find.byKey(playerPlaylistCloseSurfaceKey),
+        const Offset(0, -100),
+        warnIfMissed: false,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(back).dy, closeTo(initialTop, 0.1));
+    }
+  });
+
+  testWidgets('a tiny fast flick does not dismiss the player', (tester) async {
+    await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      pushAsRoute: true,
+    );
+
+    await tester.flingFrom(blankPlayerPoint(tester), const Offset(0, 30), 1500);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PlayerPage), findsOneWidget);
+    expect(pageTranslation(tester), Offset.zero);
+  });
+
+  testWidgets('lyrics fold the control deck down into the mini player bar', (
+    tester,
+  ) async {
+    await _pumpPlayerPage(tester, lyrics: AsyncData(_lyrics));
+    final deck = find.byKey(const ValueKey('player-control-deck'));
+    final full = tester.getRect(deck);
+    final lyricsHeight = tester.getSize(find.byKey(playerLyricsSurfaceKey));
+    expect(find.byType(MiniPlayer), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('player-visual-mode-toggle')));
+    await tester.pump();
+    var previousTop = full.top;
+    for (var frame = 0; frame < 6; frame++) {
+      await tester.pump(const Duration(milliseconds: 40));
+      final rect = tester.getRect(deck);
+      expect(rect.bottom, closeTo(full.bottom, 0.1));
+      expect(rect.top, greaterThanOrEqualTo(previousTop));
+      previousTop = rect.top;
+    }
+    await tester.pumpAndSettle();
+
+    expect(tester.getSize(deck).height, closeTo(64, 2));
+    expect(find.byType(MiniPlayer), findsOneWidget);
+    expect(
+      find.descendant(of: deck, matching: find.byType(Slider)),
+      findsNothing,
+    );
+    expect(
+      tester.getSize(find.byKey(playerLyricsSurfaceKey)).height,
+      greaterThan(lyricsHeight.height + 100),
+    );
+
+    await tester.tap(
+      find.descendant(of: deck, matching: find.text(_firstTrack.title)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MiniPlayer), findsNothing);
+    expect(tester.getRect(deck), full);
+  });
+
+  testWidgets('top-left button leaves the player from every layer', (
+    tester,
+  ) async {
+    Future<void> expectClosed() async {
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(find.byKey(_playerLauncherKey), findsOneWidget);
+    }
+
+    await _pumpPlayerPage(
+      tester,
+      lyrics: AsyncData(_lyrics),
+      pushAsRoute: true,
+    );
+    await _showLyricsPage(tester);
+    await expectClosed();
+
+    await tester.tap(find.byKey(_playerLauncherKey));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byKey(vinylRecordSurfaceKey), const Offset(120, 0));
+    await tester.pumpAndSettle();
+    await expectClosed();
   });
 
   testWidgets('system back closes player layers before leaving the player', (

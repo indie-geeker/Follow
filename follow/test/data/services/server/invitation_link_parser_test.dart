@@ -90,4 +90,38 @@ void main() {
       );
     }
   });
+
+  test('parses HTTPS web invite URLs and multi-line copied invite messages', () {
+    final parser = InvitationLinkParser();
+    final webUrl =
+        'https://music.example.com/invite#server=https%3A%2F%2Fmusic.example.com&token=$token';
+    final fromWeb = parser.parse(webUrl);
+    expect(fromWeb.serverOrigin, Uri.parse('https://music.example.com'));
+    expect(fromWeb.token, token);
+
+    final copiedMessage = '''
+加入 Follow 音乐服务器：https://music.example.com
+App 直达链接：follow://join?server=https%3A%2F%2Fmusic.example.com&token=$token
+网页邀请链接：$webUrl
+有效期至：2026-12-31
+''';
+    final fromMessage = parser.parse(copiedMessage);
+    expect(fromMessage.serverOrigin, Uri.parse('https://music.example.com'));
+    expect(fromMessage.token, token);
+
+    // Rejects cross-origin HTTPS web invite and conflicting links in text.
+    expect(
+      () => parser.parse(
+        'https://evil.example/invite#server=https%3A%2F%2Fmusic.example.com&token=$token',
+      ),
+      throwsA(isA<InvitationLinkException>()),
+    );
+    expect(
+      () => parser.parse(
+        'follow://join?server=https%3A%2F%2Fmusic.example.com&token=$token\n'
+        'https://other.example.com/invite#server=https%3A%2F%2Fother.example.com&token=$token',
+      ),
+      throwsA(isA<InvitationLinkException>()),
+    );
+  });
 }

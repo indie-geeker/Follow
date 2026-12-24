@@ -117,7 +117,7 @@ public class AuthService : IAuthService
 
             return CreateAuthResponse(user, session, refreshToken);
         }
-        catch (DbUpdateException exception)
+        catch (DbUpdateException exception) when (exception.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
         {
             if (transaction != null)
             {
@@ -365,13 +365,8 @@ public class AuthService : IAuthService
                 }
             }
 
-            foreach (var session in user.Sessions.Where(candidate => candidate.RevokedAt == null))
-            {
-                session.RevokedAt = now;
-                session.RevokedReason = "account-deleted";
-                session.Version++;
-            }
-
+            // Deleting the user cascades to all sessions atomically within the transaction;
+            // avoid mutating session concurrency tokens right before cascade delete.
             _context.Users.Remove(user);
             await _context.SaveChangesAsync(cancellationToken);
             if (transaction != null)

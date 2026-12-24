@@ -78,22 +78,51 @@ test('formats explicit expiry and composes copyable invitation text', () => {
   assert.equal(text.match(new RegExp(token, 'g'))?.length, 2)
 })
 
-test('invitation API posts the typed request and unwraps the one-time result', async () => {
-  const calls: Array<{ url: string; body: unknown }> = []
+test('invitation API posts, lists, and revokes typed invitations', async () => {
+  const calls: Array<{ method: string; url: string; body?: unknown }> = []
+  const invitationId = 'f1ea6ebc-2f20-442a-ad56-fe921d77aa99'
   const invitationApi = createInvitationApi({
-    async post(url: string, body: unknown) {
-      calls.push({ url, body })
+    async get<T>(url: string) {
+      calls.push({ method: 'GET', url })
+      return {
+        data: {
+          code: 0,
+          message: 'OK',
+          data: [{
+            id: invitationId,
+            role: 'Member',
+            intendedEmail: 'family@example.com',
+            status: 'pending',
+            createdAt: '2026-09-02T18:30:00.000Z',
+            expiresAt,
+            usedAt: null,
+            revokedAt: null
+          }] as T
+        }
+      }
+    },
+    async post<T>(url: string, body?: unknown) {
+      calls.push({ method: 'POST', url, body })
+      if (url.endsWith('/revoke')) {
+        return {
+          data: {
+            code: 0,
+            message: '邀请已撤销',
+            data: undefined as T
+          }
+        }
+      }
       return {
         data: {
           code: 0,
           message: '邀请已创建',
           data: {
-            id: 'f1ea6ebc-2f20-442a-ad56-fe921d77aa99',
+            id: invitationId,
             token,
             role: 'Member',
             intendedEmail: 'family@example.com',
             expiresAt
-          }
+          } as T
         }
       }
     }
@@ -104,15 +133,31 @@ test('invitation API posts the typed request and unwraps the one-time result', a
     intendedEmail: 'family@example.com',
     expiresInHours: 48
   })
+  const items = await invitationApi.list(20)
+  await invitationApi.revoke(invitationId)
 
-  assert.deepEqual(calls, [{
-    url: '/api/admin/invitations',
-    body: {
-      role: 'Member',
-      intendedEmail: 'family@example.com',
-      expiresInHours: 48
+  assert.deepEqual(calls, [
+    {
+      method: 'POST',
+      url: '/api/admin/invitations',
+      body: {
+        role: 'Member',
+        intendedEmail: 'family@example.com',
+        expiresInHours: 48
+      }
+    },
+    {
+      method: 'GET',
+      url: '/api/admin/invitations'
+    },
+    {
+      method: 'POST',
+      url: `/api/admin/invitations/${invitationId}/revoke`,
+      body: undefined
     }
-  }])
+  ])
   assert.equal(result.token, token)
   assert.equal(result.expiresAt, expiresAt)
+  assert.equal(items.length, 1)
+  assert.equal(items[0]?.status, 'pending')
 })

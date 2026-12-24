@@ -7,6 +7,15 @@ public sealed record TriggerLibrarySyncRequest(
 
 public sealed record LibrarySyncFileFailureDto(string RelativePath, string Reason);
 
+/// <param name="NeedsAttention">True when music may be left out, false for expected files such as covers.</param>
+public sealed record LibrarySyncIgnoredGroupDto(
+    string Reason,
+    int Count,
+    bool NeedsAttention,
+    IReadOnlyList<string> Samples);
+
+public sealed record MissingTrackPurgeResultDto(int DeletedCount, int KeptCount);
+
 public sealed record LibrarySyncRunDto(
     Guid Id,
     string Trigger,
@@ -27,7 +36,10 @@ public sealed record LibrarySyncRunDto(
     IReadOnlyList<LibrarySyncFileFailureDto>? FileFailures = null,
     bool OverwriteMetadata = false,
     bool ForceMissing = false,
-    bool MissingCircuitBreakerTripped = false);
+    bool MissingCircuitBreakerTripped = false,
+    IReadOnlyList<LibrarySyncIgnoredGroupDto>? IgnoredGroups = null,
+    int PendingMissingTracks = 0,
+    IReadOnlyList<string>? PendingMissingPaths = null);
 
 public sealed record LibrarySyncStatusDto(
     bool Enabled,
@@ -37,7 +49,8 @@ public sealed record LibrarySyncStatusDto(
     int ScanIntervalMinutes,
     int TotalDirectTracks,
     int MissingTracks,
-    LibrarySyncRunDto? LatestRun);
+    LibrarySyncRunDto? LatestRun,
+    string SourceState = "available");
 
 public sealed record LibrarySyncRunPageDto(
     IReadOnlyList<LibrarySyncRunDto> Runs,

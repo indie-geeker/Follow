@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -32,6 +33,7 @@ class _LyricsOverlayState extends ConsumerState<LyricsOverlay>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<Offset> _slideAnimation;
+  bool _closing = false;
 
   @override
   void initState() {
@@ -54,7 +56,11 @@ class _LyricsOverlayState extends ConsumerState<LyricsOverlay>
   }
 
   void _close() {
-    _controller.reverse().then((_) => widget.onClose());
+    if (_closing) return;
+    _closing = true;
+    _controller.reverse().then((_) {
+      if (mounted) widget.onClose();
+    });
   }
 
   // Get foreground color based on theme brightness
@@ -219,6 +225,7 @@ class _LyricsOverlayState extends ConsumerState<LyricsOverlay>
               if (currentTrack == null) return;
               switch (value) {
                 case 'download':
+                  if (kIsWeb || currentTrack.missingSince != null) return;
                   ref
                       .read(downloadManagerProvider.notifier)
                       .downloadTrack(currentTrack);
@@ -240,16 +247,19 @@ class _LyricsOverlayState extends ConsumerState<LyricsOverlay>
               }
             },
             itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-              PopupMenuItem<String>(
-                value: 'download',
-                child: Row(
-                  children: [
-                    const Icon(Icons.download_rounded, size: 20),
-                    const SizedBox(width: 12),
-                    Text(l10n.get('download')),
-                  ],
+              if (!kIsWeb &&
+                  currentTrack != null &&
+                  currentTrack.missingSince == null)
+                PopupMenuItem<String>(
+                  value: 'download',
+                  child: Row(
+                    children: [
+                      const Icon(Icons.download_rounded, size: 20),
+                      const SizedBox(width: 12),
+                      Text(l10n.get('download')),
+                    ],
+                  ),
                 ),
-              ),
               PopupMenuItem<String>(
                 value: 'share',
                 child: Row(
@@ -322,26 +332,31 @@ class _LyricsOverlayState extends ConsumerState<LyricsOverlay>
     AsyncValue<List<LyricLine>> lyricsAsync,
     AudioPlayerService audioService,
   ) {
-    return Column(
-      children: [
-        const SizedBox(height: 16),
-        TrackCoverImage(
-          track: currentTrack,
-          size: 200,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        const SizedBox(height: 16),
-        LyricsTrackInfo(track: currentTrack),
-        const SizedBox(height: 16),
-        Expanded(
-          child: _buildLyricsList(
-            context,
-            currentTrack?.id,
-            lyricsAsync,
-            audioService,
-          ),
-        ),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final coverSize = (constraints.maxHeight * 0.28).clamp(84.0, 200.0);
+        return Column(
+          children: [
+            const SizedBox(height: 12),
+            TrackCoverImage(
+              track: currentTrack,
+              size: coverSize,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            const SizedBox(height: 12),
+            LyricsTrackInfo(track: currentTrack),
+            const SizedBox(height: 12),
+            Expanded(
+              child: _buildLyricsList(
+                context,
+                currentTrack?.id,
+                lyricsAsync,
+                audioService,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -363,6 +378,7 @@ class _LyricsOverlayState extends ConsumerState<LyricsOverlay>
           playbackPosition: position,
           foregroundColor: _foregroundColor(context),
           onSeek: audioService.seek,
+          onRefresh: () => ref.invalidate(currentTrackLyricsProvider),
         );
       },
     );
@@ -381,6 +397,8 @@ class _LivePlayerProgressBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final position = ref.watch(playerPositionProvider).value ?? Duration.zero;
+    final buffered =
+        ref.watch(playerBufferedPositionProvider).value ?? Duration.zero;
     final streamDuration = ref.watch(playerDurationProvider).value;
     final trackDuration = Duration(seconds: trackDurationSeconds);
     final fallbackDuration = trackDuration.inSeconds > 0
@@ -393,7 +411,19 @@ class _LivePlayerProgressBar extends ConsumerWidget {
       child: PlayerProgressBar(
         position: position,
         duration: duration,
-        onSeek: audioService.seek,
+        buffered: buffered,
+        onSeek: (target) async {
+          try {
+            await audioService.seek(target);
+          } catch (_) {
+            if (context.mounted) {
+              SnackBarHelper.showError(
+                context,
+                AppLocalizations.of(context).get('cannotSeekPlayback'),
+              );
+            }
+          }
+        },
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:follow/core/config/app_config.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/theme_provider.dart';
 import 'package:follow/data/models/user.dart';
@@ -129,6 +130,36 @@ void main() {
   }
 
   group('Auth provider', () {
+    test('changeServer ends a signed-in session only when asked to', () async {
+      const origin = 'https://next.example.test';
+      addTearDown(() => AppConfig.restoreServerOrigin(null));
+      final api = _FakeAuthApiService()
+        ..currentUserResponse = _sampleUser
+        ..logoutShouldFail = true;
+      final tokenStore = _InMemoryTokenStore(
+        const AuthTokenPair(
+          accessToken: 'a',
+          refreshToken: 'r',
+          sessionId: 's',
+        ),
+      );
+      final container = await createContainer(api: api, tokenStore: tokenStore);
+      container.read(authProvider);
+      await flushMicrotasks();
+      expect(container.read(authProvider), isA<AuthStateAuthenticated>());
+      final auth = container.read(authProvider.notifier);
+
+      await expectLater(auth.changeServer(origin), throwsStateError);
+      expect(await tokenStore.readTokens(), isNotNull);
+
+      // An unreachable old server must not trap the user on it.
+      expect(await auth.changeServer(origin, signOut: true), isTrue);
+      expect(api.logoutCalls, 1);
+      expect(await tokenStore.readTokens(), isNull);
+      expect(AppConfig.apiBaseUrl, origin);
+      expect(container.read(authProvider), isA<AuthStateUnauthenticated>());
+    });
+
     test(
       'starts in AuthStateLoading and transitions to AuthStateUnauthenticated when no tokens exist',
       () async {

@@ -62,6 +62,11 @@ public sealed class TagLibAudioMetadataExtractor : IAudioMetadataExtractor
                 .FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(SanitizeTagText(candidate))));
         var sanitizedAlbum = SanitizeTagText(tagFile.Tag.Album);
 
+        var timedLyrics = EmbeddedLyricsPolicy.Normalize(tagFile.Tag.Lyrics);
+        var plainLyrics = timedLyrics == null
+            ? LyricsText.Normalize(tagFile.Tag.Lyrics, allowPlain: true)?.Content
+            : null;
+
         var metadata = new AudioMetadata(
             sanitizedTitle,
             sanitizedArtist,
@@ -79,11 +84,12 @@ public sealed class TagLibAudioMetadataExtractor : IAudioMetadataExtractor
             Channels: PositiveOrNull(tagFile.Properties.AudioChannels),
             BitRateKbps: PositiveOrNull(tagFile.Properties.AudioBitrate),
             ExactDurationMilliseconds: checked((long)Math.Round(duration.TotalMilliseconds)),
-            TimedLyrics: EmbeddedLyricsPolicy.Normalize(tagFile.Tag.Lyrics),
+            TimedLyrics: timedLyrics,
             AlbumArtist: albumArtist,
             TrackNumber: trackNumber,
             DiscNumber: discNumber,
-            Year: year);
+            Year: year,
+            PlainLyrics: plainLyrics);
         return Task.FromResult(metadata);
     }
 
@@ -94,6 +100,7 @@ public sealed class TagLibAudioMetadataExtractor : IAudioMetadataExtractor
             ? value.Replace("\0", string.Empty, StringComparison.Ordinal).Trim()
             : value.Trim();
         if (cleaned.Length == 0) return null;
+        cleaned = cleaned.Normalize(System.Text.NormalizationForm.FormC);
         return cleaned.Length <= maxLength ? cleaned : cleaned[..maxLength];
     }
 

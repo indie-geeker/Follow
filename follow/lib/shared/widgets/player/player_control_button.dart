@@ -9,6 +9,10 @@ class PlayerControlButton extends StatelessWidget {
   final bool isActive;
   final String? tooltip;
 
+  /// Paints the resting background. The active one is always painted.
+  final bool filled;
+  final double padding;
+
   const PlayerControlButton({
     super.key,
     required this.icon,
@@ -16,6 +20,8 @@ class PlayerControlButton extends StatelessWidget {
     required this.onPressed,
     this.isActive = false,
     this.tooltip,
+    this.filled = true,
+    this.padding = 12,
   });
 
   Color _foregroundColor(BuildContext context, {double alpha = 1.0}) {
@@ -27,13 +33,16 @@ class PlayerControlButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final button = GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onPressed,
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.all(padding),
         decoration: BoxDecoration(
           color: isActive
               ? _foregroundColor(context, alpha: 0.2)
-              : _foregroundColor(context, alpha: 0.1),
+              : filled
+              ? _foregroundColor(context, alpha: 0.1)
+              : null,
           borderRadius: BorderRadius.circular(12),
         ),
         child: Icon(

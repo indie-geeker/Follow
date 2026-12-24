@@ -43,6 +43,7 @@ public static class SystemEndpoints
                 transcoding.Enabled,
                 transcoding.Available,
                 transcoding.Available ? ["original", .. AudioTranscodeCache.Profiles.Keys] : ["original"]),
-            CanScanImport: !librarySettings.IsDirectMode && importSettings.Enabled));
+            CanScanImport: !librarySettings.IsDirectMode && importSettings.Enabled,
+            TrackFilters: true));
     }
 }

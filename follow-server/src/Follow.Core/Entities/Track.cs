@@ -20,6 +20,15 @@ public class Track : BaseEntity
     public DateTime? MissingSince { get; set; }
     public bool MetadataLocked { get; set; }
     public string? CoverUrl { get; set; }
+    /// <summary>"manual", "embedded", "folder", or null when the origin was never recorded.</summary>
+    public string? CoverSource { get; set; }
+    /// <summary>Fingerprint of the folder artwork files last considered for this track.</summary>
+    public string? FolderCoverSignature { get; set; }
+    /// <summary>
+    /// Whether the file names its album artist. False marks albums grouped by folder; null means the
+    /// tags have not been read since this was introduced.
+    /// </summary>
+    public bool? AlbumArtistTagged { get; set; }
     public string? LyricsUrl { get; set; }
     public string? LyricsSource { get; set; }
     public string? LyricsFormat { get; set; }

@@ -14,6 +14,19 @@ export interface InvitationIssueResult {
   expiresAt: string
 }
 
+export type InvitationStatus = 'pending' | 'used' | 'revoked' | 'expired'
+
+export interface InvitationListItem {
+  id: string
+  role: InvitationRole
+  intendedEmail: string | null
+  status: InvitationStatus
+  createdAt: string
+  expiresAt: string
+  usedAt: string | null
+  revokedAt: string | null
+}
+
 export interface InvitationApiEnvelope<T> {
   code: number
   message: string

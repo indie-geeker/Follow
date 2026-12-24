@@ -11,6 +11,19 @@
     </div>
 
     <el-card class="content-card admin-list-card">
+      <el-alert
+        v-if="loadError"
+        :title="loadError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="list-error-alert"
+      >
+        <template #default>
+          <el-button link type="primary" @click="loadArtists">重试</el-button>
+        </template>
+      </el-alert>
+
       <div class="list-toolbar">
         <el-input
           v-model="searchQuery"
@@ -21,6 +34,7 @@
           class="list-toolbar__search"
         />
         <el-checkbox v-model="onlyEmpty">仅看空艺术家</el-checkbox>
+        <el-button :icon="Refresh" :loading="loading" @click="loadArtists">刷新</el-button>
         <span class="list-toolbar__meta" role="status" aria-live="polite">
           共 {{ filteredArtists.length }} / {{ artists.length }} 位艺术家
         </span>
@@ -28,7 +42,7 @@
 
       <el-table
         height="100%"
-        :data="filteredArtists"
+        :data="pagedArtists"
         v-loading="loading"
         :empty-text="searchQuery.trim() || onlyEmpty ? '没有匹配的艺术家' : '暂无艺术家'"
         class="custom-table"
@@ -39,6 +53,7 @@
               <el-image
                 v-if="toCoverProxyUrl(row.coverUrl)"
                 :src="toCoverProxyUrl(row.coverUrl)"
+                lazy
                 class="artist-avatar"
                 fit="cover"
               />
@@ -56,7 +71,15 @@
         </el-table-column>
         <el-table-column label="曲目数" width="90" align="center">
           <template #default="{ row }">
-            <span :class="{ 'empty-value': !(row.trackCount ?? 0) }">{{ row.trackCount ?? 0 }}</span>
+            <el-button
+              v-if="(row.trackCount ?? 0) > 0"
+              link
+              type="primary"
+              @click="router.push({ name: 'Tracks', query: { artistId: row.id } })"
+            >
+              {{ row.trackCount }}
+            </el-button>
+            <span v-else class="empty-value">0</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150">
@@ -68,6 +91,13 @@
           </template>
         </el-table-column>
       </el-table>
+
+      <AdminPagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="filteredArtists.length"
+        @size-change="page = 1"
+      />
     </el-card>
 
     <el-dialog
@@ -133,12 +163,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, onBeforeUnmount, computed } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, computed, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import type { UploadRequestHandler } from 'element-plus/es/components/upload/src/upload'
-import { Plus, Search } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import api from '@/api'
 import { createApiUpload } from '@/api/upload'
+import AdminPagination from '@/components/AdminPagination.vue'
 import type { Artist, CoverUploadResponse } from '@/types/music'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { normalizeCoverObjectKey, toCoverProxyUrl } from '@/utils/coverUrl'
@@ -154,11 +186,15 @@ interface ArtistForm {
   coverUrl: string
 }
 
+const router = useRouter()
 const loading = ref(false)
+const loadError = ref('')
 const saving = ref(false)
 const uploadingCover = ref(false)
 const searchQuery = ref('')
 const onlyEmpty = ref(false)
+const page = ref(1)
+const pageSize = ref(50)
 const artists = ref<Artist[]>([])
 const dialogVisible = ref(false)
 const formRef = ref<FormInstance>()
@@ -191,6 +227,15 @@ const filteredArtists = computed(() => {
   })
 })
 
+const pagedArtists = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return filteredArtists.value.slice(start, start + pageSize.value)
+})
+
+watch([searchQuery, onlyEmpty], () => {
+  page.value = 1
+})
+
 const coverUploadUrl = computed(() => `/api/artists/${form.id}/cover`)
 const rawUploadArtistCover = createApiUpload(() => coverUploadUrl.value)
 
@@ -215,12 +260,16 @@ const uploadArtistCover: UploadRequestHandler = async (options) => {
 async function loadArtists() {
   const token = loadGate.begin()
   loading.value = true
+  loadError.value = ''
   try {
     const response = await api.get<Artist[]>('/api/artists')
     if (!loadGate.isLatest(token)) return
     artists.value = response.data
   } catch (err) {
-    if (loadGate.isLatest(token)) ElMessage.error(getApiErrorMessage(err, '加载艺术家失败'))
+    if (loadGate.isLatest(token)) {
+      loadError.value = getApiErrorMessage(err, '加载艺术家失败')
+      ElMessage.error(loadError.value)
+    }
   } finally {
     if (loadGate.isLatest(token)) loading.value = false
   }
@@ -297,6 +346,10 @@ onBeforeUnmount(() => loadGate.invalidate())
 </script>
 
 <style scoped>
+.list-error-alert {
+  margin-bottom: 12px;
+}
+
 .add-btn {
   padding: 12px 20px;
   font-weight: 600;

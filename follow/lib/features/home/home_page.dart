@@ -301,7 +301,7 @@ class _HomePageState extends ConsumerState<HomePage>
         );
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: context.followTokens.background,
       extendBodyBehindAppBar: true,
       body: AuroraBackground(
         child: HomeScrollSafeArea(

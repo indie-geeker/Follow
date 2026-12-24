@@ -9,8 +9,6 @@ class AppLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
 
     return Row(
       children: [
@@ -47,7 +45,7 @@ class AppLogo extends StatelessWidget {
           style: TextStyle(
             fontSize: size * 0.5,
             fontWeight: FontWeight.w700,
-            color: isDark ? Colors.white : theme.colorScheme.onSurface,
+            color: context.followTokens.textPrimary,
           ),
         ),
       ],

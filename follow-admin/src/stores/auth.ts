@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { isAxiosError } from 'axios'
 import { defineStore } from 'pinia'
-import api from '@/api'
+import api, { resetSessionExpiredNotification } from '@/api'
 import { useCapabilitiesStore } from '@/stores/capabilities'
 
 interface User {
@@ -74,11 +74,34 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  function resolveAdminDeviceName(): string {
+    if (typeof navigator === 'undefined') return 'Follow Admin Web'
+    const ua = navigator.userAgent || ''
+    const browser = ua.includes('Edg/')
+      ? 'Edge'
+      : ua.includes('Chrome/')
+        ? 'Chrome'
+        : ua.includes('Firefox/')
+          ? 'Firefox'
+          : ua.includes('Safari/')
+            ? 'Safari'
+            : 'Browser'
+    const os = ua.includes('Mac OS X')
+      ? 'macOS'
+      : ua.includes('Windows')
+        ? 'Windows'
+        : ua.includes('Linux')
+          ? 'Linux'
+          : ''
+    return os ? `Follow Admin (${browser} · ${os})` : `Follow Admin (${browser})`
+  }
+
   async function login(identifier: string, password: string): Promise<void> {
     const response = await api.post<ApiEnvelope<AuthPayload>>('/api/auth/login', {
       identifier,
       password,
-      tokenTransport: 'cookie'
+      tokenTransport: 'cookie',
+      deviceName: resolveAdminDeviceName()
     })
     const payload = readAuthPayload(response)
 
@@ -89,6 +112,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     user.value = payload.user
     status.value = 'authenticated'
+    resetSessionExpiredNotification()
   }
 
   async function restoreSession(): Promise<boolean> {
@@ -128,6 +152,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout(): Promise<void> {
     await api.post('/api/auth/logout').catch(rethrowUnlessUnauthorized)
     clearSession()
+    resetSessionExpiredNotification()
   }
 
   function expireSession(): void {

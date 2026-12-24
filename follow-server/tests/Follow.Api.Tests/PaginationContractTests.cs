@@ -57,7 +57,7 @@ public class PaginationContractTests
         context.ChangeTracker.Clear();
         var service = ServiceFactory.CreateTrackService(context);
 
-        var result = await service.GetTracksAsync(1, 100);
+        var result = await service.GetTracksAsync(new() { Page = 1, PageSize = 100 });
 
         Assert.Equal([second.Id, first.Id], result.Tracks.Select(track => track.Id));
         Assert.Empty(context.ChangeTracker.Entries());
@@ -72,7 +72,7 @@ public class PaginationContractTests
         var adminService = new AdminService(context);
         var userMusicService = new UserMusicService(context);
 
-        await Assert.ThrowsAnyAsync<ArgumentException>(() => trackService.GetTracksAsync(0, 20));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => trackService.GetTracksAsync(new() { Page = 0, PageSize = 20 }));
         await Assert.ThrowsAnyAsync<ArgumentException>(() => tagService.GetTracksByTagAsync(Guid.NewGuid(), 1, 101));
         await Assert.ThrowsAnyAsync<ArgumentException>(() => adminService.GetUsersAsync(-1, 20));
         await Assert.ThrowsAnyAsync<ArgumentException>(() => userMusicService.GetPlayHistoryAsync(Guid.NewGuid(), 0));

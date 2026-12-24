@@ -26,6 +26,8 @@ class AppContentSkeleton extends StatelessWidget {
       key: const Key('skeleton-content'),
       height: itemCount * itemHeight + (itemCount - 1) * spacing,
       child: Column(
+        // The bars have no content of their own to give them a width.
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: List.generate(itemCount, (index) {
           return Padding(
             padding: EdgeInsets.only(

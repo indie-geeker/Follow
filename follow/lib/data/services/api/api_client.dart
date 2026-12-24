@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:follow/core/cache/disk_cache.dart';
 import 'package:follow/core/config/app_config.dart';
+import 'package:follow/data/services/api/offline_response_cache.dart';
+import 'package:follow/data/services/api/server_reachability.dart';
 import 'package:follow/data/services/auth/secure_token_store.dart';
 
 AuthTokenPair parseAuthTokenPair(Object? responseData) {
@@ -74,6 +77,33 @@ class ApiClient {
   static final TokenStore _tokenStore = SecureTokenStore();
   static void Function()? onUnauthorized;
 
+  static final OfflineResponseStore offlineResponses = OfflineResponseStore(
+    DiskCache.instance,
+  );
+  static final ServerReachability reachability = ServerReachability(
+    probe: _probeServer,
+  );
+
+  /// Any answer counts, except a proxy saying that the server is down.
+  static Future<bool> _probeServer() async {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 5),
+        receiveTimeout: const Duration(seconds: 5),
+        followRedirects: false,
+        validateStatus: (_) => true,
+      ),
+    );
+    try {
+      final response = await dio.getUri<Object?>(
+        AppConfig.apiBaseUri.replace(path: '/.well-known/follow'),
+      );
+      return !const {502, 503, 504}.contains(response.statusCode);
+    } finally {
+      dio.close();
+    }
+  }
+
   static TokenStore get tokenStore => _tokenStore;
   static int get sessionEpoch => _sessionEpoch;
 
@@ -103,6 +133,7 @@ class ApiClient {
         baseUrl: AppConfig.apiBaseUrl,
         connectTimeout: AppConfig.apiTimeout,
         receiveTimeout: AppConfig.apiTimeout,
+        followRedirects: false,
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
@@ -115,12 +146,16 @@ class ApiClient {
         baseUrl: AppConfig.apiBaseUrl,
         connectTimeout: AppConfig.apiTimeout,
         receiveTimeout: AppConfig.apiTimeout,
+        followRedirects: false,
         headers: const {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
       ),
     );
+    final sameOriginGuard = SameOriginRequestInterceptor(AppConfig.apiBaseUri);
+    dio.interceptors.add(sameOriginGuard);
+    refreshClient.interceptors.add(sameOriginGuard);
     _authInterceptor = AuthInterceptor(
       tokenStore: _tokenStore,
       refreshClient: refreshClient,
@@ -129,6 +164,13 @@ class ApiClient {
       sessionEpoch: () => _sessionEpoch,
     );
     dio.interceptors.add(_authInterceptor!);
+    dio.interceptors.add(
+      OfflineResponseInterceptor(
+        store: offlineResponses,
+        reachability: reachability,
+        sessionEpoch: () => _sessionEpoch,
+      ),
+    );
     if (kDebugMode) {
       dio.interceptors.add(SafeApiLogInterceptor());
     }
@@ -144,6 +186,7 @@ class ApiClient {
     try {
       await disconnect();
       await updateOrigin();
+      reachability.markOnline();
     } finally {
       _switchingServers = false;
     }

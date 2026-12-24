@@ -305,3 +305,29 @@ test('startup 401 before handler registration does not block later session expir
   await assert.rejects(api.get('/api/tracks'))
   assert.equal(expiredCalls, 1)
 })
+
+test('resetSessionExpiredNotification allows re-notifying after re-login and router re-checks auth after capabilities load', async () => {
+  let expiredCalls = 0
+  const apiAdapter: AxiosAdapter = (config) => unauthorized(config)
+  const authAdapter: AxiosAdapter = (config) => unauthorized(config)
+
+  const { api, setSessionExpiredHandler, resetSessionExpiredNotification } = createHttpClient({
+    apiAdapter,
+    authAdapter
+  })
+  setSessionExpiredHandler(() => {
+    expiredCalls += 1
+  })
+
+  await assert.rejects(api.get('/api/tracks'))
+  assert.equal(expiredCalls, 1)
+
+  resetSessionExpiredNotification()
+  await assert.rejects(api.get('/api/tracks'))
+  assert.equal(expiredCalls, 2)
+
+  const router = readSource('router/index.ts')
+  const capabilitiesLoadIndex = router.indexOf('await capabilities.load()')
+  const recheckIndex = router.indexOf('if (!authStore.isAuthenticated)', capabilitiesLoadIndex)
+  assert.ok(capabilitiesLoadIndex >= 0 && recheckIndex > capabilitiesLoadIndex)
+})

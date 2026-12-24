@@ -88,7 +88,9 @@
       </el-form-item>
       <el-form-item label="歌词">
         <div class="lyrics-upload-area">
-          <el-tag v-if="form.lyricsUrl" type="success">已上传歌词</el-tag>
+          <el-tag v-if="form.lyricsInstrumental" type="info">纯音乐</el-tag>
+          <el-tag v-else-if="form.lyricsUrl" type="success">已保存歌词</el-tag>
+          <el-tag v-else-if="form.externalLyrics" type="info">旁车歌词检测</el-tag>
           <el-tag v-else type="info">未上传歌词</el-tag>
           <el-upload
             :before-upload="beforeLyricsUpload"
@@ -349,28 +351,7 @@ async function unlockMetadata() {
 }
 
 @media (max-width: 640px) {
-  .lock-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--bg-notice-warning);
-  border: 1px solid var(--border-notice-warning);
-  color: var(--text-warning);
-  font-size: 12px;
-}
-
-.lock-banner > div {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.edit-select-row {
+  .edit-select-row {
     grid-template-columns: 1fr;
     gap: 0;
   }

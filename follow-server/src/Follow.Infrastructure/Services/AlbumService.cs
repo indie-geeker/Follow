@@ -34,7 +34,7 @@ public class AlbumService : IAlbumService
     {
         return await _context.Albums
             .AsNoTracking()
-            .OrderBy(a => a.Title)
+            .OrderBy(a => NameCollation.ByPinyin(a.Title))
             .ThenBy(a => a.Id)
             .Select(a => new AlbumDto(
                 a.Id,

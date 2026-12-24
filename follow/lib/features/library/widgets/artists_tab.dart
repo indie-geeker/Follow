@@ -23,16 +23,28 @@ class ArtistsTab extends ConsumerWidget {
     return artistsAsync.when(
       data: (artists) {
         if (artists.isEmpty) {
-          return AppStateView(
-            kind: AppStateKind.emptyLibrary,
-            title: l10n.get('noArtists'),
-            description: l10n.get('noArtistsDesc'),
+          return RefreshIndicator(
+            onRefresh: () => ref.read(artistsProvider.notifier).refresh(),
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: AppStateView(
+                    kind: AppStateKind.emptyLibrary,
+                    title: l10n.get('noArtists'),
+                    description: l10n.get('noArtistsDesc'),
+                  ),
+                ),
+              ),
+            ),
           );
         }
 
         return RefreshIndicator(
           onRefresh: () => ref.read(artistsProvider.notifier).refresh(),
           child: GridView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.all(16),
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
               maxCrossAxisExtent: 200,
@@ -70,7 +82,6 @@ class _ArtistCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final initial = artist.name.isNotEmpty ? artist.name[0].toUpperCase() : '?';
     final coverUri = resolveCoverUri(artist.coverUrl);
 
@@ -114,9 +125,7 @@ class _ArtistCard extends StatelessWidget {
                     artist.name,
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: isDark
-                          ? Colors.white
-                          : theme.colorScheme.onSurface,
+                      color: context.followTokens.textPrimary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -127,9 +136,7 @@ class _ArtistCard extends StatelessWidget {
                     Text(
                       artist.bio!,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: isDark
-                            ? context.followTokens.textSecondary
-                            : theme.colorScheme.onSurfaceVariant,
+                        color: context.followTokens.textSecondary,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

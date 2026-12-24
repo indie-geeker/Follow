@@ -20,6 +20,14 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: apiProxyTarget,
           changeOrigin: true
+        },
+        '/invite': {
+          target: apiProxyTarget,
+          changeOrigin: true
+        },
+        '/.well-known/follow': {
+          target: apiProxyTarget,
+          changeOrigin: true
         }
       }
     },

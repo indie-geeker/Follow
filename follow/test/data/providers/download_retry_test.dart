@@ -378,4 +378,73 @@ void main() {
       );
     },
   );
+
+  test(
+    'runPendingOfflineDataPurge removes offline audio, lyrics, metadata, and image cache while preserving other servers',
+    () async {
+      final docsDir = await Directory.systemTemp.createTemp('follow_purge_');
+      addTearDown(() async {
+        if (await docsDir.exists()) await docsDir.delete(recursive: true);
+      });
+
+      final origin = AppConfig.apiBaseUri.origin;
+      final otherOrigin = 'https://other-family.example.com';
+      final otherNs = base64Url.encode(utf8.encode(otherOrigin));
+
+      final musicDir = Directory('${docsDir.path}/music');
+      final lyricsDir = Directory('${musicDir.path}/lyrics');
+      final otherDir = Directory('${musicDir.path}/$otherNs');
+      await lyricsDir.create(recursive: true);
+      await otherDir.create(recursive: true);
+
+      final trackFile = File('${musicDir.path}/t-del.flac');
+      await trackFile.writeAsBytes([1, 2, 3]);
+      final lyricFile = File('${lyricsDir.path}/t-del.json');
+      await lyricFile.writeAsString('{"format":"synced","text":"[00:01.00]Hi"}');
+      final otherFile = File('${otherDir.path}/keep.flac');
+      await otherFile.writeAsBytes([9, 9, 9]);
+
+      SharedPreferences.setMockInitialValues({
+        'follow.downloads.legacyOrigin': origin,
+        'follow.downloads.pendingAccountPurgeOrigins.v1': [origin],
+        'downloaded_tracks_metadata': jsonEncode({
+          't-del': {
+            'title': 'Delete Me',
+            'localPath': trackFile.path,
+            'relativePath': 'music/t-del.flac',
+          },
+        }),
+        'pending_download_tasks_metadata': jsonEncode({
+          't-pending': {'title': 'Pending'},
+        }),
+        'downloaded_tracks_metadata.$otherNs': jsonEncode({
+          'keep': {'title': 'Keep Me', 'localPath': otherFile.path},
+        }),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      var imageCachesCleared = false;
+
+      final done = await runPendingOfflineDataPurge(
+        prefsOverride: prefs,
+        documentsDirProvider: () async => docsDir.path,
+        clearImageCaches: () async {
+          imageCachesCleared = true;
+        },
+      );
+
+      expect(done, isTrue);
+      expect(imageCachesCleared, isTrue);
+      expect(await trackFile.exists(), isFalse);
+      expect(await lyricFile.exists(), isFalse);
+      expect(prefs.getString('downloaded_tracks_metadata'), isNull);
+      expect(prefs.getString('pending_download_tasks_metadata'), isNull);
+      expect(
+        prefs.getStringList('follow.downloads.pendingAccountPurgeOrigins.v1'),
+        isNull,
+      );
+      // Other server namespace remains untouched.
+      expect(await otherFile.exists(), isTrue);
+      expect(prefs.getString('downloaded_tracks_metadata.$otherNs'), isNotNull);
+    },
+  );
 }

@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:follow/core/network/audio_quality.dart';
 import 'package:follow/data/models/user.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/data/models/track_filter.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/data/services/api/api_client.dart';
 
@@ -99,6 +101,7 @@ class ApiService implements AuthApi {
     String? search,
     String? artistId,
     String? albumId,
+    TrackFilter filter = const TrackFilter(),
   }) async {
     if (page < 1) {
       throw ArgumentError.value(page, 'page', 'must be at least 1');
@@ -118,9 +121,24 @@ class ApiService implements AuthApi {
         if (search != null) 'search': search,
         if (artistId != null) 'artistId': artistId,
         if (albumId != null) 'albumId': albumId,
+        ...filter.toQueryParameters(),
       },
     );
     return TrackListResponse.fromJson(response.data);
+  }
+
+  Future<bool> supportsTrackFilters() async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/api/system/capabilities',
+    );
+    return response.data?['trackFilters'] == true;
+  }
+
+  Future<List<TrackTag>> getTags() async {
+    final response = await _dio.get('/api/tags');
+    return (response.data as List)
+        .map((e) => TrackTag.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 
   Future<Track> getTrackById(String id) async {
@@ -216,11 +234,92 @@ class ApiService implements AuthApi {
     );
   }
 
+  /// Waits until the server can stream [quality] at once.
+  ///
+  /// The server transcodes a whole track before it sends the first byte, so
+  /// asking for one byte returns as soon as the converted file is cached.
+  Future<void> prepareAudioRepresentation(
+    String trackId,
+    AudioQuality quality, {
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _dio.get<ResponseBody>(
+      getStreamUrl(trackId, quality: quality),
+      cancelToken: cancelToken,
+      options: Options(
+        headers: {'Range': 'bytes=0-0'},
+        responseType: ResponseType.stream,
+        receiveTimeout: transcodeProbeTimeout,
+      ),
+    );
+    // A server that ignores the range would send the whole file.
+    await response.data?.stream.listen(null).cancel();
+  }
+
+  /// Saves the audio of [track] to [path]. Audio larger than [maxBytes] is
+  /// abandoned as soon as that is known.
+  Future<({AudioQuality quality, String? contentType})> downloadAudio(
+    Track track,
+    AudioQuality quality,
+    String path, {
+    required int maxBytes,
+    required CancelToken cancelToken,
+  }) async {
+    final uri = resolveTrackStreamUri(
+      track.id,
+      apiBaseUrl: _dio.options.baseUrl,
+      quality: quality,
+      expectedAudioVersion: track.audioVersion,
+    );
+    final response = await _dio.download(
+      uri.toString(),
+      path,
+      cancelToken: cancelToken,
+      options: Options(receiveTimeout: transcodeProbeTimeout),
+      onReceiveProgress: (received, total) {
+        if ((total > maxBytes || received > maxBytes) &&
+            !cancelToken.isCancelled) {
+          cancelToken.cancel('Larger than the cache allows');
+        }
+      },
+    );
+    return (
+      quality: AudioQuality.parse(
+        response.headers.value('x-follow-audio-profile'),
+      ),
+      contentType: response.headers
+          .value('content-type')
+          ?.split(';')
+          .first
+          .trim(),
+    );
+  }
+
+  /// Native players hide the response behind a failed load, so ask the server
+  /// directly whether its music drive is the reason. False when unsure.
+  Future<bool> isLibraryOffline(String trackId) async {
+    try {
+      await _dio
+          .head<void>(getStreamUrl(trackId, quality: AudioQuality.original))
+          .timeout(const Duration(seconds: 5));
+      return false;
+    } on TimeoutException {
+      return false;
+    } on DioException catch (error) {
+      return error.response?.statusCode == 503 &&
+          error.response?.headers.value('x-follow-error') == 'LIBRARY_OFFLINE';
+    }
+  }
+
   // ============ Artists ============
 
   Future<List<Artist>> getArtists() async {
     final response = await _dio.get('/api/artists');
-    return (response.data as List).map((e) => Artist.fromJson(e)).toList();
+    // Entries whose files are all missing would only open an empty page.
+    return (response.data as List)
+        .map((e) => Artist.fromJson(e))
+        .where((item) => item.trackCount != 0)
+        .toList();
   }
 
   Future<Artist> getArtistById(String id) async {
@@ -232,7 +331,11 @@ class ApiService implements AuthApi {
 
   Future<List<Album>> getAlbums() async {
     final response = await _dio.get('/api/albums');
-    return (response.data as List).map((e) => Album.fromJson(e)).toList();
+    // Entries whose files are all missing would only open an empty page.
+    return (response.data as List)
+        .map((e) => Album.fromJson(e))
+        .where((item) => item.trackCount != 0)
+        .toList();
   }
 
   Future<Album> getAlbumById(String id) async {

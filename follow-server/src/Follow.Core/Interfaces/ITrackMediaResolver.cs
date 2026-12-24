@@ -4,6 +4,8 @@ namespace Follow.Core.Interfaces;
 
 public interface ITrackMediaResolver
 {
+    /// <returns>The media, or null when the track or its file does not exist.</returns>
+    /// <exception cref="Exceptions.LibraryOfflineException">The whole direct-read library is unreachable.</exception>
     Task<TrackAudioMedia?> ResolveAudioAsync(
         Guid trackId,
         CancellationToken cancellationToken = default);
