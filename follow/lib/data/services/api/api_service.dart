@@ -256,6 +256,14 @@ class ApiService implements AuthApi {
     await response.data?.stream.listen(null).cancel();
   }
 
+  /// Asks the server to convert the tracks that play next ahead of time. It
+  /// answers at once and converts when nobody is waiting for another track.
+  Future<void> prepareTracks(List<String> trackIds, AudioQuality quality) =>
+      _dio.post<void>(
+        '/api/tracks/prepare',
+        data: {'ids': trackIds, 'quality': quality.name},
+      );
+
   /// Saves the audio of [track] to [path]. Audio larger than [maxBytes] is
   /// abandoned as soon as that is known.
   Future<({AudioQuality quality, String? contentType})> downloadAudio(

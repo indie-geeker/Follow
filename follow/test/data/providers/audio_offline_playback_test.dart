@@ -20,13 +20,32 @@ import 'package:shared_preferences/shared_preferences.dart';
 const _a = Track(id: 'a', title: 'A', durationSeconds: 200);
 const _b = Track(id: 'b', title: 'B', durationSeconds: 200);
 const _c = Track(id: 'c', title: 'C', durationSeconds: 200);
+const _d = Track(id: 'd', title: 'D', durationSeconds: 200);
 
 class _Api extends ApiService {
   _Api() : super(dio: Dio(BaseOptions(baseUrl: 'https://music.home')));
 
   final preloads = <String>[];
   final tokens = <CancelToken>[];
+  final prepared = <String>[];
+  Object? prepareError;
   Completer<void>? gate;
+
+  @override
+  Future<void> prepareTracks(
+    List<String> trackIds,
+    AudioQuality quality,
+  ) async {
+    prepared.add('${quality.name}:${trackIds.join(',')}');
+    if (prepareError case final error?) throw error;
+  }
+
+  @override
+  Future<({AudioQuality quality, String? contentType})> getAudioRepresentation(
+    String trackId,
+    AudioQuality requested, {
+    CancelToken? cancelToken,
+  }) async => (quality: requested, contentType: 'audio/mp4');
 
   @override
   Future<bool> isLibraryOffline(String trackId) async => false;
@@ -52,20 +71,23 @@ class _Api extends ApiService {
   }
 }
 
-class _OriginalQuality extends AudioQualityPreference {
-  _OriginalQuality() : super(false);
+class _FixedQuality extends AudioQualityPreference {
+  _FixedQuality(this.quality) : super(false);
+  final AudioQuality quality;
 
   @override
-  Future<AudioQuality> build() async => AudioQuality.original;
+  Future<AudioQuality> build() async => quality;
 }
 
 class _Harness {
-  _Harness(this.root) {
+  _Harness(this.root, {AudioQuality quality = AudioQuality.original}) {
     container = ProviderContainer(
       overrides: [
         apiServiceProvider.overrideWithValue(api),
         diskCacheProvider.overrideWithValue(DiskCache(root: () async => root)),
-        streamingAudioQualityProvider.overrideWith(_OriginalQuality.new),
+        streamingAudioQualityProvider.overrideWith(
+          () => _FixedQuality(quality),
+        ),
         historyProvider.overrideWith((ref) async => const <Track>[]),
       ],
     );
@@ -413,6 +435,104 @@ void main() {
       await h.settle();
       expect(h.loads, hasLength(loads));
     });
+  });
+
+  group('converting the next songs ahead of time', () {
+    late _Harness h;
+
+    setUp(() async {
+      h = _Harness(root, quality: AudioQuality.medium);
+      await h.container.read(streamingAudioQualityProvider.future);
+      await h.container.read(preloadNextSongProvider.notifier).set(false);
+      h.retryDelay = const Duration(milliseconds: 40);
+    });
+    tearDown(() => h.dispose());
+
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 150));
+
+    Future<void> start(List<Track> tracks) async {
+      await h.service.playAll(tracks);
+      h.states.add(PlayerState(true, ProcessingState.ready));
+      await settle();
+    }
+
+    test('asks once, before the current song is buffered', () async {
+      await start(const [_a, _b, _c, _d]);
+      expect(h.api.prepared, ['medium:b,c']);
+
+      h.buffered.add(const Duration(seconds: 5));
+      h.buffered.add(const Duration(seconds: 6));
+      await settle();
+      expect(h.api.prepared, hasLength(1));
+      expect(h.api.preloads, isEmpty);
+    });
+
+    test('skipping quickly asks only for where it ends', () async {
+      await h.service.playAll(const [_a, _b, _c, _d]);
+      h.states.add(PlayerState(true, ProcessingState.ready));
+      await Future<void>.delayed(Duration.zero);
+      await h.service.playNext();
+      h.states.add(PlayerState(true, ProcessingState.ready));
+      await settle();
+      expect(h.api.prepared, ['medium:c,d']);
+    });
+
+    test('follows changes to the queue', () async {
+      await start(const [_a, _b, _c]);
+      await h.service.playNextInQueue(_d);
+      await settle();
+      expect(h.api.prepared, ['medium:b,c', 'medium:d,b']);
+    });
+
+    test('leaves out songs that are already on the device', () async {
+      h.downloads['b'] = '/music/b.mp3';
+      await start(const [_a, _b, _c]);
+      expect(h.api.prepared, ['medium:c']);
+    });
+
+    test('never asks for the current song in a short queue', () async {
+      await start(const [_a, _b]);
+      expect(h.api.prepared, ['medium:b']);
+    });
+
+    test('stays quiet while one song repeats or the server is gone', () async {
+      h.container
+          .read(playerModeProvider.notifier)
+          .restoreMode(PlayMode.single);
+      await start(const [_a, _b, _c]);
+      expect(h.api.prepared, isEmpty);
+
+      h.container
+          .read(playerModeProvider.notifier)
+          .restoreMode(PlayMode.sequence);
+      h.offline = true;
+      h.buffered.add(const Duration(seconds: 5));
+      await settle();
+      expect(h.api.prepared, isEmpty);
+
+      h.offline = false;
+      h.service.handleServerReachability(offline: false);
+      await settle();
+      expect(h.api.prepared, ['medium:b,c']);
+    });
+
+    test('a server that cannot do it does not disturb playback', () async {
+      h.api.prepareError = DioException(requestOptions: RequestOptions());
+      await start(const [_a, _b, _c]);
+      h.buffered.add(const Duration(seconds: 5));
+      await settle();
+      expect(h.api.prepared, hasLength(1));
+      expect(h.failure, isNull);
+    });
+  });
+
+  test('original quality needs no conversion', () async {
+    await h.container.read(streamingAudioQualityProvider.future);
+    await h.service.playAll(const [_a, _b, _c]);
+    h.buffered.add(const Duration(seconds: 5));
+    await h.settle();
+    expect(h.api.prepared, isEmpty);
   });
 
   group('the next song', () {

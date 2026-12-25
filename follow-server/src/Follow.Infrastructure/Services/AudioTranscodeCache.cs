@@ -36,10 +36,15 @@ public sealed class AudioTranscodeCache(
     private readonly object _lock = new();
     private readonly SemaphoreSlim _trimGate = new(1, 1);
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
+    private readonly List<Preparation> _pendingPreparations = [];
+    private Preparation? _preparing;
     private readonly SemaphoreSlim _slots = new(Math.Clamp(options.Value.MaxConcurrentJobs, 1, 8));
     private readonly CancellationTokenSource _stopping = new();
     private string? _directory;
     private volatile bool _available;
+
+    /// <summary>How many upcoming tracks one listener may have converted ahead of time.</summary>
+    public const int MaxPreparedTracks = 3;
 
     public bool Available => _available;
     public bool Enabled => options.Value.Enabled;
@@ -60,6 +65,18 @@ public sealed class AudioTranscodeCache(
         var directory = _directory;
         if (!Available || directory == null || !Profiles.ContainsKey(quality))
             return null;
+        var (key, _) = await LocateAsync(media, quality, token);
+        if (key == null)
+            return null;
+        var path = Path.Combine(directory, key + ".m4a");
+        lock (_lock)
+            return TryOpen(path, key);
+    }
+
+    /// <summary>The cache key of the source as it is now, or null when it has no version to tell apart.</summary>
+    private async Task<(string? Key, StorageObjectMetadata? Source)> LocateAsync(
+        TrackAudioMedia media, string quality, CancellationToken token)
+    {
         var source = media.ManagedObjectPath == null ? null :
             await storage.GetObjectMetadataAsync(media.ManagedObjectPath, token)
             ?? throw new FileNotFoundException("Audio source was removed.");
@@ -67,12 +84,9 @@ public sealed class AudioTranscodeCache(
         if (string.IsNullOrEmpty(version) && media.Facts.ContentSha256 is { Length: > 0 } hash)
             version = Convert.ToHexString(hash);
         if (string.IsNullOrEmpty(version))
-            return null;
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            $"aac-lc-v1:{media.TrackId:N}:{media.ManagedObjectPath}:{version}:{source?.Length ?? media.KnownLength}:{quality}")));
-        var path = Path.Combine(directory, key + ".m4a");
-        lock (_lock)
-            return TryOpen(path, key);
+            return (null, source);
+        return (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"aac-lc-v1:{media.TrackId:N}:{media.ManagedObjectPath}:{version}:{source?.Length ?? media.KnownLength}:{quality}"))), source);
     }
 
     private static string? TryGetDemuxer(string? contentType) => contentType switch
@@ -89,21 +103,13 @@ public sealed class AudioTranscodeCache(
 
     public async Task<TranscodedAudio> OpenAsync(TrackAudioMedia media, string quality, CancellationToken token)
     {
-        var source = media.ManagedObjectPath == null ? null :
-            await storage.GetObjectMetadataAsync(media.ManagedObjectPath, token)
-            ?? throw new FileNotFoundException("Audio source was removed.");
-        var version = source?.ETag ?? media.ETag;
-        if (string.IsNullOrEmpty(version) && media.Facts.ContentSha256 is { Length: > 0 } hash)
-            version = Convert.ToHexString(hash);
-        if (string.IsNullOrEmpty(version))
+        var (key, source) = await LocateAsync(media, quality, token);
+        if (key == null)
             throw new IOException("Audio source lacks a version identifier.");
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            $"aac-lc-v1:{media.TrackId:N}:{media.ManagedObjectPath}:{version}:{source?.Length ?? media.KnownLength}:{quality}")));
         var directory = _directory ?? throw new IOException("Audio cache is unavailable.");
         var path = Path.Combine(directory, key + ".m4a");
 
         Job job;
-        var shouldStart = false;
         lock (_lock)
         {
             if (TryOpen(path, key) is { } cached) return cached;
@@ -116,40 +122,13 @@ public sealed class AudioTranscodeCache(
             if (job == null)
             {
                 if (_jobs.Count >= 16) throw new IOException("Audio transcode queue is full.");
-                job = new Job();
-                _jobs.Add(path, job);
-                shouldStart = true;
+                job = StartJobLocked(media, source, quality, path, prepared: false);
             }
             else
             {
                 CancelIdleTimerLocked(job);
+                job.Waiters++;
             }
-            job.Waiters++;
-        }
-
-        if (shouldStart)
-        {
-            var startedJob = job;
-            var completion = Task.Run(
-                () => GenerateAsync(media, source?.Length, source?.ETag, Profiles[quality], path, startedJob.Cancellation.Token),
-                CancellationToken.None);
-            startedJob.CompletionSource.SetResult(completion);
-            _ = completion.ContinueWith(done =>
-            {
-                _ = done.Exception;
-                lock (_lock)
-                {
-                    if (done.IsFaulted || done.IsCanceled)
-                    {
-                        RemoveJobLocked(path, startedJob);
-                    }
-                    if (startedJob.Waiters == 0)
-                    {
-                        CancelIdleTimerLocked(startedJob);
-                        RemoveAndDisposeJobLocked(path, startedJob);
-                    }
-                }
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
 
         try
@@ -170,7 +149,7 @@ public sealed class AudioTranscodeCache(
                         CancelIdleTimerLocked(job);
                         RemoveAndDisposeJobLocked(path, job);
                     }
-                    else
+                    else if (!job.Prepared)
                     {
                         var graceSeconds = Math.Clamp(options.Value.DisconnectGraceSeconds, 0, 120);
                         if (graceSeconds == 0)
@@ -188,11 +167,137 @@ public sealed class AudioTranscodeCache(
         }
     }
 
+    /// <summary>
+    /// Converts what a listener will probably play next, once nobody is waiting for a conversion.
+    /// Replaces whatever the same listener asked for before that has not started yet.
+    /// </summary>
+    public void Prepare(string owner, IEnumerable<TrackAudioMedia> upcoming, string quality)
+    {
+        var wanted = upcoming.Where(media => ShouldTranscode(media, quality))
+            .Take(MaxPreparedTracks)
+            .Select(media => new Preparation(owner, media, quality))
+            .ToArray();
+        lock (_lock)
+        {
+            _pendingPreparations.RemoveAll(item => item.Owner == owner);
+            if (_preparing?.Owner == owner) _preparing.Superseded = true;
+            _pendingPreparations.AddRange(wanted);
+            StartNextPreparationLocked();
+        }
+    }
+
+    private void StartNextPreparationLocked()
+    {
+        if (_preparing != null || _jobs.Count > 0 || _pendingPreparations.Count == 0 ||
+            !_available || _stopping.IsCancellationRequested)
+            return;
+        var next = _preparing = _pendingPreparations[0];
+        _pendingPreparations.RemoveAt(0);
+        _ = Task.Run(() => RunPreparationAsync(next));
+    }
+
+    private async Task RunPreparationAsync(Preparation item)
+    {
+        var requeue = false;
+        try
+        {
+            var (key, source) = await LocateAsync(item.Media, item.Quality, _stopping.Token);
+            if (key == null || _directory == null) return;
+            var path = Path.Combine(_directory, key + ".m4a");
+            Job job;
+            lock (_lock)
+            {
+                if (_jobs.Count > 0)
+                {
+                    // A listener came first. Whatever they are waiting for need not be prepared again.
+                    requeue = !_jobs.ContainsKey(path);
+                    return;
+                }
+                if (TryOpen(path, key) is { } cached)
+                {
+                    cached.Stream.Dispose();
+                    return;
+                }
+                job = StartJobLocked(item.Media, source, item.Quality, path, prepared: true);
+            }
+            try
+            {
+                await job.Completion;
+            }
+            catch (OperationCanceledException) when (job.Yielded)
+            {
+                requeue = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            // Playback converts the track itself when its turn comes.
+            if (!_stopping.IsCancellationRequested)
+                logger.LogInformation(ex, "Could not prepare track {TrackId} ahead of playback", item.Media.TrackId);
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _preparing = null;
+                if (requeue && !item.Superseded) _pendingPreparations.Insert(0, item);
+                StartNextPreparationLocked();
+            }
+        }
+    }
+
+    /// <summary>Stops a preparation nobody listens to, so that its slot goes to someone who waits.</summary>
+    private void YieldPreparation()
+    {
+        lock (_lock)
+        {
+            var (path, job) = _jobs.FirstOrDefault(pair =>
+                pair.Value is { Prepared: true, Waiters: 0, Completion.IsCompleted: false });
+            if (job == null) return;
+            job.Yielded = true;
+            RemoveJobLocked(path, job);
+            TryCancel(job.Cancellation);
+        }
+    }
+
+    private Job StartJobLocked(TrackAudioMedia media, StorageObjectMetadata? source, string quality,
+        string path, bool prepared)
+    {
+        var job = new Job { Prepared = prepared, Waiters = prepared ? 0 : 1 };
+        var token = job.Cancellation.Token;
+        _jobs.Add(path, job);
+        var completion = Task.Run(
+            () => GenerateAsync(media, source?.Length, source?.ETag, Profiles[quality], path, prepared, token),
+            CancellationToken.None);
+        job.CompletionSource.SetResult(completion);
+        _ = completion.ContinueWith(done =>
+        {
+            _ = done.Exception;
+            lock (_lock)
+            {
+                if (done.IsFaulted || done.IsCanceled)
+                {
+                    RemoveJobLocked(path, job);
+                }
+                if (job.Waiters == 0)
+                {
+                    CancelIdleTimerLocked(job);
+                    RemoveAndDisposeJobLocked(path, job);
+                }
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return job;
+    }
+
     private async Task GenerateAsync(TrackAudioMedia media, long? sourceLength, string? sourceETag,
-        int bitrate, string output, CancellationToken cancellationToken)
+        int bitrate, string output, bool prepared, CancellationToken cancellationToken)
     {
         using var queueWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
-        await _slots.WaitAsync(queueWait.Token);
+        if (!_slots.Wait(0))
+        {
+            if (!prepared) YieldPreparation();
+            await _slots.WaitAsync(queueWait.Token);
+        }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.Value.JobTimeoutSeconds, 5, 600)));
         var token = deadline.Token;
@@ -317,6 +422,7 @@ public sealed class AudioTranscodeCache(
     {
         if (_jobs.TryGetValue(path, out var current) && ReferenceEquals(current, job))
             _jobs.Remove(path);
+        StartNextPreparationLocked();
     }
 
     private void RemoveAndDisposeJobLocked(string path, Job job)
@@ -509,8 +615,20 @@ public sealed class AudioTranscodeCache(
         }
     }
 
+    private sealed class Preparation(string owner, TrackAudioMedia media, string quality)
+    {
+        public string Owner { get; } = owner;
+        public TrackAudioMedia Media { get; } = media;
+        public string Quality { get; } = quality;
+        /// <summary>The listener has moved on, so an interrupted conversion is not worth resuming.</summary>
+        public bool Superseded { get; set; }
+    }
+
     private sealed class Job
     {
+        /// <summary>Started ahead of playback, so it goes on without anyone waiting for it.</summary>
+        public bool Prepared { get; init; }
+        public bool Yielded { get; set; }
         public CancellationTokenSource Cancellation { get; } = new();
         public CancellationTokenSource? IdleCancelCts { get; set; }
         public TaskCompletionSource<Task> CompletionSource { get; } =

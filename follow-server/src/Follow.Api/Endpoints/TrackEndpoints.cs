@@ -35,6 +35,11 @@ public static class TrackEndpoints
             .WithDescription("Batch lookup tracks by IDs (up to 100)")
             .RequireAuthorization();
 
+        group.MapPost("/prepare", PrepareTracks)
+            .WithName("PrepareTracks")
+            .WithDescription("Convert the tracks that play next ahead of time (up to 3)")
+            .RequireAuthorization();
+
         group.MapMethods("/{id:guid}/stream", [HttpMethods.Get, HttpMethods.Head], StreamTrack)
             .WithName("StreamTrack")
             .WithDescription("Stream audio for playback")
@@ -210,6 +215,48 @@ public static class TrackEndpoints
         return track == null ? Results.NotFound() : Results.Ok(track);
     }
 
+    private static async Task<IResult> PrepareTracks(
+        PrepareTracksRequest request,
+        ClaimsPrincipal principal,
+        ITrackMediaResolver mediaResolver,
+        [Microsoft.AspNetCore.Mvc.FromServices] AudioTranscodeCache transcoding,
+        HttpContext context,
+        CancellationToken cancellationToken)
+    {
+        if (request.Ids == null || request.Ids.Count > AudioTranscodeCache.MaxPreparedTracks)
+            return Results.BadRequest(ApiResponse.Error(
+                400, $"ids 不能为空，且最多 {AudioTranscodeCache.MaxPreparedTracks} 首"));
+        if (request.Quality == null || !AudioTranscodeCache.Profiles.ContainsKey(request.Quality))
+            return Results.BadRequest(new { error = "Unknown audio quality profile." });
+        if (principal.FindFirst(ClaimTypes.NameIdentifier)?.Value is not { Length: > 0 } userId)
+            return Results.Unauthorized();
+
+        var upcoming = new List<TrackAudioMedia>();
+        try
+        {
+            foreach (var id in request.Ids.Distinct())
+                if (await mediaResolver.ResolveAudioAsync(id, cancellationToken) is { } media)
+                    upcoming.Add(media);
+        }
+        catch (LibraryOfflineException ex)
+        {
+            return LibraryOffline(context, ex);
+        }
+
+        transcoding.Prepare(userId, upcoming, request.Quality);
+        return Results.Accepted();
+    }
+
+    private static IResult LibraryOffline(HttpContext context, LibraryOfflineException ex)
+    {
+        // The header lets clients recognize this from HEAD probes, which carry no body.
+        context.Response.Headers["X-Follow-Error"] = LibraryOfflineException.ErrorCode;
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Json(
+            new { code = 503, message = ex.Message, errorCode = LibraryOfflineException.ErrorCode },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
     private static async Task<IResult> StreamTrack(
         Guid id,
         ITrackMediaResolver mediaResolver,
@@ -231,12 +278,7 @@ public static class TrackEndpoints
         }
         catch (LibraryOfflineException ex)
         {
-            // The header lets clients recognize this from HEAD probes, which carry no body.
-            context.Response.Headers["X-Follow-Error"] = LibraryOfflineException.ErrorCode;
-            context.Response.Headers.CacheControl = "no-store";
-            return Results.Json(
-                new { code = 503, message = ex.Message, errorCode = LibraryOfflineException.ErrorCode },
-                statusCode: StatusCodes.Status503ServiceUnavailable);
+            return LibraryOffline(context, ex);
         }
         if (media == null)
             return Results.NotFound();

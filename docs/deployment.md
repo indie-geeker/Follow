@@ -761,6 +761,8 @@ docker compose -f docker-compose.local.yml -f docker-compose.direct.yml up -d --
 
 API 镜像内的 FFmpeg 支持原始音质直通，以及 AAC 256、192、128 kbps 三档。首次播放会生成可寻址的 M4A 缓存。服务端默认最多同时处理 2 路转码（单任务默认限制 2 线程，断开后保留 15 秒宽限期避免 `HEAD` 探测或拖动进度反复重启转码），磁盘缓存默认上限为 4 GiB（叠加 `docker-compose.macmini.yml` 时默认收敛为 2 GiB）。可在 Compose 环境文件中使用 `FOLLOW_TRANSCODING_ENABLED=false` 关闭。通过 `Transcoding__CacheDirectory` 可指定 API 容器内的独立可写目录。
 
+在线播放音质不是「原始」时，客户端会在歌曲开始约 2 秒后请服务器提前转码队列中的后两首（`POST /api/tracks/prepare`），切歌时通常无需再等待转码。该操作只占用服务器 CPU，不消耗客户端流量，与「预加载下一首」开关无关。提前转码同一时间只处理一首，仅在没有人等待转码时启动；转码名额不足时会让给正在等待的听众，稍后重新转码。结果写入同一磁盘缓存，播放后保留，空间不足时优先删除最久未使用的文件。
+
 Flutter 的设置分别保存在线播放与下载音质。已下载文件按其实际格式播放。
 
 ---

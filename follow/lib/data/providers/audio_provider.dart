@@ -586,6 +586,13 @@ class AudioPlayerService {
   /// with it for the connection.
   static const _preloadBufferAhead = Duration(seconds: 30);
 
+  /// How many of the next songs the server converts ahead of time.
+  static const _preparedSongs = 2;
+
+  /// How long the upcoming songs must stay the same before the server is asked
+  /// to convert them, so that skipping through a queue converts nothing.
+  static const _prepareDelay = Duration(seconds: 2);
+
   /// How much later than the player itself the app may notice an outage. A
   /// failure from before that had another cause, and music must not start out
   /// of nowhere when some later outage ends.
@@ -618,6 +625,8 @@ class AudioPlayerService {
   CancelToken? _preloadToken;
   String? _preloadKey;
   bool _preloadStarvedPlayback = false;
+  Timer? _prepareTimer;
+  String? _preparedKey;
   Duration _bufferedPosition = Duration.zero;
   StreamSubscription<Duration>? _bufferedPositionSubscription;
 
@@ -1003,6 +1012,7 @@ class AudioPlayerService {
     _cancelActiveProbe();
     _stallTimer?.cancel();
     _cancelPreload();
+    _cancelPendingPreparation();
     _interruptInFlightPlayerLoadIfStale();
     _ref.read(playbackFailureProvider.notifier).clear();
     _ref.read(currentTrackProvider.notifier).setTrack(track);
@@ -1016,6 +1026,7 @@ class AudioPlayerService {
     _cancelActiveProbe();
     _stallTimer?.cancel();
     _cancelPreload();
+    _cancelPendingPreparation();
     _interruptInFlightPlayerLoadIfStale();
     _ref.read(playbackFailureProvider.notifier).clear();
     return generation;
@@ -1028,6 +1039,7 @@ class AudioPlayerService {
     _cancelActiveProbe();
     _stallTimer?.cancel();
     _cancelPreload();
+    _cancelPendingPreparation();
     _endStreamRecovery();
     _interruptInFlightPlayerLoadIfStale();
     return generation;
@@ -1374,20 +1386,83 @@ class AudioPlayerService {
     );
   }
 
-  Track? _upcomingTrack() {
+  Track? _upcomingTrack() => _upcomingTracks(1).firstOrNull;
+
+  /// The next [count] songs in playing order, fewer in a short queue.
+  List<Track> _upcomingTracks(int count) {
     final mode = _ref.read(playerModeProvider);
-    if (mode == PlayMode.single) return null;
+    if (mode == PlayMode.single) return const [];
     final queue = _ref.read(playQueueProvider);
-    final index = _ref.read(currentIndexProvider);
-    final next = resolveAdjacentQueueIndex(
-      queueLength: queue.length,
-      currentIndex: index,
-      mode: mode,
-      shuffledIndices: _ref.read(shuffledIndicesProvider),
-      delta: 1,
+    final visited = {_ref.read(currentIndexProvider)};
+    final upcoming = <Track>[];
+    while (upcoming.length < count) {
+      final next = resolveAdjacentQueueIndex(
+        queueLength: queue.length,
+        currentIndex: visited.last,
+        mode: mode,
+        shuffledIndices: _ref.read(shuffledIndicesProvider),
+        delta: 1,
+      );
+      if (next == null || next >= queue.length || !visited.add(next)) break;
+      upcoming.add(queue[next]);
+    }
+    return upcoming;
+  }
+
+  /// Has the server convert the next songs. Unlike storing them here, that
+  /// needs no bandwidth, so it does not wait for the current song to buffer.
+  void _prepareUpcomingTracks() {
+    final generation = _activePlaybackGeneration;
+    if (_disposed ||
+        generation == null ||
+        !_isCurrentPlayback(generation) ||
+        _serverOffline()) {
+      return;
+    }
+    final quality = _ref.read(streamingAudioQualityProvider).value;
+    if (quality == null || quality == AudioQuality.original) return;
+    final upcoming = _upcomingTracks(_preparedSongs)
+        .where((track) => !track.isDownloaded && track.missingSince == null)
+        .toList(growable: false);
+    final key = [
+      quality.name,
+      for (final track in upcoming) '${track.id}:${track.audioVersion}',
+    ].join('|');
+    if (_preparedKey == key) return;
+    _cancelPendingPreparation();
+    _preparedKey = key;
+    if (upcoming.isEmpty) return;
+    _prepareTimer = Timer(
+      _retryDelayMapper(_prepareDelay),
+      () => unawaited(_requestPreparation(upcoming, quality)),
     );
-    if (next == null || next == index || next >= queue.length) return null;
-    return queue[next];
+  }
+
+  Future<void> _requestPreparation(
+    List<Track> upcoming,
+    AudioQuality quality,
+  ) async {
+    final cache = _ref.read(songCacheProvider);
+    try {
+      final ids = <String>[
+        for (final track in upcoming)
+          if (await _localTrackPathResolver(track.id) == null &&
+              await cache.find(track, quality: quality) == null)
+            track.id,
+      ];
+      if (_disposed || ids.isEmpty) return;
+      await _apiService.prepareTracks(ids, quality);
+    } catch (error) {
+      // The server converts each song when its turn comes, as it does when it
+      // is too old to know this request.
+      debugPrint('Preparing the next songs skipped: $error');
+    }
+  }
+
+  void _cancelPendingPreparation() {
+    if (_prepareTimer?.isActive ?? false) _preparedKey = null;
+    _prepareTimer?.cancel();
+    _prepareTimer = null;
   }
 
   bool _isBufferedForPreload(Track current) {
@@ -1406,11 +1481,13 @@ class AudioPlayerService {
   /// server came back.
   void refreshPreload() {
     if (_preloadToken == null) _preloadKey = null;
+    _preparedKey = null;
     _preloadNextWhenIdle();
   }
 
   /// Stores the next song once the current one no longer needs the connection.
   void _preloadNextWhenIdle() {
+    _prepareUpcomingTracks();
     final generation = _activePlaybackGeneration;
     if (_disposed ||
         kIsWeb ||

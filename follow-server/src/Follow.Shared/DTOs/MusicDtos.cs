@@ -45,6 +45,8 @@ public record AlbumDto(
 
 public record BatchTrackLookupRequest(List<Guid> Ids);
 
+public record PrepareTracksRequest(List<Guid>? Ids, string? Quality);
+
 public record CreateArtistRequest(string Name, string? Bio);
 public record UpdateArtistRequest(string Name, string? Bio);
 

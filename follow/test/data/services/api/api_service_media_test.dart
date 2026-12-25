@@ -136,6 +136,28 @@ void main() {
     await preparing.timeout(const Duration(seconds: 5));
   });
 
+  test('preparing the next tracks posts their ids and the quality', () async {
+    RequestOptions? sent;
+    final dio = Dio(BaseOptions(baseUrl: 'https://music.home'));
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          sent = options;
+          handler.resolve(
+            Response<void>(requestOptions: options, statusCode: 202),
+          );
+        },
+      ),
+    );
+    await ApiService(dio: dio).prepareTracks(['b', 'c'], AudioQuality.medium);
+    expect(sent?.method, 'POST');
+    expect(sent?.path, '/api/tracks/prepare');
+    expect(sent?.data, {
+      'ids': ['b', 'c'],
+      'quality': 'medium',
+    });
+  });
+
   for (final (status, header, offline) in [
     (503, 'LIBRARY_OFFLINE', true),
     (503, null, false),
