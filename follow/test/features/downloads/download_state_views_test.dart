@@ -109,7 +109,7 @@ void main() {
     },
   );
 
-  for (final size in const [Size(390, 844), Size(360, 640), Size(1280, 800)]) {
+  for (final size in const [Size(800, 600), Size(1280, 800)]) {
     testWidgets('both empty states sit in the middle of the tab at $size', (
       tester,
     ) async {

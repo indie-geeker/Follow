@@ -8,12 +8,15 @@ import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/platform/platform_capabilities.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
+import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/download_provider.dart';
 import 'package:follow/shared/widgets/default_cover.dart';
 import 'package:follow/shared/widgets/download_action_button.dart';
 import 'package:follow/shared/widgets/play_all_tile.dart';
+import 'package:follow/features/downloads/widgets/download_racks.dart';
+import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/router/player_navigation.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
 import 'package:follow/shared/widgets/section_header.dart';
@@ -23,8 +26,125 @@ import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 
 @RoutePage()
-class DownloadsPage extends ConsumerWidget {
+class DownloadsPage extends StatelessWidget {
   const DownloadsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      usesDesktopNavigation(MediaQuery.sizeOf(context).width)
+      ? const _DesktopDownloads()
+      : const DownloadRacks();
+}
+
+/// Whether the downloads are in a folder the user can open.
+bool get canBrowseDownloadFolder =>
+    !kIsWeb && supportsNativeFolderBrowsing(defaultTargetPlatform);
+
+void _say(BuildContext context, String key) {
+  if (!context.mounted) return;
+  SnackBarHelper.showInfo(
+    context,
+    AppLocalizations.of(context).get(key),
+    duration: const Duration(seconds: 4),
+  );
+}
+
+Future<void> openDownloadFolder(BuildContext context, WidgetRef ref) async {
+  var opened = false;
+  try {
+    opened = await ref.read(downloadPathProvider.notifier).openDownloadFolder();
+  } catch (_) {
+    // Reported below.
+  }
+  if (!opened && context.mounted) _say(context, 'cannotOpenDownloadFolder');
+}
+
+Future<void> revealDownload(
+  BuildContext context,
+  WidgetRef ref,
+  Track track,
+) async {
+  var revealed = false;
+  try {
+    revealed = await ref
+        .read(downloadPathProvider.notifier)
+        .revealFileInFinder(track.id);
+  } catch (_) {
+    // Reported below.
+  }
+  if (!revealed && context.mounted) _say(context, 'cannotRevealInFolder');
+}
+
+Future<void> playDownloads(
+  BuildContext context,
+  WidgetRef ref,
+  List<Track> tracks, {
+  int startIndex = 0,
+}) async {
+  try {
+    await playTrackAndOpenPlayer(
+      context,
+      play: () => ref
+          .read(audioPlayerServiceProvider)
+          .playAll(tracks, startIndex: startIndex),
+    );
+  } catch (_) {
+    if (context.mounted) _say(context, 'cannotPlayDownloadedTrack');
+  }
+}
+
+Future<void> deleteDownload(
+  BuildContext context,
+  WidgetRef ref,
+  Track track,
+) async {
+  var result = 'deletedDownloadFile';
+  try {
+    await ref
+        .read(downloadManagerProvider.notifier)
+        .deleteDownloadedTrack(track.id);
+  } catch (_) {
+    result = 'deleteDownloadFailed';
+  }
+  if (context.mounted) _say(context, result);
+}
+
+/// The server's version of a downloaded [track] when its audio is newer, and
+/// whether that is being downloaded already.
+({Track? update, bool updating}) watchDownloadUpdate(
+  WidgetRef ref,
+  Track track,
+) {
+  final serverTrack = ref.watch(
+    downloadedTracksServerMapProvider.select(
+      (asyncMap) => asyncMap.value?[track.id],
+    ),
+  );
+  final status = ref.watch(
+    downloadManagerProvider.select((tasks) => tasks[track.id]?.status),
+  );
+  final outdated =
+      serverTrack != null &&
+      serverTrack.missingSince == null &&
+      isDownloadedAudioOutdated(track.audioVersion, serverTrack.audioVersion);
+  return (
+    update: outdated ? serverTrack : null,
+    updating: const {
+      TaskStatus.enqueued,
+      TaskStatus.running,
+      TaskStatus.waitingToRetry,
+      TaskStatus.paused,
+    }.contains(status),
+  );
+}
+
+void updateDownload(BuildContext context, WidgetRef ref, Track latest) {
+  ref.read(downloadManagerProvider.notifier).downloadTrack(latest);
+  _say(context, 'addedToDownloadQueue');
+}
+
+class _DesktopDownloads extends ConsumerWidget {
+  const _DesktopDownloads();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -32,8 +152,6 @@ class DownloadsPage extends ConsumerWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final downloadedTracksAsync = ref.watch(downloadedTracksProvider);
-    final canBrowseDownloadFolder =
-        !kIsWeb && supportsNativeFolderBrowsing(defaultTargetPlatform);
 
     return DefaultTabController(
       length: 2,
@@ -75,30 +193,7 @@ class DownloadsPage extends ConsumerWidget {
                                   : BorderSide.none,
                             ),
                           ),
-                          onPressed: () async {
-                            try {
-                              final opened = await ref
-                                  .read(downloadPathProvider.notifier)
-                                  .openDownloadFolder();
-                              if (opened || !context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    l10n.get('cannotOpenDownloadFolder'),
-                                  ),
-                                ),
-                              );
-                            } catch (_) {
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    l10n.get('cannotOpenDownloadFolder'),
-                                  ),
-                                ),
-                              );
-                            }
-                          },
+                          onPressed: () => openDownloadFolder(context, ref),
                           icon: Icon(
                             Icons.folder_open_rounded,
                             size: 22,
@@ -296,7 +391,7 @@ class _DownloadingItem extends ConsumerWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  _getStatusText(task.status, AppLocalizations.of(context)),
+                  downloadStatusText(task.status, AppLocalizations.of(context)),
                   style: TextStyle(
                     fontSize: 13,
                     color: context.followTokens.textSecondary,
@@ -356,9 +451,10 @@ class _DownloadingItem extends ConsumerWidget {
   }
 }
 
-String _getStatusText(TaskStatus status, AppLocalizations l10n) {
+/// What a download is doing, or empty for one that just ended.
+String downloadStatusText(TaskStatus status, AppLocalizations l10n) {
   switch (status) {
-    case TaskStatus.enqueued:
+    case TaskStatus.enqueued || TaskStatus.waitingToRetry:
       return l10n.get('downloadStatusEnqueued');
     case TaskStatus.running:
       return l10n.get('downloadStatusRunning');
@@ -420,75 +516,27 @@ class _DownloadedTab extends ConsumerWidget {
             padding: const EdgeInsets.only(bottom: 100),
             itemCount: tracks.length + 1,
             itemBuilder: (context, index) {
-            if (index == 0) {
-              return PlayAllTile(
-                count: tracks.length,
-                onTap: () async {
-                  try {
-                    await playTrackAndOpenPlayer(
-                      context,
-                      play: () =>
-                          ref.read(audioPlayerServiceProvider).playAll(tracks),
-                    );
-                  } catch (_) {
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(l10n.get('cannotPlayDownloadedTrack')),
-                      ),
-                    );
-                  }
-                },
+              if (index == 0) {
+                return PlayAllTile(
+                  count: tracks.length,
+                  onTap: () => playDownloads(context, ref, tracks),
+                );
+              }
+              final trackIndex = index - 1;
+              final track = tracks[trackIndex];
+              return DownloadedTrackTile(
+                track: track,
+                isDark: isDark,
+                showRevealAction: showRevealActions,
+                onPlay: () =>
+                    playDownloads(context, ref, tracks, startIndex: trackIndex),
+                onReveal: showRevealActions
+                    ? () => revealDownload(context, ref, track)
+                    : null,
+                onDelete: () =>
+                    _confirmDeleteDownload(context, ref, l10n, track),
               );
-            }
-            final trackIndex = index - 1;
-            final track = tracks[trackIndex];
-            return DownloadedTrackTile(
-              track: track,
-              isDark: isDark,
-              showRevealAction: showRevealActions,
-              onPlay: () async {
-                try {
-                  await playTrackAndOpenPlayer(
-                    context,
-                    play: () => ref
-                        .read(audioPlayerServiceProvider)
-                        .playAll(tracks, startIndex: trackIndex),
-                  );
-                } catch (_) {
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(l10n.get('cannotPlayDownloadedTrack')),
-                    ),
-                  );
-                }
-              },
-              onReveal: showRevealActions
-                  ? () async {
-                      try {
-                        final revealed = await ref
-                            .read(downloadPathProvider.notifier)
-                            .revealFileInFinder(track.id);
-                        if (revealed || !context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(l10n.get('cannotRevealInFolder')),
-                          ),
-                        );
-                      } catch (_) {
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(l10n.get('cannotRevealInFolder')),
-                          ),
-                        );
-                      }
-                    }
-                  : null,
-              onDelete: () => _confirmDeleteDownload(context, ref, l10n, track),
-            );
-          },
+            },
           ),
         );
       },
@@ -534,21 +582,8 @@ class _DownloadedTab extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed != true) return;
-    try {
-      await ref
-          .read(downloadManagerProvider.notifier)
-          .deleteDownloadedTrack(track.id);
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.get('deletedDownloadFile'))));
-    } catch (_) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.get('deleteDownloadFailed'))));
-    }
+    if (confirmed != true || !context.mounted) return;
+    await deleteDownload(context, ref, track);
   }
 }
 
@@ -575,21 +610,7 @@ class DownloadedTrackTile extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final coverUri = resolveCoverUri(track.coverUrl);
-    final serverTrack = ref.watch(
-      downloadedTracksServerMapProvider.select(
-        (asyncMap) => asyncMap.value?[track.id],
-      ),
-    );
-    final needsUpdate =
-        serverTrack != null &&
-        serverTrack.missingSince == null &&
-        isDownloadedAudioOutdated(track.audioVersion, serverTrack.audioVersion);
-    final task = ref.watch(
-      downloadManagerProvider.select((tasks) => tasks[track.id]),
-    );
-    final isUpdating =
-        task?.status == TaskStatus.enqueued ||
-        task?.status == TaskStatus.running;
+    final (:update, :updating) = watchDownloadUpdate(ref, track);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -634,7 +655,7 @@ class DownloadedTrackTile extends ConsumerWidget {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(
-              needsUpdate
+              update != null
                   ? l10n.get('downloadUpdateAvailable')
                   : track.artist?.name ?? l10n.get('unknownArtist'),
               style: TextStyle(
@@ -647,24 +668,13 @@ class DownloadedTrackTile extends ConsumerWidget {
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (needsUpdate)
+                if (update != null)
                   IconButton(
                     tooltip: l10n.get('updateDownload'),
                     icon: const Icon(Icons.update_rounded),
-                    onPressed: isUpdating
+                    onPressed: updating
                         ? null
-                        : () {
-                            ref
-                                .read(downloadManagerProvider.notifier)
-                                .downloadTrack(serverTrack);
-                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  l10n.get('addedToDownloadQueue'),
-                                ),
-                              ),
-                            );
-                          },
+                        : () => updateDownload(context, ref, update),
                   ),
                 if (showRevealAction && onReveal != null)
                   IconButton(
@@ -695,7 +705,7 @@ class DownloadedTrackTile extends ConsumerWidget {
                       minWidth: 48,
                       minHeight: 48,
                     ),
-                    onPressed: isUpdating ? null : () async => onDelete!(),
+                    onPressed: updating ? null : () async => onDelete!(),
                     icon: Icon(
                       Icons.delete_outline_rounded,
                       size: 20,

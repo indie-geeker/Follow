@@ -1,8 +1,9 @@
+import 'dart:async';
+
 import 'package:follow/core/network/audio_quality.dart';
 import 'package:follow/data/providers/audio_quality_provider.dart';
 import 'package:follow/shared/widgets/player/audio_quality_menu.dart';
 import 'package:auto_route/auto_route.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,7 +17,6 @@ import 'package:follow/core/platform/platform_capabilities.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/theme_provider.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
-import 'package:follow/data/models/server_instance.dart';
 import 'package:follow/data/models/user.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/auth_provider.dart';
@@ -24,15 +24,18 @@ import 'package:follow/data/providers/api_provider.dart';
 import 'package:follow/data/providers/connectivity_provider.dart';
 import 'package:follow/data/providers/download_provider.dart';
 import 'package:follow/data/services/auth/auth_repository.dart';
-import 'package:follow/data/services/server/server_origin_policy.dart';
-import 'package:follow/data/services/server/server_profile_store.dart';
 import 'package:follow/features/server/server_address_dialog.dart';
+import 'package:follow/features/settings/change_password_dialog.dart';
 import 'package:follow/features/settings/delete_account_dialog.dart';
 import 'package:follow/features/settings/session_management_sheet.dart';
+import 'package:follow/features/settings/settings_row.dart';
+import 'package:follow/shared/widgets/orbit/folder.dart';
+import 'package:follow/shared/widgets/orbit/form_page.dart';
+import 'package:follow/shared/widgets/orbit/orbit_tab_page.dart';
+import 'package:follow/shared/widgets/orbit/pill_buttons.dart';
 import 'package:follow/shared/widgets/section_header.dart';
 import 'package:follow/shared/widgets/surfaces/app_sheet.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// Overridable disk cache clearer.
 final clearDiskCacheProvider = Provider<Future<void> Function()>(
@@ -49,27 +52,6 @@ final downloadLocationsProvider =
     FutureProvider.autoDispose<List<DownloadLocation>>(
       (ref) => listDownloadLocations(),
     );
-
-final selectedServerProfileProvider =
-    FutureProvider.autoDispose<ServerInstance?>((ref) async {
-      try {
-        final prefs =
-            ref.watch(sharedPreferencesProvider) ??
-            await SharedPreferences.getInstance();
-        final policy = ServerOriginPolicy(
-          isDebug: kDebugMode,
-          isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
-        );
-        final profile = await ServerProfileStore(
-          prefs,
-          originPolicy: policy,
-        ).load();
-        if (profile != null && profile.origin == AppConfig.apiBaseUri) {
-          return profile;
-        }
-      } catch (_) {}
-      return null;
-    });
 
 @RoutePage()
 class SettingsPage extends ConsumerWidget {
@@ -90,6 +72,197 @@ class SettingsPage extends ConsumerWidget {
     final canBrowseDownloadFolder =
         !kIsWeb && supportsNativeFolderBrowsing(defaultTargetPlatform);
 
+    final sections = <({String title, List<Widget> rows})>[
+      // Appearance section
+      (
+        title: l10n.get('appearance'),
+        rows: [
+          _SettingsTile(
+            icon: Icons.palette_outlined,
+            title: l10n.theme,
+            subtitle: _getThemeName(themeMode, l10n),
+            onTap: () => _showThemeDialog(context, ref, themeMode, l10n),
+          ),
+          _SettingsTile(
+            icon: Icons.language_rounded,
+            title: l10n.language,
+            subtitle: locale.languageCode == 'zh' ? '中文' : 'English',
+            onTap: () => _showLanguageDialog(context, ref, locale),
+          ),
+        ],
+      ),
+
+      if (qualities != null && qualities.length > 1)
+        (
+          title: l10n.get('audioQuality'),
+          rows: [
+            _SettingsTile(
+              icon: Icons.headphones_outlined,
+              title: l10n.get('streamAudioQuality'),
+              subtitle: audioQualityLabel(l10n, streamQuality),
+              onTap: () => _selectAudioQuality(
+                context,
+                qualities,
+                streamQuality,
+                ref.read(streamingAudioQualityProvider.notifier),
+                l10n.get('streamAudioQuality'),
+                onSelected: (selected) => ref
+                    .read(audioPlayerServiceProvider)
+                    .switchAudioQuality(selected),
+              ),
+            ),
+            if (!kIsWeb)
+              _SettingsTile(
+                icon: Icons.download_outlined,
+                title: l10n.get('downloadAudioQuality'),
+                subtitle: audioQualityLabel(l10n, downloadQuality),
+                onTap: () => _selectAudioQuality(
+                  context,
+                  qualities,
+                  downloadQuality,
+                  ref.read(downloadAudioQualityProvider.notifier),
+                  l10n.get('downloadAudioQuality'),
+                ),
+              ),
+          ],
+        ),
+
+      // Storage section
+      (
+        title: l10n.get('storage'),
+        rows: [
+          if (canBrowseDownloadFolder)
+            Consumer(
+              builder: (context, ref, _) {
+                final downloadPathAsync = ref.watch(downloadPathProvider);
+                return _SettingsTile(
+                  icon: Icons.folder_outlined,
+                  title: l10n.get('downloadLocation'),
+                  subtitle: downloadPathAsync.when(
+                    data: (path) => _truncatePath(path, 30),
+                    loading: () => '...',
+                    error: (_, __) => l10n.get('loadFailed'),
+                  ),
+                  onTap: () => _showDownloadPathDialog(
+                    context,
+                    ref,
+                    l10n,
+                    downloadPathAsync.value,
+                  ),
+                );
+              },
+            )
+          else
+            const _DownloadLocationTile(),
+          const _CacheTiles(),
+        ],
+      ),
+
+      // Account section
+      (
+        title: l10n.get('account'),
+        rows: [
+          _SettingsTile(
+            icon: Icons.dns_outlined,
+            title: l10n.get('serverAddress'),
+            subtitle: (() {
+              final profile = ref.watch(selectedServerProfileProvider).value;
+              return profile != null
+                  ? '${profile.name} · ${AppConfig.apiBaseUrl}'
+                  : AppConfig.apiBaseUrl;
+            })(),
+            onTap: () => _changeServer(context, ref, l10n),
+          ),
+          if (user != null) ...[
+            _UserTile(user: user),
+            _SettingsTile(
+              icon: Icons.password_rounded,
+              title: l10n.get('changePassword'),
+              onTap: () => _changePassword(context, l10n),
+            ),
+            _SettingsTile(
+              icon: Icons.devices_rounded,
+              title: l10n.get('loginDevices'),
+              subtitle: l10n.get('loginDevicesSubtitle'),
+              onTap: () => _showSessions(context, ref),
+            ),
+            _SettingsTile(
+              icon: Icons.logout_rounded,
+              title: l10n.logout,
+              isDestructive: true,
+              // The normal way needs an answer from the server.
+              onTap: () => ref.read(serverOfflineProvider)
+                  ? _confirmOfflineLogout(context, ref, l10n)
+                  : _confirmLogout(context, ref, l10n),
+            ),
+            _SettingsTile(
+              icon: Icons.delete_forever_outlined,
+              title: l10n.get('deleteAccount'),
+              subtitle: l10n.get('deleteAccountSubtitle'),
+              isDestructive: true,
+              onTap: () => _showDeleteAccountDialog(context, ref, l10n),
+            ),
+          ] else if (authState is AuthStateError) ...[
+            _SettingsTile(
+              icon: Icons.refresh_rounded,
+              title: l10n.get('retryConnection'),
+              subtitle: authState.message,
+              onTap: () => ref.read(authProvider.notifier).retryRestore(),
+            ),
+            _SettingsTile(
+              icon: Icons.logout_rounded,
+              title: l10n.get('logoutOrSwitchServer'),
+              isDestructive: true,
+              onTap: () => _confirmOfflineLogout(context, ref, l10n),
+            ),
+          ] else
+            _SettingsTile(
+              icon: Icons.login_rounded,
+              title: l10n.login,
+              onTap: () => context.router.pushPath('/login'),
+            ),
+        ],
+      ),
+
+      // About section
+      (
+        title: l10n.get('about'),
+        rows: [
+          _SettingsTile(
+            icon: Icons.info_outline_rounded,
+            title: l10n.get('version'),
+            subtitle: AppConfig.appVersion,
+            showArrow: false,
+          ),
+          if (ref.watch(selectedServerProfileProvider).value
+              case final profile?) ...[
+            _SettingsTile(
+              icon: Icons.privacy_tip_outlined,
+              title: l10n.get('privacyPolicy'),
+              subtitle: profile.privacyPolicyUrl.toString(),
+              onTap: () =>
+                  _copyLink(context, profile.privacyPolicyUrl.toString(), l10n),
+            ),
+            _SettingsTile(
+              icon: Icons.description_outlined,
+              title: l10n.get('termsOfService'),
+              subtitle: profile.termsUrl.toString(),
+              onTap: () =>
+                  _copyLink(context, profile.termsUrl.toString(), l10n),
+            ),
+            _SettingsTile(
+              icon: Icons.support_agent_outlined,
+              title: l10n.get('supportLink'),
+              subtitle: profile.supportUrl.toString(),
+              onTap: () =>
+                  _copyLink(context, profile.supportUrl.toString(), l10n),
+            ),
+          ],
+        ],
+      ),
+    ];
+
+    if (usesFormPages(context)) return _SettingsFolders(sections: sections);
     return Scaffold(
       backgroundColor: context.followTokens.background,
       extendBodyBehindAppBar: true,
@@ -103,230 +276,19 @@ class SettingsPage extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Header
                     SectionHeader(
                       title: l10n.settings,
                       padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                     ),
-
-                    // Appearance section
-                    _SectionCard(
-                      children: [
-                        _SectionHeader(title: l10n.get('appearance')),
-                        _SettingsTile(
-                          icon: Icons.palette_outlined,
-                          title: l10n.theme,
-                          subtitle: _getThemeName(themeMode, l10n),
-                          onTap: () =>
-                              _showThemeDialog(context, ref, themeMode, l10n),
-                        ),
-                        _SettingsTile(
-                          icon: Icons.language_rounded,
-                          title: l10n.language,
-                          subtitle: locale.languageCode == 'zh'
-                              ? '中文'
-                              : 'English',
-                          onTap: () =>
-                              _showLanguageDialog(context, ref, locale),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    if (qualities != null && qualities.length > 1) ...[
+                    for (final (index, section) in sections.indexed) ...[
+                      if (index > 0) const SizedBox(height: 16),
                       _SectionCard(
                         children: [
-                          _SectionHeader(title: l10n.get('audioQuality')),
-                          _SettingsTile(
-                            icon: Icons.headphones_outlined,
-                            title: l10n.get('streamAudioQuality'),
-                            subtitle: audioQualityLabel(l10n, streamQuality),
-                            onTap: () => _selectAudioQuality(
-                              context,
-                              qualities,
-                              streamQuality,
-                              ref.read(streamingAudioQualityProvider.notifier),
-                              l10n.get('streamAudioQuality'),
-                              onSelected: (selected) => ref
-                                  .read(audioPlayerServiceProvider)
-                                  .switchAudioQuality(selected),
-                            ),
-                          ),
-                          if (!kIsWeb)
-                            _SettingsTile(
-                              icon: Icons.download_outlined,
-                              title: l10n.get('downloadAudioQuality'),
-                              subtitle: audioQualityLabel(
-                                l10n,
-                                downloadQuality,
-                              ),
-                              onTap: () => _selectAudioQuality(
-                                context,
-                                qualities,
-                                downloadQuality,
-                                ref.read(downloadAudioQualityProvider.notifier),
-                                l10n.get('downloadAudioQuality'),
-                              ),
-                            ),
+                          _SectionHeader(title: section.title),
+                          ...section.rows,
                         ],
                       ),
-                      const SizedBox(height: 16),
                     ],
-
-                    // Storage section
-                    _SectionCard(
-                      children: [
-                        _SectionHeader(title: l10n.get('storage')),
-                        if (canBrowseDownloadFolder)
-                          Consumer(
-                            builder: (context, ref, _) {
-                              final downloadPathAsync = ref.watch(
-                                downloadPathProvider,
-                              );
-                              return _SettingsTile(
-                                icon: Icons.folder_outlined,
-                                title: l10n.get('downloadLocation'),
-                                subtitle: downloadPathAsync.when(
-                                  data: (path) => _truncatePath(path, 30),
-                                  loading: () => '...',
-                                  error: (_, __) => l10n.get('loadFailed'),
-                                ),
-                                onTap: () => _showDownloadPathDialog(
-                                  context,
-                                  ref,
-                                  l10n,
-                                  downloadPathAsync.value,
-                                ),
-                              );
-                            },
-                          )
-                        else
-                          const _DownloadLocationTile(),
-                        const _CacheTiles(),
-                      ],
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    // Account section
-                    _SectionCard(
-                      children: [
-                        _SectionHeader(title: l10n.get('account')),
-                        _SettingsTile(
-                          icon: Icons.dns_outlined,
-                          title: l10n.get('serverAddress'),
-                          subtitle: (() {
-                            final profile = ref
-                                .watch(selectedServerProfileProvider)
-                                .value;
-                            return profile != null
-                                ? '${profile.name} · ${AppConfig.apiBaseUrl}'
-                                : AppConfig.apiBaseUrl;
-                          })(),
-                          onTap: () => _changeServer(context, ref, l10n),
-                        ),
-                        if (user != null) ...[
-                          _UserTile(user: user),
-                          _SettingsTile(
-                            icon: Icons.password_rounded,
-                            title: l10n.get('changePassword'),
-                            onTap: () => _changePassword(context, ref, l10n),
-                          ),
-                          _SettingsTile(
-                            icon: Icons.devices_rounded,
-                            title: l10n.get('loginDevices'),
-                            subtitle: l10n.get('loginDevicesSubtitle'),
-                            onTap: () => _showSessions(context, ref),
-                          ),
-                          _SettingsTile(
-                            icon: Icons.logout_rounded,
-                            title: l10n.logout,
-                            isDestructive: true,
-                            // The normal way needs an answer from the server.
-                            onTap: () => ref.read(serverOfflineProvider)
-                                ? _confirmOfflineLogout(context, ref, l10n)
-                                : _confirmLogout(context, ref, l10n),
-                          ),
-                          _SettingsTile(
-                            icon: Icons.delete_forever_outlined,
-                            title: l10n.get('deleteAccount'),
-                            subtitle: l10n.get('deleteAccountSubtitle'),
-                            isDestructive: true,
-                            onTap: () =>
-                                _showDeleteAccountDialog(context, ref, l10n),
-                          ),
-                        ] else if (authState is AuthStateError) ...[
-                          _SettingsTile(
-                            icon: Icons.refresh_rounded,
-                            title: l10n.get('retryConnection'),
-                            subtitle: authState.message,
-                            onTap: () =>
-                                ref.read(authProvider.notifier).retryRestore(),
-                          ),
-                          _SettingsTile(
-                            icon: Icons.logout_rounded,
-                            title: l10n.get('logoutOrSwitchServer'),
-                            isDestructive: true,
-                            onTap: () =>
-                                _confirmOfflineLogout(context, ref, l10n),
-                          ),
-                        ] else
-                          _SettingsTile(
-                            icon: Icons.login_rounded,
-                            title: l10n.login,
-                            onTap: () => context.router.pushPath('/login'),
-                          ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    // About section
-                    _SectionCard(
-                      children: [
-                        _SectionHeader(title: l10n.get('about')),
-                        _SettingsTile(
-                          icon: Icons.info_outline_rounded,
-                          title: l10n.get('version'),
-                          subtitle: AppConfig.appVersion,
-                          showArrow: false,
-                        ),
-                        if (ref.watch(selectedServerProfileProvider).value
-                            case final profile?) ...[
-                          _SettingsTile(
-                            icon: Icons.privacy_tip_outlined,
-                            title: l10n.get('privacyPolicy'),
-                            subtitle: profile.privacyPolicyUrl.toString(),
-                            onTap: () => _copyLink(
-                              context,
-                              profile.privacyPolicyUrl.toString(),
-                              l10n,
-                            ),
-                          ),
-                          _SettingsTile(
-                            icon: Icons.description_outlined,
-                            title: l10n.get('termsOfService'),
-                            subtitle: profile.termsUrl.toString(),
-                            onTap: () => _copyLink(
-                              context,
-                              profile.termsUrl.toString(),
-                              l10n,
-                            ),
-                          ),
-                          _SettingsTile(
-                            icon: Icons.support_agent_outlined,
-                            title: l10n.get('supportLink'),
-                            subtitle: profile.supportUrl.toString(),
-                            onTap: () => _copyLink(
-                              context,
-                              profile.supportUrl.toString(),
-                              l10n,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
                   ],
                 ),
               ),
@@ -498,138 +460,10 @@ class SettingsPage extends ConsumerWidget {
 
   Future<void> _changePassword(
     BuildContext context,
-    WidgetRef ref,
     AppLocalizations l10n,
   ) async {
-    var current = '';
-    var next = '';
-    var confirm = '';
-    var obscureCurrent = true;
-    var obscureNext = true;
-    var busy = false;
-    String? error;
-    final api = ref.read(apiServiceProvider);
-    final changed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialog) => StatefulBuilder(
-        builder: (context, update) {
-          final hasWhitespace = RegExp(r'\s').hasMatch(next);
-          final mismatch = confirm.isNotEmpty && confirm != next;
-          final validationError = hasWhitespace
-              ? l10n.get('passwordWhitespaceError')
-              : mismatch
-              ? l10n.get('passwordsDoNotMatch')
-              : error;
-          final canSave =
-              !busy &&
-              current.isNotEmpty &&
-              next.length >= 6 &&
-              next.length <= 128 &&
-              !hasWhitespace &&
-              confirm == next;
-
-          return PopScope(
-            canPop: !busy,
-            child: AlertDialog(
-              title: Text(l10n.get('changePassword')),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(l10n.get('changePasswordHint')),
-                    TextField(
-                      obscureText: obscureCurrent,
-                      enabled: !busy,
-                      decoration: InputDecoration(
-                        labelText: l10n.get('currentPassword'),
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            obscureCurrent
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
-                          ),
-                          onPressed: () =>
-                              update(() => obscureCurrent = !obscureCurrent),
-                        ),
-                      ),
-                      onChanged: (value) => update(() {
-                        current = value;
-                        error = null;
-                      }),
-                    ),
-                    TextField(
-                      obscureText: obscureNext,
-                      enabled: !busy,
-                      maxLength: 128,
-                      decoration: InputDecoration(
-                        labelText: l10n.get('newPassword'),
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            obscureNext
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
-                          ),
-                          onPressed: () =>
-                              update(() => obscureNext = !obscureNext),
-                        ),
-                      ),
-                      onChanged: (value) => update(() {
-                        next = value;
-                        error = null;
-                      }),
-                    ),
-                    TextField(
-                      obscureText: obscureNext,
-                      enabled: !busy,
-                      maxLength: 128,
-                      decoration: InputDecoration(
-                        labelText: l10n.get('confirmPassword'),
-                        errorText: validationError,
-                      ),
-                      onChanged: (value) => update(() {
-                        confirm = value;
-                        error = null;
-                      }),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: busy ? null : () => Navigator.pop(dialog),
-                  child: Text(l10n.get('cancel')),
-                ),
-                FilledButton(
-                  onPressed: !canSave
-                      ? null
-                      : () async {
-                          update(() => busy = true);
-                          try {
-                            await api.changePassword(current, next);
-                            if (dialog.mounted) Navigator.pop(dialog, true);
-                          } catch (failure) {
-                            if (!dialog.mounted) return;
-                            final data = failure is DioException
-                                ? failure.response?.data
-                                : null;
-                            update(() {
-                              error = data is Map && data['message'] is String
-                                  ? data['message'] as String
-                                  : l10n.get('networkErrorRetry');
-                              busy = false;
-                            });
-                          }
-                        },
-                  child: Text(l10n.get('save')),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-    if (changed == true && context.mounted) {
+    final changed = await showChangePassword(context);
+    if (changed && context.mounted) {
       SnackBarHelper.showSuccess(context, l10n.get('passwordChanged'));
     }
   }
@@ -639,6 +473,10 @@ class SettingsPage extends ConsumerWidget {
     WidgetRef ref,
     AppLocalizations l10n,
   ) {
+    if (usesFormPages(context)) {
+      unawaited(_logoutFromSheet(context, ref, l10n));
+      return;
+    }
     var busy = false;
     showDialog(
       context: context,
@@ -697,12 +535,41 @@ class SettingsPage extends ConsumerWidget {
     );
   }
 
-  void _confirmOfflineLogout(
+  Future<void> _logoutFromSheet(
     BuildContext context,
     WidgetRef ref,
     AppLocalizations l10n,
-  ) {
-    showDialog(
+  ) async {
+    var revoked = false;
+    final auth = ref.read(authProvider.notifier);
+    final confirmed = await confirmInSheet(
+      context,
+      title: l10n.get('confirmLogoutTitle'),
+      text: l10n.get('confirmLogoutContent'),
+      confirmLabel: l10n.get('logoutAction'),
+      action: () async => revoked = await auth.logout(),
+    );
+    if (!confirmed || revoked || !context.mounted) return;
+    SnackBarHelper.showInfo(context, l10n.get('logoutServerUnconfirmed'));
+  }
+
+  Future<void> _confirmOfflineLogout(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+  ) async {
+    if (usesFormPages(context)) {
+      final auth = ref.read(authProvider.notifier);
+      final confirmed = await confirmInSheet(
+        context,
+        title: l10n.get('logoutOrSwitchServer'),
+        text: l10n.get('logoutOfflineConfirmContent'),
+        confirmLabel: l10n.get('logoutAction'),
+      );
+      if (confirmed) await auth.sessionExpired();
+      return;
+    }
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(l10n.get('logoutOrSwitchServer')),
@@ -733,17 +600,21 @@ class SettingsPage extends ConsumerWidget {
     AppLocalizations l10n,
   ) async {
     AccountDeletionResult? deletionResult;
-    final deleted = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => DeleteAccountDialog(
-        onDelete: (password) async {
-          deletionResult = await ref
-              .read(authProvider.notifier)
-              .deleteAccount(password);
-        },
-      ),
+    final auth = ref.read(authProvider.notifier);
+    final asPage = usesFormPages(context);
+    Widget build(BuildContext _) => DeleteAccountDialog(
+      asPage: asPage,
+      onDelete: (password) async {
+        deletionResult = await auth.deleteAccount(password);
+      },
     );
+    final deleted = asPage
+        ? await openFormPage<bool>(context, build)
+        : await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: build,
+          );
     if (deleted == true && context.mounted) {
       if (deletionResult == AccountDeletionResult.localCleanupPending) {
         SnackBarHelper.showInfo(
@@ -758,28 +629,96 @@ class SettingsPage extends ConsumerWidget {
 
   void _showSessions(BuildContext context, WidgetRef ref) {
     final api = ref.read(apiServiceProvider);
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: false,
-      builder: (sheetContext) => SessionManagementSheet(
-        loadSessions: api.getSessions,
-        onRevoke: (session) async {
-          await api.revokeSession(session.id);
-          if (session.isCurrent) {
-            if (sheetContext.mounted && Navigator.of(sheetContext).canPop()) {
-              Navigator.of(sheetContext).pop();
-            }
-            await ref.read(authProvider.notifier).sessionExpired();
-          }
-        },
-        onLogoutAll: () async {
-          await api.logoutAll();
+    final asPage = usesFormPages(context);
+    Widget build(BuildContext sheetContext) => SessionManagementSheet(
+      asPage: asPage,
+      loadSessions: api.getSessions,
+      onRevoke: (session) async {
+        await api.revokeSession(session.id);
+        if (session.isCurrent) {
           if (sheetContext.mounted && Navigator.of(sheetContext).canPop()) {
             Navigator.of(sheetContext).pop();
           }
           await ref.read(authProvider.notifier).sessionExpired();
-        },
+        }
+      },
+      onLogoutAll: () async {
+        await api.logoutAll();
+        if (sheetContext.mounted && Navigator.of(sheetContext).canPop()) {
+          Navigator.of(sheetContext).pop();
+        }
+        await ref.read(authProvider.notifier).sessionExpired();
+      },
+    );
+    if (asPage) {
+      openFormPage<void>(context, build);
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: false,
+      builder: build,
+    );
+  }
+}
+
+/// Settings on phones: one folder per section.
+class _SettingsFolders extends StatelessWidget {
+  const _SettingsFolders({required this.sections});
+
+  final List<({String title, List<Widget> rows})> sections;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.followTokens;
+    return Scaffold(
+      backgroundColor: tokens.background,
+      body: SafeArea(
+        // The list runs on behind the dock.
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            OrbitPageHeader(title: AppLocalizations.of(context).settings),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  6,
+                  16,
+                  MediaQuery.paddingOf(context).bottom + 24,
+                ),
+                child: Column(
+                  children: [
+                    for (final section in sections)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 22),
+                        child: Folder(
+                          tabPadding: const EdgeInsets.fromLTRB(18, 9, 18, 7),
+                          tab: Semantics(
+                            container: true,
+                            header: true,
+                            child: Text(
+                              section.title,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(
+                                    fontSize: 17,
+                                    height: 22 / 17,
+                                    fontWeight: FontWeight.w500,
+                                    color: tokens.textPrimary,
+                                  ),
+                            ),
+                          ),
+                          child: FolderCard(children: section.rows),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -865,6 +804,16 @@ class _SettingsTile extends StatelessWidget {
     final tokens = context.followTokens;
     final color = isDestructive ? tokens.error : tokens.textPrimary;
 
+    if (usesFormPages(context)) {
+      return SettingsRow(
+        leading: Icon(icon),
+        title: title,
+        subtitle: subtitle,
+        color: isDestructive ? alertColor(context) : null,
+        showArrow: showArrow,
+        onTap: onTap,
+      );
+    }
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       leading: AppIconBadge(
@@ -907,6 +856,23 @@ class _UserTile extends StatelessWidget {
         ? trimmedUsername[0].toUpperCase()
         : '?';
 
+    if (usesFormPages(context)) {
+      final tokens = context.followTokens;
+      return SettingsRow(
+        leading: CircleAvatar(
+          radius: 20,
+          backgroundColor: tokens.brandPrimary,
+          foregroundColor: tokens.onBrandPrimary,
+          child: Text(
+            initial,
+            textScaler: TextScaler.noScaling,
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+          ),
+        ),
+        title: user.username,
+        subtitle: user.email,
+      );
+    }
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       leading: Container(
@@ -969,6 +935,7 @@ Future<void> _selectAudioQuality(
     title: title,
     profiles: profiles,
     current: current,
+    asList: usesFormPages(context),
   );
   if (selected != null) {
     await preference.select(selected);
@@ -1172,29 +1139,38 @@ class _CacheTilesState extends ConsumerState<_CacheTiles> {
             }),
             onTap: () => _chooseLimit(limit),
           ),
-          SwitchListTile(
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 4,
-            ),
-            secondary: const AppIconBadge(icon: Icons.queue_music_rounded),
-            title: Text(
-              l10n.get('preloadNextSong'),
-              style: TextStyle(
-                color: context.followTokens.textPrimary,
-                fontWeight: FontWeight.w500,
+          if (usesFormPages(context))
+            SettingsRow(
+              leading: const Icon(Icons.queue_music_rounded),
+              title: l10n.get('preloadNextSong'),
+              subtitle: l10n.get('preloadNextSongSubtitle'),
+              switchedOn: ref.watch(preloadNextSongProvider),
+              onSwitched: ref.read(preloadNextSongProvider.notifier).set,
+            )
+          else
+            SwitchListTile(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 4,
               ),
-            ),
-            subtitle: Text(
-              l10n.get('preloadNextSongSubtitle'),
-              style: TextStyle(
-                color: context.followTokens.textSecondary,
-                fontSize: 13,
+              secondary: const AppIconBadge(icon: Icons.queue_music_rounded),
+              title: Text(
+                l10n.get('preloadNextSong'),
+                style: TextStyle(
+                  color: context.followTokens.textPrimary,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
+              subtitle: Text(
+                l10n.get('preloadNextSongSubtitle'),
+                style: TextStyle(
+                  color: context.followTokens.textSecondary,
+                  fontSize: 13,
+                ),
+              ),
+              value: ref.watch(preloadNextSongProvider),
+              onChanged: ref.read(preloadNextSongProvider.notifier).set,
             ),
-            value: ref.watch(preloadNextSongProvider),
-            onChanged: ref.read(preloadNextSongProvider.notifier).set,
-          ),
         ],
         _SettingsTile(
           icon: Icons.cleaning_services_outlined,

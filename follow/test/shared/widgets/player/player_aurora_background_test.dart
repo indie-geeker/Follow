@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:follow/core/network/cover_image_provider.dart';
@@ -110,7 +109,7 @@ void _expectAtMostTwoBlurredLayers() {
 
 void main() {
   testWidgets(
-    'visible cover stays original while backdrop uses the same URI at 512px',
+    'visible cover stays sharp while backdrop uses the same URI at 512px',
     (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -139,11 +138,14 @@ void main() {
           .widgetList<Image>(find.byType(Image))
           .map((image) => image.image)
           .toList();
-      final visible = providers.whereType<CachedNetworkImageProvider>().single;
-      final backdrop = providers.whereType<ResizeImage>().single;
-      expect(visible, coverImageProviderForTrack(_firstTrack));
-      expect(backdrop.imageProvider, visible);
-      expect(backdrop.width, playerBackdropDecodeSize);
+      final resized = providers.cast<ResizeImage>();
+      final backdrop = resized.singleWhere(
+        (image) => image.width == playerBackdropDecodeSize,
+      );
+      final visible = resized.singleWhere((image) => image != backdrop);
+      expect(visible.imageProvider, coverImageProviderForTrack(_firstTrack));
+      expect(visible.width, 72 * tester.view.devicePixelRatio);
+      expect(backdrop.imageProvider, visible.imageProvider);
       expect(backdrop.height, playerBackdropDecodeSize);
     },
   );

@@ -54,6 +54,11 @@ void main() {
       'lib/features/search/search_page.dart',
     ).readAsStringSync();
     expect(searchSource, contains('SmartTrackTile('));
+    // Phones have their own page, which plays the record that is pulled out.
+    final crateSource = File(
+      'lib/features/search/widgets/search_crate_page.dart',
+    ).readAsStringSync();
+    expect(crateSource, contains('playTrackAndOpenPlayer('));
   });
 
   test('search is a guarded secondary route, not a primary tab', () {
@@ -143,13 +148,25 @@ void main() {
       'lib/features/library/library_page.dart',
     ).readAsStringSync();
     final search = File(
-      'lib/features/search/search_page.dart',
+      'lib/features/search/widgets/search_crate_page.dart',
+    ).readAsStringSync();
+
+    final racks = File(
+      'lib/features/library/widgets/library_racks.dart',
+    ).readAsStringSync();
+    final tabPage = File(
+      'lib/shared/widgets/orbit/orbit_tab_page.dart',
+    ).readAsStringSync();
+    final header = File(
+      'lib/shared/widgets/orbit/orbit_header_actions.dart',
     ).readAsStringSync();
 
     expect(library, contains('usesDesktopNavigation'));
-    expect(library, contains('dimension: 48'));
+    expect(library, contains('LibraryRacks()'));
+    expect(racks, contains('OrbitTabPage('));
+    expect(tabPage, contains('OrbitHeaderActions()'));
     expect(
-      library,
+      header,
       contains(
         RegExp(r'context\.router\.root\.push\(\s*const SearchRoute\(\)\s*\)'),
       ),

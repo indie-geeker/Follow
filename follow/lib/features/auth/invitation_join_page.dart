@@ -14,16 +14,17 @@ import 'package:follow/data/services/server/invitation_service.dart';
 import 'package:follow/data/services/server/server_discovery_service.dart';
 import 'package:follow/data/services/server/server_origin_policy.dart';
 import 'package:follow/data/services/server/server_profile_store.dart';
+import 'package:follow/features/auth/invitation_steps.dart';
 import 'package:follow/features/onboarding/invitation_scanner_page.dart';
+import 'package:follow/shared/widgets/orbit/form_page.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 typedef DiscoverServer =
     Future<ServerInstance> Function(Uri origin, {required bool allowDebugHttp});
-typedef CreateInvitationService = InvitationService Function(
-  ServerInstance server,
-);
+typedef CreateInvitationService =
+    InvitationService Function(ServerInstance server);
 
 class InvitationJoinPage extends ConsumerStatefulWidget {
   const InvitationJoinPage({
@@ -55,6 +56,9 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
   bool _obscurePassword = true;
   String? _error;
 
+  /// How often the phone pages had something to point out.
+  int _mistakes = 0;
+
   bool get _supportsQrScan =>
       !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.iOS ||
@@ -81,9 +85,33 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
     super.dispose();
   }
 
+  void _showError(String error) => setState(() {
+    _error = error;
+    _mistakes++;
+  });
+
+  void _clearError() {
+    if (_error != null) setState(() => _error = null);
+  }
+
+  /// From the account back to the link.
+  void _backToLink() => setState(() {
+    _verifiedServer = null;
+    _inspection = null;
+    _error = null;
+  });
+
   Future<void> _scanQr() async {
     final scanned = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const InvitationScannerPage()),
+      MaterialPageRoute(
+        builder: (_) => InvitationScannerPage(
+          onFound: (link) async {
+            if (!mounted) return;
+            _linkController.text = link;
+            await _verifyLink();
+          },
+        ),
+      ),
     );
     if (!mounted || scanned == null || scanned.trim().isEmpty) return;
     _linkController.text = scanned.trim();
@@ -142,22 +170,22 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
     } on InvitationLinkException catch (error) {
       if (!mounted) return;
       final l10n = AppLocalizations.of(context);
-      setState(() => _error = _mapLinkError(l10n, error));
+      _showError(_mapLinkError(l10n, error));
     } on ServerDiscoveryException catch (error) {
       if (!mounted) return;
       final l10n = AppLocalizations.of(context);
-      setState(() => _error = _mapDiscoveryError(l10n, error));
+      _showError(_mapDiscoveryError(l10n, error));
     } on DioException catch (error) {
       if (!mounted) return;
       final l10n = AppLocalizations.of(context);
-      setState(() => _error = _mapInvitationApiError(l10n, error));
+      _showError(_mapInvitationApiError(l10n, error));
     } on FormatException catch (error) {
       if (!mounted) return;
-      setState(() => _error = error.message);
+      _showError(error.message);
     } on Object {
       if (!mounted) return;
       final l10n = AppLocalizations.of(context);
-      setState(() => _error = l10n.get('invitationVerifyFailed'));
+      _showError(l10n.get('invitationVerifyFailed'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -169,7 +197,10 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
     final server = _verifiedServer;
     final inspection = _inspection;
     if (parsed == null || server == null || inspection == null) return;
-    if (!_accountFormKey.currentState!.validate()) return;
+    if (!_accountFormKey.currentState!.validate()) {
+      setState(() => _mistakes++);
+      return;
+    }
 
     setState(() {
       _busy = true;
@@ -193,7 +224,10 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
           isDebug: kDebugMode,
           isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
         );
-        await ServerProfileStore(prefs, originPolicy: originPolicy).save(server);
+        await ServerProfileStore(
+          prefs,
+          originPolicy: originPolicy,
+        ).save(server);
       } catch (_) {}
       await ref
           .read(authProvider.notifier)
@@ -207,11 +241,11 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
     } on DioException catch (error) {
       if (!mounted) return;
       final l10n = AppLocalizations.of(context);
-      setState(() => _error = _mapInvitationApiError(l10n, error));
+      _showError(_mapInvitationApiError(l10n, error));
     } on Object {
       if (!mounted) return;
       final l10n = AppLocalizations.of(context);
-      setState(() => _error = l10n.get('invitationCreateAccountFailed'));
+      _showError(l10n.get('invitationCreateAccountFailed'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -275,6 +309,67 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
     };
   }
 
+  String? _checkUsername(String? value) {
+    final length = value?.trim().length ?? 0;
+    return length < 3 || length > 32
+        ? AppLocalizations.of(context).get('usernameLengthError')
+        : null;
+  }
+
+  String? _checkEmail(String? value) => value == null || !value.contains('@')
+      ? AppLocalizations.of(context).get('invalidEmailError')
+      : null;
+
+  String? _checkPassword(String? value) {
+    final l10n = AppLocalizations.of(context);
+    if (value == null || value.length < 6 || value.length > 128) {
+      return l10n.get('passwordLengthError');
+    }
+    return RegExp(r'\s').hasMatch(value)
+        ? l10n.get('passwordWhitespaceError')
+        : null;
+  }
+
+  String _roleText(AppLocalizations l10n, String role) =>
+      l10n.get(role == 'Admin' ? 'roleAdmin' : 'roleMember');
+
+  Widget _buildPhone(AppLocalizations l10n) {
+    final server = _verifiedServer;
+    final inspection = _inspection;
+    if (server == null || inspection == null) {
+      return InvitationLinkStep(
+        controller: _linkController,
+        error: _error,
+        mistakes: _mistakes,
+        busy: _busy,
+        onChanged: _clearError,
+        onVerify: _verifyLink,
+        onScan: _supportsQrScan ? _scanQr : null,
+      );
+    }
+    return InvitationAccountStep(
+      formKey: _accountFormKey,
+      serverName: server.name,
+      serverDetails: '${server.origin} · ${_roleText(l10n, inspection.role)}',
+      username: _usernameController,
+      email: _emailController,
+      password: _passwordController,
+      checkUsername: _checkUsername,
+      checkEmail: _checkEmail,
+      checkPassword: _checkPassword,
+      emailFixed: inspection.intendedEmail != null,
+      obscurePassword: _obscurePassword,
+      onToggleObscured: () =>
+          setState(() => _obscurePassword = !_obscurePassword),
+      error: _error,
+      mistakes: _mistakes,
+      busy: _busy,
+      onChanged: _clearError,
+      onBack: _backToLink,
+      onJoin: _acceptInvitation,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -282,6 +377,7 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
     final server = _verifiedServer;
     final inspection = _inspection;
 
+    if (usesFormPages(context)) return _buildPhone(l10n);
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.get('joinWithInvitation')),
@@ -330,7 +426,8 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                         autocorrect: false,
                         decoration: InputDecoration(
                           labelText: l10n.get('pasteInvitationLink'),
-                          hintText: 'follow://join?server=https://...&token=...',
+                          hintText:
+                              'follow://join?server=https://...&token=...',
                           border: const OutlineInputBorder(),
                         ),
                       ),
@@ -376,7 +473,9 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                         Container(
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
-                            color: tokens.surfaceElevated.withValues(alpha: 0.6),
+                            color: tokens.surfaceElevated.withValues(
+                              alpha: 0.6,
+                            ),
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: Theme.of(
@@ -407,9 +506,7 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                               const SizedBox(height: 6),
                               Text(
                                 l10n.format('invitationRoleLabel', {
-                                  'role': inspection.role == 'Admin'
-                                      ? l10n.get('roleAdmin')
-                                      : l10n.get('roleMember'),
+                                  'role': _roleText(l10n, inspection.role),
                                 }),
                                 style: TextStyle(
                                   color: tokens.textSecondary,
@@ -434,13 +531,7 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                                   labelText: l10n.get('username'),
                                   border: const OutlineInputBorder(),
                                 ),
-                                validator: (v) {
-                                  final value = v?.trim() ?? '';
-                                  if (value.length < 3 || value.length > 32) {
-                                    return l10n.get('usernameLengthError');
-                                  }
-                                  return null;
-                                },
+                                validator: _checkUsername,
                               ),
                               const SizedBox(height: 12),
                               TextFormField(
@@ -454,12 +545,7 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                                   labelText: l10n.get('email'),
                                   border: const OutlineInputBorder(),
                                 ),
-                                validator: (v) {
-                                  if (v == null || !v.contains('@')) {
-                                    return l10n.get('invalidEmailError');
-                                  }
-                                  return null;
-                                },
+                                validator: _checkEmail,
                               ),
                               const SizedBox(height: 12),
                               TextFormField(
@@ -472,8 +558,8 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                                   border: const OutlineInputBorder(),
                                   suffixIcon: IconButton(
                                     onPressed: () => setState(
-                                      () => _obscurePassword =
-                                          !_obscurePassword,
+                                      () =>
+                                          _obscurePassword = !_obscurePassword,
                                     ),
                                     icon: Icon(
                                       _obscurePassword
@@ -482,15 +568,7 @@ class _InvitationJoinPageState extends ConsumerState<InvitationJoinPage> {
                                     ),
                                   ),
                                 ),
-                                validator: (v) {
-                                  if (v == null || v.length < 6 || v.length > 128) {
-                                    return l10n.get('passwordLengthError');
-                                  }
-                                  if (RegExp(r'\s').hasMatch(v)) {
-                                    return l10n.get('passwordWhitespaceError');
-                                  }
-                                  return null;
-                                },
+                                validator: _checkPassword,
                               ),
                               const SizedBox(height: 16),
                               FilledButton(

@@ -72,3 +72,10 @@ flutter:
     - assets/images/
     - assets/icons/
     - assets/illustrations/
+    - assets/fonts/Jost-OFL.txt
+
+  fonts:
+    # One variable file that holds every weight.
+    - family: Jost
+      fonts:
+        - asset: assets/fonts/Jost.ttf

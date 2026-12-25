@@ -10,11 +10,10 @@ import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/features/player/lyrics_overlay.dart';
 import 'package:follow/features/search/providers/search_provider.dart';
-import 'package:follow/router/app_router.dart';
+import 'package:follow/features/search/widgets/search_crate_page.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/desktop_player_bar.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
-import 'package:follow/shared/widgets/mini_player.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
@@ -22,14 +21,24 @@ import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 
 @RoutePage()
-class SearchPage extends ConsumerStatefulWidget {
+class SearchPage extends StatelessWidget {
   const SearchPage({super.key});
 
   @override
-  ConsumerState<SearchPage> createState() => _SearchPageState();
+  Widget build(BuildContext context) =>
+      usesDesktopNavigation(MediaQuery.sizeOf(context).width)
+      ? const _DesktopSearch()
+      : const SearchCratePage();
 }
 
-class _SearchPageState extends ConsumerState<SearchPage> {
+class _DesktopSearch extends ConsumerStatefulWidget {
+  const _DesktopSearch();
+
+  @override
+  ConsumerState<_DesktopSearch> createState() => _DesktopSearchState();
+}
+
+class _DesktopSearchState extends ConsumerState<_DesktopSearch> {
   final _searchController = TextEditingController();
   final _focusNode = FocusNode();
 
@@ -56,9 +65,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final query = ref.watch(searchQueryProvider);
     final trimmedQuery = query.trim();
     final currentTrack = ref.watch(currentTrackProvider);
-    final isDesktop = usesDesktopNavigation(MediaQuery.sizeOf(context).width);
-    final showDesktopLyrics =
-        isDesktop && ref.watch(lyricsOverlayVisibleProvider);
+    final showDesktopLyrics = ref.watch(lyricsOverlayVisibleProvider);
 
     // Sync external query resets without interfering with active IME composition.
     ref.listen<String>(searchQueryProvider, (previous, next) {
@@ -82,15 +89,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         resizeToAvoidBottomInset: false,
         bottomNavigationBar: currentTrack == null
             ? null
-            : isDesktop
-            ? DesktopPlayerBar(currentTrack: currentTrack)
-            : SafeArea(
-                top: false,
-                maintainBottomViewPadding: true,
-                child: MiniPlayer(
-                  onTap: () => context.router.push(const PlayerRoute()),
-                ),
-              ),
+            : DesktopPlayerBar(currentTrack: currentTrack),
         body: Stack(
           children: [
             AuroraBackground(
@@ -220,13 +219,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                     // Results
                     Expanded(
                       child: trimmedQuery.isEmpty
-                          ? _buildState(
-                              (size) => AppStateView(
-                                kind: AppStateKind.noResults,
-                                title: l10n.get('searchSongs'),
-                                description: l10n.get('searchSongsDesc'),
-                                illustrationSize: size,
-                              ),
+                          ? AppStateView(
+                              kind: AppStateKind.noResults,
+                              title: l10n.get('searchSongs'),
+                              description: l10n.get('searchSongsDesc'),
                             )
                           : _buildSearchResults(
                               context,
@@ -250,19 +246,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     );
   }
 
-  /// Top-aligned while the page is compact so the illustration never jumps
-  /// when the keyboard opens or closes.
-  Widget _buildState(AppStateView Function(double? illustrationSize) state) {
-    if (usesDesktopNavigation(MediaQuery.sizeOf(context).width)) {
-      return state(null);
-    }
-    return SingleChildScrollView(
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: EdgeInsets.only(bottom: _bottomInset),
-      child: state(120),
-    );
-  }
-
   double get _bottomInset =>
       math.max(
         MediaQuery.viewInsetsOf(context).bottom,
@@ -280,18 +263,15 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     return resultsAsync.when(
       data: (tracks) {
         if (tracks.isEmpty) {
-          return _buildState(
-            (size) => AppStateView(
-              illustrationSize: size,
-              kind: AppStateKind.noResults,
-              title: l10n.get('noResults'),
-              description: l10n.format('noResultsForQuery', {'query': query}),
-              actionLabel: l10n.get('clearFilter'),
-              onAction: () {
-                _searchController.clear();
-                ref.read(searchQueryProvider.notifier).clear();
-              },
-            ),
+          return AppStateView(
+            kind: AppStateKind.noResults,
+            title: l10n.get('noResults'),
+            description: l10n.format('noResultsForQuery', {'query': query}),
+            actionLabel: l10n.get('clearFilter'),
+            onAction: () {
+              _searchController.clear();
+              ref.read(searchQueryProvider.notifier).clear();
+            },
           );
         }
 
@@ -343,15 +323,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         padding: EdgeInsets.all(16),
         child: AppContentSkeleton(itemCount: 5),
       ),
-      error: (e, _) => _buildState(
-        (size) => AppStateView(
-          illustrationSize: size,
-          kind: AppStateKind.failure,
-          title: l10n.get('searchFailed'),
-          description: l10n.get('searchFailedDesc'),
-          actionLabel: l10n.get('retry'),
-          onAction: () => ref.invalidate(searchTracksProvider(query)),
-        ),
+      error: (e, _) => AppStateView(
+        kind: AppStateKind.failure,
+        title: l10n.get('searchFailed'),
+        description: l10n.get('searchFailedDesc'),
+        actionLabel: l10n.get('retry'),
+        onAction: () => ref.invalidate(searchTracksProvider(query)),
       ),
     );
   }

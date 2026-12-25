@@ -118,6 +118,9 @@ Future<ProviderContainer> _pump(
     ),
   );
   await tester.pumpAndSettle();
+  // Phones open on the albums.
+  await tester.tap(find.widgetWithText(Tab, '曲目'));
+  await tester.pumpAndSettle();
   return ProviderScope.containerOf(tester.element(find.byType(LibraryPage)));
 }
 

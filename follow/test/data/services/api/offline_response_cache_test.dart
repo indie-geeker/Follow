@@ -254,4 +254,30 @@ void main() {
     checks.last.complete(false);
     await tester.pump(const Duration(minutes: 2));
   });
+
+  test('reads back everything that was saved for some resources', () async {
+    server.body = {'tracks': <Object>[]};
+    for (final path in [
+      '/api/tracks?page=1&pageSize=20',
+      '/api/tracks?page=2&pageSize=20',
+      '/api/user/favorites',
+      '/api/albums',
+    ]) {
+      await dio.get<Object?>(path);
+      await saved(path);
+    }
+    final folder = await DiskCache(
+      root: () async => root,
+    ).serverFolder(DiskCacheFolder.responses);
+    await File('${folder.path}/tracks-broken.json').writeAsString('{');
+
+    final answers = await store.readAll(const {'tracks', 'user_favorites'});
+    expect(
+      answers.map((answer) => answer.path),
+      unorderedEquals(['/api/tracks', '/api/tracks', '/api/user/favorites']),
+    );
+    expect(answers.first.data, server.body);
+    await store.clear();
+    expect(await store.readAll(const {'tracks'}), isEmpty);
+  });
 }

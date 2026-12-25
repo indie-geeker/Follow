@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
 
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/foundation.dart';
@@ -15,8 +16,12 @@ import 'package:follow/data/services/auth/remembered_identifier_store.dart';
 import 'package:follow/data/services/server/server_origin_policy.dart';
 import 'package:follow/data/services/server/server_profile_store.dart';
 import 'package:follow/features/auth/invitation_join_page.dart';
+import 'package:follow/features/auth/login_dial.dart';
 import 'package:follow/features/server/server_address_dialog.dart';
 import 'package:follow/router/app_router.dart';
+import 'package:follow/shared/widgets/orbit/form_page.dart';
+import 'package:follow/shared/widgets/orbit/record_shelf.dart';
+import 'package:follow/shared/widgets/orbit/tab_field.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -37,6 +42,9 @@ class _LoginPageState extends ConsumerState<LoginPage>
   bool _obscurePassword = true;
   bool _rememberIdentifier = false;
   ServerInstance? _serverProfile;
+
+  /// Why the last try failed, shown below the fields on phones.
+  AuthStateError? _loginError;
 
   // Animation controllers
   late AnimationController _logoController;
@@ -63,7 +71,10 @@ class _LoginPageState extends ConsumerState<LoginPage>
         isDebug: kDebugMode,
         isAndroid: !kIsWeb && defaultTargetPlatform == TargetPlatform.android,
       );
-      final profile = await ServerProfileStore(prefs, originPolicy: policy).load();
+      final profile = await ServerProfileStore(
+        prefs,
+        originPolicy: policy,
+      ).load();
       if (!mounted) return;
       if (profile != null && profile.origin == AppConfig.apiBaseUri) {
         setState(() => _serverProfile = profile);
@@ -81,13 +92,14 @@ class _LoginPageState extends ConsumerState<LoginPage>
     setState(() {
       _rememberIdentifier = false;
       _serverProfile = server;
+      _loginError = null;
     });
   }
 
   Future<void> _openInvitationJoin() async {
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const InvitationJoinPage()),
-    );
+    await Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => const InvitationJoinPage()));
   }
 
   void _initAnimations() {
@@ -124,7 +136,8 @@ class _LoginPageState extends ConsumerState<LoginPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    if (disableAnimations) {
+    if (disableAnimations || usesFormPages(context)) {
+      // Phones show a record in place of the logo and the card.
       _logoController.stop();
       _logoController.value = 0;
       _cardController.value = 1;
@@ -196,12 +209,18 @@ class _LoginPageState extends ConsumerState<LoginPage>
         context.router.replaceAll([const MainShellRoute()]);
       } else if (next is AuthStateError) {
         _triggerShake();
-        SnackBarHelper.showError(context, next.message);
+        if (!usesFormPages(context)) {
+          SnackBarHelper.showError(context, next.message);
+        } else if (ModalRoute.of(context)?.isCurrent ?? true) {
+          // Any page on top, such as the invitation, has its own messages.
+          setState(() => _loginError = next);
+        }
       }
     });
 
     final isLoading = authState is AuthStateLoading;
 
+    if (usesFormPages(context)) return _buildPhone(l10n, isLoading);
     return Scaffold(
       backgroundColor: context.followTokens.background,
       resizeToAvoidBottomInset: false,
@@ -229,6 +248,211 @@ class _LoginPageState extends ConsumerState<LoginPage>
       ),
     );
   }
+
+  String get _serverText => _serverProfile != null
+      ? '${_serverProfile!.name} · ${AppConfig.apiBaseUrl}'
+      : AppConfig.apiBaseUrl;
+
+  Widget _buildPhone(AppLocalizations l10n, bool isLoading) {
+    final tokens = context.followTokens;
+    final textTheme = Theme.of(context).textTheme;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    // Follows the keyboard, so everything moves together with it. The bar of
+    // a hardware keyboard does not count.
+    final keyboard = ((MediaQuery.viewInsetsOf(context).bottom - 80) / 170)
+        .clamp(0.0, 1.0);
+    // Short phones need the room of the name for the login button.
+    final shownName = screenHeight < 700 ? 1 - keyboard : 1.0;
+    final topGap = lerpDouble(
+      ((screenHeight - 600) * 0.22).clamp(16.0, 56.0),
+      12,
+      keyboard,
+    )!;
+    return Scaffold(
+      backgroundColor: tokens.background,
+      body: GestureDetector(
+        // A tap beside the fields brings the two small discs back.
+        behavior: HitTestBehavior.translucent,
+        excludeFromSemantics: true,
+        onTap: FocusScope.of(context).unfocus,
+        child: SafeArea(
+          bottom: false,
+          child: CustomScrollView(
+            slivers: [
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      heightFactor: 1,
+                      child: Container(
+                        constraints: const BoxConstraints(
+                          maxWidth: 520 + recordShelfPadding * 2,
+                        ),
+                        padding: EdgeInsets.fromLTRB(
+                          recordShelfPadding,
+                          topGap,
+                          recordShelfPadding,
+                          0,
+                        ),
+                        child: AutofillGroup(
+                          child: Form(
+                            key: _formKey,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _folding(
+                                  shownName,
+                                  Padding(
+                                    padding: EdgeInsets.only(
+                                      bottom: 14 * keyboard,
+                                    ),
+                                    child: Semantics(
+                                      header: true,
+                                      child: Text(
+                                        'Follow Music',
+                                        style: textTheme.headlineLarge
+                                            ?.copyWith(
+                                              fontSize: lerpDouble(
+                                                44,
+                                                32,
+                                                keyboard,
+                                              ),
+                                              height: 50 / 44,
+                                              fontWeight: FontWeight.w500,
+                                              color: tokens.textPrimary,
+                                            ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                _folding(
+                                  1 - keyboard,
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      top: 2,
+                                      bottom: 24,
+                                    ),
+                                    child: Text(
+                                      l10n.get('welcomeBack'),
+                                      style: textTheme.bodyLarge?.copyWith(
+                                        fontSize: 19,
+                                        height: 26 / 19,
+                                        color: tokens.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                _shaking(_phoneFields(l10n, isLoading)),
+                                Transform.translate(
+                                  offset: const Offset(0, -6),
+                                  child: CheckLine(
+                                    text: l10n.get('rememberIdentifier'),
+                                    checked: _rememberIdentifier,
+                                    onChanged: (value) => setState(
+                                      () => _rememberIdentifier = value,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: LoginDial(
+                        keyboard: keyboard,
+                        busy: isLoading,
+                        onLogin: _submitPhone,
+                        onJoin: _openInvitationJoin,
+                        onServer: _configureServer,
+                        server: _serverText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Folds [child] away as [shown] goes from 1 to 0.
+  Widget _folding(double shown, Widget child) => ClipRect(
+    child: Align(
+      alignment: Alignment.bottomLeft,
+      heightFactor: shown,
+      child: Opacity(opacity: shown, child: child),
+    ),
+  );
+
+  /// Closes the keyboard first, so every mistake is in sight.
+  void _submitPhone() {
+    FocusScope.of(context).unfocus();
+    _clearLoginError();
+    _submit();
+  }
+
+  void _clearLoginError() {
+    if (_loginError != null) setState(() => _loginError = null);
+  }
+
+  Widget _phoneFields(AppLocalizations l10n, bool isLoading) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      TabField(
+        label: l10n.get('loginIdentifier'),
+        controller: _identifierController,
+        readOnly: isLoading,
+        errorColor: context.followTokens.error,
+        invalid: _loginError?.badCredentials ?? false,
+        onChanged: (_) => _clearLoginError(),
+        textInputAction: TextInputAction.next,
+        autofillHints: const [AutofillHints.username, AutofillHints.email],
+        validator: (value) => _checkIdentifier(l10n, value),
+      ),
+      TabField(
+        label: l10n.get('password'),
+        controller: _passwordController,
+        readOnly: isLoading,
+        error: _loginError?.badCredentials ?? false
+            ? _loginError?.message
+            : null,
+        errorColor: context.followTokens.error,
+        onChanged: (_) => _clearLoginError(),
+        obscured: _obscurePassword,
+        onToggleObscured: () =>
+            setState(() => _obscurePassword = !_obscurePassword),
+        textInputAction: TextInputAction.done,
+        autofillHints: const [AutofillHints.password],
+        onSubmitted: (_) {
+          if (!isLoading) _submitPhone();
+        },
+        validator: (value) => _checkPassword(l10n, value),
+      ),
+      // Not about what was typed, so the fields stay as they are.
+      if (_loginError case AuthStateError(
+        badCredentials: false,
+        :final message,
+      ))
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: FieldErrorLine(message, color: context.followTokens.error),
+        ),
+    ],
+  );
+
+  String? _checkIdentifier(AppLocalizations l10n, String? value) =>
+      value == null || value.trim().isEmpty
+      ? l10n.get('identifierRequiredError')
+      : null;
+
+  String? _checkPassword(AppLocalizations l10n, String? value) =>
+      value == null || value.length < 6 ? l10n.get('passwordMinError') : null;
 
   Widget _buildLoginCard(AppLocalizations l10n, bool isLoading) {
     return ConstrainedBox(
@@ -284,9 +508,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                     AutofillHints.username,
                     AutofillHints.email,
                   ],
-                  validator: (v) => v == null || v.trim().isEmpty
-                      ? l10n.get('identifierRequiredError')
-                      : null,
+                  validator: (value) => _checkIdentifier(l10n, value),
                 ),
                 const SizedBox(height: 20),
 
@@ -312,12 +534,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                       setState(() => _obscurePassword = !_obscurePassword);
                     },
                   ),
-                  validator: (v) {
-                    if (v == null || v.length < 6) {
-                      return l10n.get('passwordMinError');
-                    }
-                    return null;
-                  },
+                  validator: (value) => _checkPassword(l10n, value),
                 ),
                 const SizedBox(height: 8),
 
@@ -325,9 +542,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                 InkWell(
                   borderRadius: BorderRadius.circular(12),
                   onTap: () {
-                    setState(
-                      () => _rememberIdentifier = !_rememberIdentifier,
-                    );
+                    setState(() => _rememberIdentifier = !_rememberIdentifier);
                   },
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 48),
@@ -385,9 +600,7 @@ class _LoginPageState extends ConsumerState<LoginPage>
                   label: Text(l10n.get('serverAddress')),
                 ),
                 Text(
-                  _serverProfile != null
-                      ? '${_serverProfile!.name} · ${AppConfig.apiBaseUrl}'
-                      : AppConfig.apiBaseUrl,
+                  _serverText,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: context.followTokens.textSecondary,
@@ -465,13 +678,8 @@ class _LoginPageState extends ConsumerState<LoginPage>
     Widget? suffixIcon,
     String? Function(String?)? validator,
   }) {
-    return AnimatedBuilder(
-      animation: _shakeAnimation,
-      builder: (context, child) {
-        final shake = math.sin(_shakeAnimation.value * math.pi * 4) * 8;
-        return Transform.translate(offset: Offset(shake, 0), child: child);
-      },
-      child: _buildTextField(
+    return _shaking(
+      _buildTextField(
         controller: controller,
         label: label,
         icon: icon,
@@ -485,6 +693,15 @@ class _LoginPageState extends ConsumerState<LoginPage>
       ),
     );
   }
+
+  Widget _shaking(Widget child) => AnimatedBuilder(
+    animation: _shakeAnimation,
+    builder: (context, child) {
+      final shake = math.sin(_shakeAnimation.value * math.pi * 4) * 8;
+      return Transform.translate(offset: Offset(shake, 0), child: child);
+    },
+    child: child,
+  );
 
   Widget _buildTextField({
     required TextEditingController controller,
@@ -623,3 +840,5 @@ class _LoginPageState extends ConsumerState<LoginPage>
         .login(_identifierController.text.trim(), _passwordController.text);
   }
 }
+
+/// The server in use, and the way to another one.

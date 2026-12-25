@@ -14,7 +14,9 @@ import 'package:follow/features/home/widgets/home_aurora_header.dart';
 import 'package:follow/features/home/views/favorites_view.dart';
 import 'package:follow/features/home/views/playlist_view.dart';
 import 'package:follow/features/home/views/recently_played_view.dart';
+import 'package:follow/features/home/widgets/home_racks.dart';
 import 'package:follow/router/app_router.dart';
+import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/app_logo.dart';
 import 'package:follow/shared/widgets/create_playlist_dialog.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
@@ -217,14 +219,24 @@ class _PinnedTabSurface extends StatelessWidget {
 }
 
 @RoutePage()
-class HomePage extends ConsumerStatefulWidget {
+class HomePage extends StatelessWidget {
   const HomePage({super.key});
 
   @override
-  ConsumerState<HomePage> createState() => _HomePageState();
+  Widget build(BuildContext context) =>
+      usesDesktopNavigation(MediaQuery.sizeOf(context).width)
+      ? const _DesktopHome()
+      : const HomeRacks();
 }
 
-class _HomePageState extends ConsumerState<HomePage>
+class _DesktopHome extends ConsumerStatefulWidget {
+  const _DesktopHome();
+
+  @override
+  ConsumerState<_DesktopHome> createState() => _DesktopHomeState();
+}
+
+class _DesktopHomeState extends ConsumerState<_DesktopHome>
     with TickerProviderStateMixin {
   late TabController _tabController;
   int _tabCount = 2; // Initial: Recently Played + Favorites

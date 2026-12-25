@@ -55,7 +55,10 @@ class AuthStateUnauthenticated extends AuthState {
 
 class AuthStateError extends AuthState {
   final String message;
-  const AuthStateError(this.message);
+
+  /// Whether the server turned down the name or the password.
+  final bool badCredentials;
+  const AuthStateError(this.message, {this.badCredentials = false});
 }
 
 /// Auth provider with Riverpod generator
@@ -105,7 +108,10 @@ class Auth extends _$Auth {
       state = AuthStateAuthenticated(user);
     } catch (e) {
       if (!ref.mounted) return;
-      state = AuthStateError(_parseError(e));
+      state = AuthStateError(
+        _parseError(e),
+        badCredentials: e is DioException && e.response?.statusCode == 401,
+      );
     }
   }
 

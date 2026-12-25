@@ -157,28 +157,6 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
           brightness: theme.brightness,
           tokens: context.followTokens,
         );
-    final surfaceGradient = LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      colors: [
-        Color.alphaBlend(
-          palette.secondary.withValues(alpha: 0.04),
-          tokens.surface,
-        ),
-        Color.alphaBlend(
-          palette.ambient.withValues(alpha: 0.06),
-          tokens.surface,
-        ),
-        Color.alphaBlend(
-          palette.secondary.withValues(alpha: 0.1),
-          Color.alphaBlend(
-            palette.ambient.withValues(alpha: 0.1),
-            tokens.surface,
-          ),
-        ),
-      ],
-      stops: const [0, 0.68, 1],
-    );
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: (event) => _pointerDownPosition = event.position,
@@ -189,9 +167,10 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
       },
       child: Material(
         type: MaterialType.transparency,
-        child: DecoratedBox(
+        child: ColoredBox(
           key: playlistGallerySurfaceKey,
-          decoration: BoxDecoration(gradient: surfaceGradient),
+          // The same as the sheet it sits in.
+          color: tokens.surface,
           child: SafeArea(
             bottom: false,
             child: Column(
@@ -256,24 +235,6 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
         return Stack(
           alignment: Alignment.center,
           children: [
-            Positioned.fill(
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      radius: 0.72,
-                      colors: [
-                        Theme.of(
-                          context,
-                        ).colorScheme.primary.withValues(alpha: 0.04),
-                        palette.secondary.withValues(alpha: 0.18),
-                        palette.secondary.withValues(alpha: 0),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
             PageView.builder(
               key: playlistGalleryPageViewKey,
               controller: _controller,

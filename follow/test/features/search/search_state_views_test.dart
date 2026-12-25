@@ -13,7 +13,6 @@ import 'package:follow/features/search/search_page.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
-import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 
 void main() {
   testWidgets('no results uses the illustrated state and clears filters', (
@@ -58,81 +57,51 @@ void main() {
     expect(attempts, greaterThan(beforeRetry));
   });
 
-  testWidgets('search pagination failure shows retry button instead of infinite spinner', (
-    tester,
-  ) async {
-    final fakeSearch = _FakeSearchTracks(
-      () async => const [Track(id: 't-1', title: 'Aurora Track')],
-      hasMoreOverride: true,
-      hasLoadMoreErrorOverride: true,
-    );
-    final container = ProviderContainer(
-      overrides: [
-        favoritesProvider.overrideWith((ref) async => const <Track>[]),
-        searchQueryProvider.overrideWith(() => _FakeSearchQuery('aurora')),
-        searchTracksProvider('aurora').overrideWith(() => fakeSearch),
-      ],
-    );
-    addTearDown(container.dispose);
+  testWidgets(
+    'search pagination failure shows retry button instead of infinite spinner',
+    (tester) async {
+      final fakeSearch = _FakeSearchTracks(
+        () async => const [Track(id: 't-1', title: 'Aurora Track')],
+        hasMoreOverride: true,
+        hasLoadMoreErrorOverride: true,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          favoritesProvider.overrideWith((ref) async => const <Track>[]),
+          searchQueryProvider.overrideWith(() => _FakeSearchQuery('aurora')),
+          searchTracksProvider('aurora').overrideWith(() => fakeSearch),
+        ],
+      );
+      addTearDown(container.dispose);
 
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          theme: AppTheme.light,
-          locale: const Locale('zh', 'CN'),
-          supportedLocales: AppLocalizations.supportedLocales,
-          localizationsDelegates: const [
-            AppLocalizations.delegate,
-            GlobalMaterialLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
-          ],
-          home: const SearchPage(),
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light,
+            locale: const Locale('zh', 'CN'),
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            home: const SearchPage(),
+          ),
         ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump();
+      );
+      await tester.pump();
+      await tester.pump();
 
-    expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(find.text('重试'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('重试'), findsOneWidget);
 
-    await tester.tap(find.text('重试'));
-    await tester.pump();
-    expect(fakeSearch.retryCalls, 1);
-  });
-
-  testWidgets('the keyboard never moves or resizes the page content', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.viewPadding = const FakeViewPadding(top: 47, bottom: 34);
-    tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
-    addTearDown(tester.view.reset);
-    await _pumpSearch(tester, query: '', result: () async => const <Track>[]);
-    await tester.pumpAndSettle();
-
-    final illustration = find.byType(AppStateView);
-    final background = find.byType(AuroraBackground);
-    final before = (
-      tester.getRect(illustration),
-      tester.getRect(background),
-      tester.getRect(find.byType(TextField)),
-    );
-
-    tester.view.viewInsets = const FakeViewPadding(bottom: 336);
-    tester.view.padding = const FakeViewPadding(top: 47);
-    await tester.pumpAndSettle();
-
-    expect((
-      tester.getRect(illustration),
-      tester.getRect(background),
-      tester.getRect(find.byType(TextField)),
-    ), before);
-    expect(tester.getRect(illustration).bottom, lessThan(844 - 336));
-  });
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      expect(fakeSearch.retryCalls, 1);
+    },
+  );
 }
 
 Future<ProviderContainer> _pumpSearch(

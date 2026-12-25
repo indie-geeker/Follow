@@ -42,8 +42,13 @@ void main() {
       const MaterialApp(home: TrackCoverImage(track: track, size: 96)),
     );
 
+    // The server sends covers as they are, so they are decoded no larger than
+    // the pixels they take up, and no smaller.
     final image = tester.widget<Image>(find.byKey(trackCoverNetworkImageKey));
-    expect(image.image, coverImageProviderForTrack(track));
+    final resized = image.image as ResizeImage;
+    expect(resized.imageProvider, coverImageProviderForTrack(track));
+    expect(resized.width, 96 * tester.view.devicePixelRatio);
+    expect(resized.height, isNull);
   });
 
   testWidgets('missing artwork stays inside the reserved cover geometry', (

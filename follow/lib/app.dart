@@ -10,6 +10,7 @@ import 'package:follow/core/theme/app_theme.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/theme_provider.dart';
 import 'package:follow/core/l10n/l10n.dart';
+import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/features/auth/invitation_join_page.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:follow/data/providers/audio_provider.dart';
@@ -137,9 +138,8 @@ class _FollowAppState extends ConsumerState<FollowApp>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final messenger = _scaffoldMessengerKey.currentState;
         if (messenger == null) return;
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(next)));
+        messenger.hideCurrentSnackBar();
+        SnackBarHelper.showIn(messenger, next);
       });
     });
 
@@ -158,11 +158,7 @@ class _FollowAppState extends ConsumerState<FollowApp>
       if (next is AuthStateAuthenticated) ref.read(audioPlayerServiceProvider);
       // Navigate to login whenever the user becomes unauthenticated
       // This covers explicit logout, token expiration (401), etc.
-      if (next is AuthStateUnauthenticated &&
-          _appRouter.current.name != LoginRoute.name) {
-        // Use replaceAll to clear the stack and prevent back navigation
-        _appRouter.replaceAll([const LoginRoute()]);
-      }
+      if (next is AuthStateUnauthenticated) _appRouter.showLogin();
     });
 
     return MaterialApp.router(

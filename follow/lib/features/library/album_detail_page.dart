@@ -8,27 +8,37 @@ import 'package:follow/data/providers/album_provider.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
+import 'package:follow/features/library/widgets/album_shelf_page.dart';
 import 'package:follow/features/player/lyrics_overlay.dart';
-import 'package:follow/router/app_router.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/desktop_player_bar.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
-import 'package:follow/shared/widgets/mini_player.dart';
 import 'package:follow/shared/widgets/play_all_tile.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
 @RoutePage()
-class AlbumDetailPage extends ConsumerStatefulWidget {
+class AlbumDetailPage extends StatelessWidget {
   const AlbumDetailPage({@PathParam('id') required this.id, super.key});
   final String id;
 
   @override
-  ConsumerState<AlbumDetailPage> createState() => _AlbumDetailPageState();
+  Widget build(BuildContext context) =>
+      usesDesktopNavigation(MediaQuery.sizeOf(context).width)
+      ? _DesktopAlbum(id: id)
+      : AlbumShelfPage(id: id);
 }
 
-class _AlbumDetailPageState extends ConsumerState<AlbumDetailPage> {
+class _DesktopAlbum extends ConsumerStatefulWidget {
+  const _DesktopAlbum({required this.id});
+  final String id;
+
+  @override
+  ConsumerState<_DesktopAlbum> createState() => _DesktopAlbumState();
+}
+
+class _DesktopAlbumState extends ConsumerState<_DesktopAlbum> {
   static const _expandedHeight = 280.0;
   final _scrollController = ScrollController();
   bool _isCollapsed = false;
@@ -74,27 +84,18 @@ class _AlbumDetailPageState extends ConsumerState<AlbumDetailPage> {
     final albumAsync = ref.watch(albumProvider(widget.id));
     final tracksAsync = ref.watch(albumTracksProvider(widget.id));
     final currentTrack = ref.watch(currentTrackProvider);
-    final isDesktop = usesDesktopNavigation(MediaQuery.sizeOf(context).width);
-    final showDesktopLyrics =
-        isDesktop && ref.watch(lyricsOverlayVisibleProvider);
+    final showDesktopLyrics = ref.watch(lyricsOverlayVisibleProvider);
     final theme = Theme.of(context);
     final albumTitle = albumAsync.value?.title ?? '';
-    final appBarForeground =
-        _isCollapsed ? theme.colorScheme.onSurface : Colors.white;
+    final appBarForeground = _isCollapsed
+        ? theme.colorScheme.onSurface
+        : Colors.white;
 
     return Scaffold(
       resizeToAvoidBottomInset: false,
       bottomNavigationBar: currentTrack == null
           ? null
-          : isDesktop
-          ? DesktopPlayerBar(currentTrack: currentTrack)
-          : SafeArea(
-              top: false,
-              maintainBottomViewPadding: true,
-              child: MiniPlayer(
-                onTap: () => context.router.push(const PlayerRoute()),
-              ),
-            ),
+          : DesktopPlayerBar(currentTrack: currentTrack),
       body: Stack(
         children: [
           RefreshIndicator(

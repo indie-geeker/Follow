@@ -2,8 +2,10 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/models/track_filter.dart';
 import 'package:follow/data/providers/api_provider.dart';
+import 'package:follow/data/providers/saved_library_provider.dart';
 import 'package:follow/data/providers/search_debounce.dart';
 import 'package:follow/data/providers/track_filter_provider.dart';
+import 'package:follow/data/services/api/api_service.dart';
 
 part 'track_provider.g.dart';
 
@@ -122,6 +124,8 @@ class SearchTracks extends _$SearchTracks {
   bool _hasLoadMoreError = false;
   int _generation = 0;
   String _activeQuery = '';
+  int? _totalCount;
+  bool _fromSaved = false;
 
   @override
   Future<List<Track>> build(String query) async {
@@ -132,17 +136,36 @@ class SearchTracks extends _$SearchTracks {
     _isLoadingMore = false;
     _hasLoadMoreError = false;
     _activeQuery = normalizedQuery;
+    _totalCount = null;
+    _fromSaved = false;
 
     if (normalizedQuery.isEmpty) return [];
     if (!await waitForSearchDebounce(ref)) return [];
     if (!ref.mounted || generation != _generation) return [];
 
-    final response = await ref
-        .read(apiServiceProvider)
-        .getTracks(page: 1, search: normalizedQuery);
+    var fromSaved = false;
+    final response = await fetchOrUseSaved(
+      ref,
+      fetch: () => ref
+          .read(apiServiceProvider)
+          .getTracks(page: 1, search: normalizedQuery),
+      fromSaved: (saved) {
+        fromSaved = true;
+        final found = searchSavedTracks(saved, normalizedQuery);
+        return TrackListResponse(
+          tracks: found,
+          totalCount: found.length,
+          page: 1,
+          pageSize: found.length,
+          totalPages: 1,
+        );
+      },
+    );
     if (!ref.mounted || generation != _generation) return [];
+    _fromSaved = fromSaved;
     _currentPage = response.page;
     _hasMore = response.page < response.totalPages;
+    _totalCount = response.totalCount;
     return response.tracks;
   }
 
@@ -186,6 +209,12 @@ class SearchTracks extends _$SearchTracks {
 
   bool get hasMore => _hasMore;
   bool get hasLoadMoreError => _hasLoadMoreError;
+
+  /// Whether only songs saved on this device were searched.
+  bool get fromSaved => _fromSaved;
+
+  /// How many tracks match the query, or null until the first page arrives.
+  int? get totalCount => _totalCount;
 }
 
 const _collectionPageSize = 100;

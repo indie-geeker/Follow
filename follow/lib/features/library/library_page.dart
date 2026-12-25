@@ -3,14 +3,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
+import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/track_filter_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/features/library/widgets/artists_tab.dart';
 import 'package:follow/features/library/widgets/albums_tab.dart';
+import 'package:follow/features/library/widgets/library_racks.dart';
 import 'package:follow/features/library/widgets/library_search_box.dart';
 import 'package:follow/features/library/widgets/track_filter_bar.dart';
-import 'package:follow/router/app_router.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
 import 'package:follow/shared/widgets/section_header.dart';
@@ -20,14 +21,24 @@ import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 import 'package:follow/shared/widgets/surfaces/glass_panel.dart';
 
 @RoutePage()
-class LibraryPage extends ConsumerStatefulWidget {
+class LibraryPage extends StatelessWidget {
   const LibraryPage({super.key});
 
   @override
-  ConsumerState<LibraryPage> createState() => _LibraryPageState();
+  Widget build(BuildContext context) =>
+      usesDesktopNavigation(MediaQuery.sizeOf(context).width)
+      ? const _DesktopLibrary()
+      : const LibraryRacks();
 }
 
-class _LibraryPageState extends ConsumerState<LibraryPage>
+class _DesktopLibrary extends StatefulWidget {
+  const _DesktopLibrary();
+
+  @override
+  State<_DesktopLibrary> createState() => _DesktopLibraryState();
+}
+
+class _DesktopLibraryState extends State<_DesktopLibrary>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
 
@@ -46,7 +57,6 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final isDesktop = usesDesktopNavigation(MediaQuery.sizeOf(context).width);
 
     return Scaffold(
       backgroundColor: context.followTokens.background,
@@ -66,10 +76,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                         padding: EdgeInsets.zero,
                       ),
                     ),
-                    if (isDesktop)
-                      const LibrarySearchBox()
-                    else
-                      _LibrarySearchButton(tooltip: l10n.search),
+                    const LibrarySearchBox(),
                   ],
                 ),
               ),
@@ -125,7 +132,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
                     const Column(
                       children: [
                         TrackFilterBar(),
-                        Expanded(child: _TracksTab()),
+                        Expanded(child: LibraryTracks()),
                       ],
                     ),
                     const ArtistsTab(),
@@ -141,43 +148,19 @@ class _LibraryPageState extends ConsumerState<LibraryPage>
   }
 }
 
-class _LibrarySearchButton extends StatelessWidget {
-  const _LibrarySearchButton({required this.tooltip});
+/// Every track of the library, loading the next page near the end.
+class LibraryTracks extends ConsumerWidget {
+  const LibraryTracks({
+    super.key,
+    this.padding = const EdgeInsets.only(bottom: 100),
+    this.itemBuilder = _tile,
+  });
 
-  final String tooltip;
+  final EdgeInsets padding;
+  final Widget Function(List<Track> tracks, int index) itemBuilder;
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return SizedBox.square(
-      dimension: 48,
-      child: IconButton(
-        tooltip: tooltip,
-        onPressed: () {
-          context.router.root.push(const SearchRoute());
-        },
-        style: IconButton.styleFrom(
-          backgroundColor: isDark
-              ? context.followTokens.surface
-              : theme.colorScheme.surfaceContainerHighest,
-          foregroundColor: context.followTokens.brandPrimary,
-          side: isDark
-              ? BorderSide(color: context.followTokens.glassStandard.border)
-              : null,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        icon: const Icon(Icons.search_rounded),
-      ),
-    );
-  }
-}
-
-class _TracksTab extends ConsumerWidget {
-  const _TracksTab();
+  static Widget _tile(List<Track> tracks, int index) =>
+      SmartTrackTile(track: tracks[index], playlist: tracks);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -197,21 +180,25 @@ class _TracksTab extends ConsumerWidget {
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  child: filtered
-                      ? AppStateView(
-                          kind: AppStateKind.noResults,
-                          title: l10n.get('noMatchingSongs'),
-                          description: l10n.get('noMatchingSongsDesc'),
-                          actionLabel: l10n.get('clearFilter'),
-                          onAction: ref
-                              .read(trackFilterProvider.notifier)
-                              .clearFilters,
-                        )
-                      : AppStateView(
-                          kind: AppStateKind.emptyLibrary,
-                          title: l10n.get('noTracks'),
-                          description: l10n.get('noTracksDesc'),
-                        ),
+                  // On phones the dock covers the bottom of the list.
+                  child: SafeArea(
+                    top: false,
+                    child: filtered
+                        ? AppStateView(
+                            kind: AppStateKind.noResults,
+                            title: l10n.get('noMatchingSongs'),
+                            description: l10n.get('noMatchingSongsDesc'),
+                            actionLabel: l10n.get('clearFilter'),
+                            onAction: ref
+                                .read(trackFilterProvider.notifier)
+                                .clearFilters,
+                          )
+                        : AppStateView(
+                            kind: AppStateKind.emptyLibrary,
+                            title: l10n.get('noTracks'),
+                            description: l10n.get('noTracksDesc'),
+                          ),
+                  ),
                 ),
               ),
             ),
@@ -232,7 +219,7 @@ class _TracksTab extends ConsumerWidget {
           child: RefreshIndicator(
             onRefresh: notifier.refresh,
             child: ListView.builder(
-              padding: const EdgeInsets.only(bottom: 100),
+              padding: padding,
               itemCount: tracks.length + (hasMore ? 1 : 0),
               itemBuilder: (context, index) {
                 if (index == tracks.length) {
@@ -255,23 +242,27 @@ class _TracksTab extends ConsumerWidget {
                     ),
                   );
                 }
-                final track = tracks[index];
-                return SmartTrackTile(track: track, playlist: tracks);
+                return itemBuilder(tracks, index);
               },
             ),
           ),
         );
       },
-      loading: () => const Padding(
+      // Cut off, rather than too tall, on a phone held sideways.
+      loading: () => const SingleChildScrollView(
+        physics: NeverScrollableScrollPhysics(),
         padding: EdgeInsets.all(16),
         child: AppContentSkeleton(),
       ),
-      error: (e, _) => AppStateView(
-        kind: AppStateKind.failure,
-        title: l10n.get('libraryLoadFailed'),
-        description: l10n.get('libraryLoadFailedDesc'),
-        actionLabel: l10n.get('retry'),
-        onAction: () => ref.read(tracksProvider.notifier).refresh(),
+      error: (e, _) => SafeArea(
+        top: false,
+        child: AppStateView(
+          kind: AppStateKind.failure,
+          title: l10n.get('libraryLoadFailed'),
+          description: l10n.get('libraryLoadFailedDesc'),
+          actionLabel: l10n.get('retry'),
+          onAction: () => ref.read(tracksProvider.notifier).refresh(),
+        ),
       ),
     );
   }

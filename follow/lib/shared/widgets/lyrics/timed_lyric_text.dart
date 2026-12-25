@@ -10,6 +10,7 @@ class TimedLyricText extends StatelessWidget {
     required this.highlightedColor,
     required this.inactiveColor,
     required this.enableTimedHighlight,
+    this.textAlign = TextAlign.center,
   });
 
   final LyricLine lyric;
@@ -18,11 +19,12 @@ class TimedLyricText extends StatelessWidget {
   final Color highlightedColor;
   final Color inactiveColor;
   final bool enableTimedHighlight;
+  final TextAlign textAlign;
 
   @override
   Widget build(BuildContext context) {
     if (!enableTimedHighlight || lyric.segments.isEmpty) {
-      return Text(lyric.text, style: style, textAlign: TextAlign.center);
+      return Text(lyric.text, style: style, textAlign: textAlign);
     }
 
     return Text.rich(
@@ -39,7 +41,7 @@ class TimedLyricText extends StatelessWidget {
             ),
         ],
       ),
-      textAlign: TextAlign.center,
+      textAlign: textAlign,
     );
   }
 }

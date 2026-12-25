@@ -4,7 +4,7 @@ import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/providers/audio_provider.dart';
-import 'package:follow/shared/widgets/play_queue_sheet.dart';
+import 'package:follow/shared/widgets/orbit/queue_page.dart';
 import 'package:follow/data/models/track.dart';
 
 class LikeButton extends ConsumerWidget {
@@ -159,15 +159,7 @@ class PlaylistButton extends ConsumerWidget {
     return IconButton(
       tooltip: l10n.get('playQueue'),
       icon: Icon(Icons.format_list_bulleted_rounded, size: size),
-      onPressed: () {
-        showModalBottomSheet(
-          context: context,
-          isScrollControlled: true,
-          showDragHandle: false,
-          backgroundColor: Colors.transparent,
-          builder: (context) => const PlayQueueSheet(),
-        );
-      },
+      onPressed: () => showPlayQueue(context),
     );
   }
 }

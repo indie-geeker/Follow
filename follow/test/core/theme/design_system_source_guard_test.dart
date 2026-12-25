@@ -6,6 +6,8 @@ void main() {
   test('feature code does not add legacy visual dependencies', () {
     const directErrorIconAllowlist = <String>{
       'lib/shared/widgets/create_playlist_dialog.dart',
+      // A message below one text field, not the state of a page.
+      'lib/shared/widgets/orbit/tab_field.dart',
     };
 
     final violations = <String>[];

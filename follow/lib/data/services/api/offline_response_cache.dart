@@ -21,6 +21,11 @@ bool isServerUnreachable(DioException error) {
   };
 }
 
+/// Whether [error] means the server is gone, even if a proxy answered for it.
+bool isServerAway(DioException error) =>
+    isServerUnreachable(error) ||
+    const {502, 503, 504}.contains(error.response?.statusCode);
+
 typedef SavedResponse = ({
   int status,
   Map<String, String> headers,
@@ -104,6 +109,36 @@ class OfflineResponseStore {
       debugPrint('Saved response is unreadable: $error');
       return null;
     }
+  }
+
+  /// Everything saved for [resources], as named by [resourceOf].
+  Future<List<({String path, Object? data})>> readAll(
+    Set<String> resources,
+  ) async {
+    final answers = <({String path, Object? data})>[];
+    if (kIsWeb) return answers;
+    try {
+      final directory = await _disk.serverFolder(DiskCacheFolder.responses);
+      if (!await directory.exists()) return answers;
+      await for (final entity in directory.list()) {
+        final name = entity.path.split(RegExp(r'[/\\]')).last;
+        if (entity is! File ||
+            !name.endsWith('.json') ||
+            !resources.contains(name.split('-').first)) {
+          continue;
+        }
+        try {
+          final saved = jsonDecode(await entity.readAsString()) as Map;
+          final key = jsonDecode(saved['key'] as String) as List;
+          answers.add((path: key.first as String, data: saved['data']));
+        } catch (error) {
+          debugPrint('Saved response is unreadable: $error');
+        }
+      }
+    } catch (error) {
+      debugPrint('Saved responses are out of reach: $error');
+    }
+    return answers;
   }
 
   /// Saves unless [isCurrent] says the session ended while this was waiting.
@@ -246,13 +281,7 @@ class OfflineResponseInterceptor extends Interceptor {
         // A slow answer is not an absent server.
         _reachability.markOffline();
       }
-      final gatewayDown = const {
-        502,
-        503,
-        504,
-      }.contains(err.response?.statusCode);
-      if ((unreachable || gatewayDown) &&
-          OfflineResponseStore.isCacheable(options)) {
+      if (isServerAway(err) && OfflineResponseStore.isCacheable(options)) {
         final saved = await _saved(options);
         if (saved != null && _isCurrent(options)) {
           handler.resolve(saved);

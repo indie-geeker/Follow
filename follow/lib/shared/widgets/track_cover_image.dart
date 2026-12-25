@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:follow/core/network/cover_image_provider.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/models/track.dart';
+import 'package:follow/shared/widgets/cover_fade_in.dart';
 
 const trackCoverNetworkImageKey = ValueKey('track-cover-network-image');
 const trackCoverPlaceholderKey = ValueKey('track-cover-placeholder');
@@ -12,6 +13,9 @@ class TrackCoverImage extends StatelessWidget {
   final BorderRadius? borderRadius;
   final BoxFit fit;
   final VoidCallback? onTap;
+
+  /// The width the cover is decoded at. Left out, it is the size on screen, as
+  /// a cover can be large and the server sends it as it is.
   final int? memCacheWidth;
 
   const TrackCoverImage({
@@ -43,19 +47,19 @@ class TrackCoverImage extends StatelessWidget {
   Widget _buildImage(BuildContext context) {
     final provider = coverImageProviderForTrack(track);
     if (provider != null) {
-      final resolvedProvider = memCacheWidth != null
-          ? ResizeImage.resizeIfNeeded(memCacheWidth, null, provider)
-          : provider;
+      final resolvedProvider = ResizeImage.resizeIfNeeded(
+        memCacheWidth ??
+            (size * MediaQuery.devicePixelRatioOf(context)).round(),
+        null,
+        provider,
+      );
       return Image(
         key: trackCoverNetworkImageKey,
         image: resolvedProvider,
         width: size,
         height: size,
         fit: fit,
-        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded || frame != null) return child;
-          return _buildPlaceholder(context);
-        },
+        frameBuilder: fadeInCover(placeholder: _buildPlaceholder(context)),
         errorBuilder: (context, _, __) => _buildPlaceholder(context),
       );
     }

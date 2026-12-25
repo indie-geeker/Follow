@@ -29,26 +29,33 @@ class AuroraBackground extends StatelessWidget {
     final tokens = context.followTokens;
     final primary = primaryAccent ?? tokens.brandPrimary;
     final secondary = secondaryAccent ?? tokens.auroraCyan;
+    // The dark theme is one flat colour unless a caller brings its own accents.
+    final showGlows =
+        Theme.of(context).brightness == Brightness.light ||
+        primaryAccent != null ||
+        secondaryAccent != null;
 
     return ColoredBox(
       color: tokens.background,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Align(
-            alignment: const Alignment(-1.15, -1.05),
-            child: Opacity(
-              opacity: 0.28,
-              child: _AuroraGlow(color: primary, sizeFactor: 1.2),
+          if (showGlows) ...[
+            Align(
+              alignment: const Alignment(-1.15, -1.05),
+              child: Opacity(
+                opacity: 0.28,
+                child: _AuroraGlow(color: primary, sizeFactor: 1.2),
+              ),
             ),
-          ),
-          Align(
-            alignment: const Alignment(1.1, 0.9),
-            child: Opacity(
-              opacity: 0.22,
-              child: _AuroraGlow(color: secondary, sizeFactor: 1.0),
+            Align(
+              alignment: const Alignment(1.1, 0.9),
+              child: Opacity(
+                opacity: 0.22,
+                child: _AuroraGlow(color: secondary, sizeFactor: 1.0),
+              ),
             ),
-          ),
+          ],
           if (avoidKeyboard)
             Padding(
               padding: EdgeInsets.only(

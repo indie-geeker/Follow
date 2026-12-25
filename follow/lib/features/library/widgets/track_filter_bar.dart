@@ -10,7 +10,10 @@ import 'package:follow/shared/widgets/surfaces/app_sheet.dart';
 /// Sorting and filters of the track library. Takes no space on servers that
 /// cannot filter.
 class TrackFilterBar extends ConsumerWidget {
-  const TrackFilterBar({super.key});
+  const TrackFilterBar({super.key, this.inset = 16});
+
+  /// Space at both sides of the row.
+  final double inset;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -27,7 +30,7 @@ class TrackFilterBar extends ConsumerWidget {
       children: [
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: EdgeInsets.symmetric(horizontal: inset),
           child: Row(
             spacing: 8,
             children: [
@@ -63,7 +66,7 @@ class TrackFilterBar extends ConsumerWidget {
             ],
           ),
         ),
-        if (filter.hidesTracks) const _FilterSummary(),
+        if (filter.hidesTracks) _FilterSummary(inset: inset),
         const SizedBox(height: 8),
       ],
     );
@@ -120,7 +123,9 @@ String _sortLabel(AppLocalizations l10n, TrackSort sort) =>
     });
 
 class _FilterSummary extends ConsumerWidget {
-  const _FilterSummary();
+  const _FilterSummary({required this.inset});
+
+  final double inset;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -131,16 +136,19 @@ class _FilterSummary extends ConsumerWidget {
         : ref.read(tracksProvider.notifier).totalCount;
 
     return Padding(
-      padding: const EdgeInsets.only(left: 20, right: 8),
+      padding: EdgeInsets.only(left: inset + 4, right: inset - 8),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              count == null
-                  ? ''
-                  : l10n.format('trackCountSongs', {'count': '$count'}),
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: context.followTokens.textSecondary,
+            child: Semantics(
+              container: true,
+              child: Text(
+                count == null
+                    ? ''
+                    : l10n.format('trackCountSongs', {'count': '$count'}),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: context.followTokens.textSecondary,
+                ),
               ),
             ),
           ),

@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'follow_theme_tokens.dart';
 
 class AppTheme {
+  /// Latin letters and digits. Chinese falls back to the system font.
+  static const fontFamily = 'Jost';
+
   static ThemeData get light =>
       _build(brightness: Brightness.light, tokens: FollowThemeTokens.light);
 
@@ -14,7 +17,7 @@ class AppTheme {
     required Brightness brightness,
     required FollowThemeTokens tokens,
   }) {
-    final scheme =
+    var scheme =
         ColorScheme.fromSeed(
           seedColor: tokens.brandPrimary,
           brightness: brightness,
@@ -28,12 +31,30 @@ class AppTheme {
           surfaceContainerHighest: tokens.surfaceElevated,
           error: tokens.error,
         );
+    if (brightness == Brightness.dark) {
+      // The shades generated from the coral seed are brown, which clashes with
+      // the teal page. Neutral roles come from the page's own colours instead.
+      scheme = scheme.copyWith(
+        onSurfaceVariant: tokens.textSecondary,
+        outline: tokens.plankEdge,
+        outlineVariant: tokens.outline,
+        surfaceContainerLowest: tokens.background,
+        surfaceContainerLow: tokens.surface,
+        surfaceContainer: tokens.surface,
+        surfaceContainerHigh: tokens.surfaceElevated,
+        primaryContainer: tokens.plank,
+        onPrimaryContainer: tokens.textPrimary,
+        secondaryContainer: tokens.plank,
+        onSecondaryContainer: tokens.textPrimary,
+      );
+    }
 
     final textTheme = _textTheme(tokens.textPrimary, tokens.textSecondary);
 
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      fontFamily: fontFamily,
       extensions: [tokens],
       colorScheme: scheme,
       scaffoldBackgroundColor: tokens.background,
@@ -61,6 +82,7 @@ class AppTheme {
         backgroundColor: Colors.transparent,
         foregroundColor: tokens.textPrimary,
         titleTextStyle: TextStyle(
+          fontFamily: fontFamily,
           color: tokens.textPrimary,
           fontSize: 20,
           fontWeight: FontWeight.w700,
@@ -81,6 +103,7 @@ class AppTheme {
         }),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           return TextStyle(
+            fontFamily: fontFamily,
             fontSize: 12,
             fontWeight: states.contains(WidgetState.selected)
                 ? FontWeight.w700
@@ -106,7 +129,11 @@ class AppTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
           ),
-          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          textStyle: const TextStyle(
+            fontFamily: fontFamily,
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+          ),
         ),
       ),
       iconButtonTheme: IconButtonThemeData(
@@ -169,7 +196,10 @@ class AppTheme {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: tokens.surfaceElevated,
-        contentTextStyle: TextStyle(color: tokens.textPrimary),
+        contentTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          color: tokens.textPrimary,
+        ),
         actionTextColor: tokens.brandPrimary,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
@@ -210,44 +240,66 @@ class AppTheme {
   static TextTheme _textTheme(Color primary, Color secondary) {
     return TextTheme(
       displayLarge: TextStyle(
+        fontFamily: fontFamily,
         color: primary,
         fontSize: 32,
         height: 1.25,
         fontWeight: FontWeight.w700,
       ),
       headlineLarge: TextStyle(
+        fontFamily: fontFamily,
         color: primary,
         fontSize: 28,
         height: 36 / 28,
         fontWeight: FontWeight.w700,
       ),
       headlineMedium: TextStyle(
+        fontFamily: fontFamily,
         color: primary,
         fontSize: 24,
         height: 32 / 24,
         fontWeight: FontWeight.w700,
       ),
       titleLarge: TextStyle(
+        fontFamily: fontFamily,
         color: primary,
         fontSize: 20,
         height: 1.4,
         fontWeight: FontWeight.w600,
       ),
       titleMedium: TextStyle(
+        fontFamily: fontFamily,
         color: primary,
         fontSize: 16,
         height: 1.5,
         fontWeight: FontWeight.w600,
       ),
-      bodyLarge: TextStyle(color: primary, fontSize: 16, height: 1.5),
-      bodyMedium: TextStyle(color: secondary, fontSize: 14, height: 20 / 14),
-      bodySmall: TextStyle(color: secondary, fontSize: 12, height: 4 / 3),
+      bodyLarge: TextStyle(
+        fontFamily: fontFamily,
+        color: primary,
+        fontSize: 16,
+        height: 1.5,
+      ),
+      bodyMedium: TextStyle(
+        fontFamily: fontFamily,
+        color: secondary,
+        fontSize: 14,
+        height: 20 / 14,
+      ),
+      bodySmall: TextStyle(
+        fontFamily: fontFamily,
+        color: secondary,
+        fontSize: 12,
+        height: 4 / 3,
+      ),
       labelLarge: TextStyle(
+        fontFamily: fontFamily,
         color: primary,
         fontSize: 14,
         fontWeight: FontWeight.w700,
       ),
       labelMedium: TextStyle(
+        fontFamily: fontFamily,
         color: secondary,
         fontSize: 12,
         height: 4 / 3,

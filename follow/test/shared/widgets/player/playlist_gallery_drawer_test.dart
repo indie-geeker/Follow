@@ -79,9 +79,7 @@ void main() {
     expect(retries, 1);
   });
 
-  testWidgets('blends an opaque gallery surface into readable empty copy', (
-    tester,
-  ) async {
+  testWidgets('keeps empty copy readable on an opaque surface', (tester) async {
     for (final theme in [AppTheme.light, AppTheme.dark]) {
       await pumpGallery(
         tester,
@@ -90,17 +88,11 @@ void main() {
       );
 
       final tokens = theme.extension<FollowThemeTokens>()!;
-      final surface = tester.widget<DecoratedBox>(
+      final surface = tester.widget<ColoredBox>(
         find.byKey(playlistGallerySurfaceKey),
       );
-      final surfaceDecoration = surface.decoration as BoxDecoration;
-      final surfaceGradient = surfaceDecoration.gradient! as LinearGradient;
-      expect(surfaceGradient.colors, isNotEmpty);
-      expect(surfaceGradient.colors.every((color) => color.a == 1), isTrue);
-      expect(surfaceGradient.colors.first, isNot(surfaceGradient.colors.last));
-      expect(surfaceDecoration.border, isNull);
-      expect(surfaceDecoration.borderRadius, isNull);
-      expect(surfaceDecoration.boxShadow, isNull);
+      expect(surface.color, tokens.surface);
+      expect(surface.color.a, 1);
       expect(
         find.byKey(const ValueKey('playlist-gallery-glass')),
         findsNothing,

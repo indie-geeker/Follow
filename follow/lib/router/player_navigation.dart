@@ -54,8 +54,7 @@ Future<void> coordinateTrackSelection({
 
 /// Starts a single-track selection and opens the full player on compact UI.
 ///
-/// Desktop keeps the persistent player bar workflow. Play-all actions do not
-/// use this helper and therefore keep their existing navigation behavior.
+/// Desktop keeps the persistent player bar workflow.
 Future<void> playTrackAndOpenPlayer(
   BuildContext context, {
   required Future<void> Function() play,

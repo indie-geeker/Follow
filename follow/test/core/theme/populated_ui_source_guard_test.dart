@@ -14,7 +14,6 @@ const _migratedSources = <String>[
   'lib/features/downloads/downloads_page.dart',
   'lib/features/settings/settings_page.dart',
   'lib/shared/widgets/app_logo.dart',
-  'lib/shared/widgets/mini_player.dart',
   'lib/shared/widgets/smart_track_tile.dart',
   'lib/shared/widgets/track_tile.dart',
   'lib/shared/widgets/track_cover_image.dart',
@@ -48,7 +47,7 @@ void main() {
 
   test('shell and populated pages retain the approved component hierarchy', () {
     final router = _source('lib/router/app_router.dart');
-    expect(router, contains('NavigationDestination('));
+    expect(router, contains('OrbitDock('));
     expect(router, contains('NavigationRailDestination('));
     expect(router, contains('tokens.minimumTapTarget'));
 

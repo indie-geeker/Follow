@@ -38,13 +38,37 @@ IconData _audioQualityIcon(AudioQuality quality) => switch (quality) {
 };
 
 /// Single-choice quality picker shared by the player and the settings page.
+/// [asList] spells out what each quality means, one below the other.
 Future<AudioQuality?> showAudioQualityPicker(
   BuildContext context, {
   required String title,
   String? subtitle,
   required List<AudioQuality> profiles,
   required AudioQuality current,
+  bool asList = false,
 }) {
+  if (asList) {
+    return showAppSheet<AudioQuality>(
+      context,
+      builder: (context) {
+        final l10n = AppLocalizations.of(context);
+        return AppSheet(
+          title: title,
+          subtitle: subtitle,
+          children: [
+            for (final quality in profiles)
+              AppSheetOption(
+                icon: _audioQualityIcon(quality),
+                title: audioQualityLabel(l10n, quality),
+                subtitle: _audioQualityDescription(l10n, quality),
+                selected: quality == current,
+                onTap: () => Navigator.pop(context, quality),
+              ),
+          ],
+        );
+      },
+    );
+  }
   return showAppSheet<AudioQuality>(
     context,
     alwaysFromBottom: true,

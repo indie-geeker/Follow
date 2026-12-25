@@ -13,6 +13,9 @@ class PlayerControlButton extends StatelessWidget {
   final bool filled;
   final double padding;
 
+  /// Marks the active state by tinting the icon instead of its background.
+  final Color? activeColor;
+
   const PlayerControlButton({
     super.key,
     required this.icon,
@@ -22,6 +25,7 @@ class PlayerControlButton extends StatelessWidget {
     this.tooltip,
     this.filled = true,
     this.padding = 12,
+    this.activeColor,
   });
 
   Color _foregroundColor(BuildContext context, {double alpha = 1.0}) {
@@ -38,7 +42,7 @@ class PlayerControlButton extends StatelessWidget {
       child: Container(
         padding: EdgeInsets.all(padding),
         decoration: BoxDecoration(
-          color: isActive
+          color: isActive && activeColor == null
               ? _foregroundColor(context, alpha: 0.2)
               : filled
               ? _foregroundColor(context, alpha: 0.1)
@@ -48,7 +52,7 @@ class PlayerControlButton extends StatelessWidget {
         child: Icon(
           icon,
           color: isActive
-              ? _foregroundColor(context)
+              ? activeColor ?? _foregroundColor(context)
               : _foregroundColor(context, alpha: 0.8),
           size: size,
         ),
@@ -60,6 +64,8 @@ class PlayerControlButton extends StatelessWidget {
 
     return Tooltip(
       message: message,
+      // Named below; both together would be read out twice.
+      excludeFromSemantics: true,
       child: Semantics(button: true, label: message, child: button),
     );
   }

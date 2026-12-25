@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
@@ -19,6 +20,11 @@ import 'package:follow/data/services/auth/remembered_identifier_store.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(const [
+      'Jost',
+    ], await rootBundle.loadString('assets/fonts/Jost-OFL.txt'));
+  });
 
   final prefs = await SharedPreferences.getInstance();
   AppConfig.restoreServerOrigin(prefs.getString(AppConfig.serverOriginKey));

@@ -1,13 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/data/services/auth/auth_repository.dart';
+import 'package:follow/shared/widgets/orbit/form_page.dart';
+import 'package:follow/shared/widgets/orbit/pill_buttons.dart';
+import 'package:follow/shared/widgets/orbit/tab_field.dart';
 
 typedef DeleteAccount = Future<void> Function(String password);
 
 class DeleteAccountDialog extends StatefulWidget {
-  const DeleteAccountDialog({required this.onDelete, super.key});
+  const DeleteAccountDialog({
+    required this.onDelete,
+    this.asPage = false,
+    super.key,
+  });
 
   final DeleteAccount onDelete;
+
+  /// Fills the screen, as on phones, instead of being a dialog.
+  final bool asPage;
 
   @override
   State<DeleteAccountDialog> createState() => _DeleteAccountDialogState();
@@ -70,9 +80,42 @@ class _DeleteAccountDialogState extends State<DeleteAccountDialog> {
     };
   }
 
+  Widget _buildPage(AppLocalizations l10n) => FormPage(
+    title: l10n.get('deleteAccountTitle'),
+    hint: l10n.get('deleteAccountWarning'),
+    busy: _submitting,
+    children: [
+      TabField(
+        label: l10n.get('currentPassword'),
+        controller: _passwordController,
+        readOnly: _submitting,
+        obscured: true,
+        textInputAction: TextInputAction.done,
+        autofillHints: const [AutofillHints.password],
+        error: _error,
+        onChanged: (_) => setState(() => _error = null),
+        onSubmitted: (_) => _submit(),
+      ),
+      CheckLine(
+        text: l10n.get('deleteAccountConfirmCheckbox'),
+        checked: _confirmed,
+        onChanged: _submitting
+            ? null
+            : (value) => setState(() => _confirmed = value),
+      ),
+      const SizedBox(height: 14),
+      MainPill(
+        label: l10n.get('deleteAccountPermanentAction'),
+        busy: _submitting,
+        onPressed: _canSubmit ? _submit : null,
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    if (widget.asPage) return _buildPage(l10n);
     return AlertDialog(
       title: Text(l10n.get('deleteAccountTitle')),
       content: SingleChildScrollView(

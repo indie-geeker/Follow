@@ -13,14 +13,14 @@ void main() {
     expect(FollowThemeTokens.light.brandSecondary, const Color(0xFFB62D71));
     expect(FollowThemeTokens.light.auroraCyan, const Color(0xFF2A8EAF));
 
-    expect(FollowThemeTokens.dark.background, const Color(0xFF090D18));
-    expect(FollowThemeTokens.dark.surface, const Color(0xFF141A2A));
-    expect(FollowThemeTokens.dark.surfaceElevated, const Color(0xFF232B42));
-    expect(FollowThemeTokens.dark.textPrimary, const Color(0xFFF4F2FA));
-    expect(FollowThemeTokens.dark.textSecondary, const Color(0xFFC8C5D3));
-    expect(FollowThemeTokens.dark.brandPrimary, const Color(0xFFA99CFF));
-    expect(FollowThemeTokens.dark.brandSecondary, const Color(0xFFFF8FC5));
-    expect(FollowThemeTokens.dark.auroraCyan, const Color(0xFF67D4FF));
+    expect(FollowThemeTokens.dark.background, const Color(0xFF08262E));
+    expect(FollowThemeTokens.dark.surface, const Color(0xFF0F3640));
+    expect(FollowThemeTokens.dark.surfaceElevated, const Color(0xFF17444F));
+    expect(FollowThemeTokens.dark.textPrimary, const Color(0xFFF1EFE6));
+    expect(FollowThemeTokens.dark.textSecondary, const Color(0xFFA9C0C2));
+    expect(FollowThemeTokens.dark.brandPrimary, const Color(0xFFFF8A66));
+    expect(FollowThemeTokens.dark.brandSecondary, const Color(0xFFFFB199));
+    expect(FollowThemeTokens.dark.auroraCyan, const Color(0xFF5B94A0));
   });
 
   test('approved text and action pairs meet WCAG AA', () {

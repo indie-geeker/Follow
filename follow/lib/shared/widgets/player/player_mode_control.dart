@@ -15,9 +15,33 @@ Key playerModePopupItemKey(PlayMode mode) =>
 Key playerModePopupCheckKey(PlayMode mode) =>
     Key('player-mode-popup-check-${mode.name}');
 
+extension PlayModeLook on PlayMode {
+  IconData get icon => switch (this) {
+    PlayMode.sequence => Icons.repeat_rounded,
+    PlayMode.shuffle => Icons.shuffle_rounded,
+    PlayMode.single => Icons.repeat_one_rounded,
+  };
+
+  String label(AppLocalizations l10n) => l10n.get(switch (this) {
+    PlayMode.sequence => 'playModeSequence',
+    PlayMode.shuffle => 'playModeShuffle',
+    PlayMode.single => 'playModeSingle',
+  });
+
+  String tooltip(AppLocalizations l10n) => l10n.get(switch (this) {
+    PlayMode.sequence => 'playModeSequenceTooltip',
+    PlayMode.shuffle => 'playModeShuffleTooltip',
+    PlayMode.single => 'playModeSingleTooltip',
+  });
+}
+
 /// Playback-mode button with a short-lived, non-modal mode picker.
 class PlayerModeControl extends ConsumerStatefulWidget {
-  const PlayerModeControl({super.key});
+  const PlayerModeControl({super.key, this.activeColor, this.padding = 12});
+
+  /// Tints the icon while a mode other than playing in order is on.
+  final Color? activeColor;
+  final double padding;
 
   @override
   ConsumerState<PlayerModeControl> createState() => _PlayerModeControlState();
@@ -184,30 +208,18 @@ class _PlayerModeControlState extends ConsumerState<PlayerModeControl>
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final mode = ref.watch(playerModeProvider);
-    final (icon, tooltip) = switch (mode) {
-      PlayMode.sequence => (
-        Icons.repeat_rounded,
-        l10n.get('playModeSequenceTooltip'),
-      ),
-      PlayMode.shuffle => (
-        Icons.shuffle_rounded,
-        l10n.get('playModeShuffleTooltip'),
-      ),
-      PlayMode.single => (
-        Icons.repeat_one_rounded,
-        l10n.get('playModeSingleTooltip'),
-      ),
-    };
 
     return CompositedTransformTarget(
       key: playerModeButtonAnchorKey,
       link: _layerLink,
       child: PlayerControlButton(
-        icon: icon,
+        icon: mode.icon,
         size: 24,
         filled: false,
-        tooltip: tooltip,
+        tooltip: mode.tooltip(l10n),
         isActive: mode != PlayMode.sequence,
+        activeColor: widget.activeColor,
+        padding: widget.padding,
         onPressed: _cycleMode,
       ),
     );
@@ -225,16 +237,10 @@ class _ModePopupItem extends StatelessWidget {
   final bool isSelected;
   final VoidCallback onTap;
 
-  String _label(AppLocalizations l10n) => switch (mode) {
-    PlayMode.sequence => l10n.get('playModeSequence'),
-    PlayMode.shuffle => l10n.get('playModeShuffle'),
-    PlayMode.single => l10n.get('playModeSingle'),
-  };
-
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final label = _label(l10n);
+    final label = mode.label(l10n);
     final colorScheme = Theme.of(context).colorScheme;
     final semanticsLabel = isSelected
         ? l10n.format('selectedSuffix', {'label': label})

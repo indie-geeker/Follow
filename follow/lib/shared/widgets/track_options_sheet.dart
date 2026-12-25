@@ -15,11 +15,15 @@ class TrackOptionsSheet extends ConsumerWidget {
   final VoidCallback? onRemove;
   final String? removeLabel;
 
+  /// Rows shown above the options for the track itself.
+  final List<Widget> leading;
+
   const TrackOptionsSheet({
     super.key,
     required this.track,
     this.onRemove,
     this.removeLabel,
+    this.leading = const [],
   });
 
   @override
@@ -43,6 +47,7 @@ class TrackOptionsSheet extends ConsumerWidget {
       title: track.title,
       subtitle: track.artist?.name ?? l10n.get('unknownArtist'),
       children: [
+        ...leading,
         if (!isMissingUnplayable) ...[
           AppSheetOption(
             icon: Icons.queue_play_next_rounded,

@@ -38,6 +38,11 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
     required this.error,
     required this.info,
     required this.offline,
+    required this.outline,
+    required this.plank,
+    required this.plankEdge,
+    required this.plankLip,
+    required this.vinyl,
     required this.glassLight,
     required this.glassStandard,
     required this.glassStrong,
@@ -66,6 +71,18 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
   final Color error;
   final Color info;
   final Color offline;
+
+  /// Quiet rings and hairlines around covers, the dock and dividers.
+  final Color outline;
+
+  /// The shelf board that a row of records stands on, its lit top edge and the
+  /// shaded lip below it.
+  final Color plank;
+  final Color plankEdge;
+  final Color plankLip;
+
+  /// The record itself, behind its label or cover.
+  final Color vinyl;
   final GlassSpec glassLight;
   final GlassSpec glassStandard;
   final GlassSpec glassStrong;
@@ -94,6 +111,11 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
     error: Color(0xFFB3261E),
     info: Color(0xFF276EF1),
     offline: Color(0xFF6F6D78),
+    outline: Color(0xFFD3CFE2),
+    plank: Color(0xFFD9D4EA),
+    plankEdge: Color(0xFFB4ABD6),
+    plankLip: Color(0xFFC1B9DC),
+    vinyl: Color(0xFF181720),
     glassLight: GlassSpec(
       blurSigma: 14,
       fill: Color(0xD9FFFBFF),
@@ -112,36 +134,71 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
   );
 
   static const dark = FollowThemeTokens(
-    background: Color(0xFF090D18),
-    surface: Color(0xFF141A2A),
-    surfaceElevated: Color(0xFF232B42),
-    textPrimary: Color(0xFFF4F2FA),
-    textSecondary: Color(0xFFC8C5D3),
-    brandPrimary: Color(0xFFA99CFF),
-    onBrandPrimary: Color(0xFF21145F),
-    brandSecondary: Color(0xFFFF8FC5),
-    auroraCyan: Color(0xFF67D4FF),
+    background: Color(0xFF08262E),
+    surface: Color(0xFF0F3640),
+    surfaceElevated: Color(0xFF17444F),
+    textPrimary: Color(0xFFF1EFE6),
+    textSecondary: Color(0xFFA9C0C2),
+    brandPrimary: Color(0xFFFF8A66),
+    onBrandPrimary: Color(0xFF08262E),
+    brandSecondary: Color(0xFFFFB199),
+    auroraCyan: Color(0xFF5B94A0),
     success: Color(0xFF5FD3A2),
     warning: Color(0xFFF5C451),
     error: Color(0xFFFFB4AB),
     info: Color(0xFF8BB8FF),
-    offline: Color(0xFFA5A3AD),
+    offline: Color(0xFF9DB3B6),
+    outline: Color(0xFF25505A),
+    plank: Color(0xFF245662),
+    plankEdge: Color(0xFF5B94A0),
+    plankLip: Color(0xFF0F3640),
+    vinyl: Color(0xFF04161B),
     glassLight: GlassSpec(
       blurSigma: 14,
-      fill: Color(0x80141A2A),
+      fill: Color(0x800F3640),
       border: Color(0x2EFFFFFF),
     ),
     glassStandard: GlassSpec(
       blurSigma: 20,
-      fill: Color(0x94141A2A),
+      fill: Color(0x940F3640),
       border: Color(0x3DFFFFFF),
     ),
     glassStrong: GlassSpec(
       blurSigma: 26,
-      fill: Color(0xAD141A2A),
+      fill: Color(0xAD0F3640),
       border: Color(0x52FFFFFF),
     ),
   );
+
+  /// Record spines keep their own colours in both themes, like real sleeves.
+  /// These stand in when a track has no cover to take a colour from.
+  static const spineFallbacks = <Color>[
+    Color(0xFF2F6DB0),
+    Color(0xFF8CCBF2),
+    Color(0xFFF3A6B7),
+    Color(0xFF8DB26A),
+    Color(0xFF434BA8),
+    Color(0xFFF47B20),
+    Color(0xFF1F6B5F),
+    Color(0xFFF1D9A6),
+    Color(0xFFF2D14E),
+  ];
+
+  /// The made-up records on the invitation pages: four to the left of the
+  /// cover and four to its right, each from the cover outwards. The small
+  /// discs on the login page take their colours from here too.
+  static const loginSpines = <Color>[
+    Color(0xFF1F6B5F),
+    Color(0xFFF2C14E),
+    Color(0xFF2F6DB0),
+    Color(0xFFE8432E),
+    Color(0xFF8792F0),
+    Color(0xFF8DB26A),
+    Color(0xFFF47B20),
+    Color(0xFFF1D9A6),
+  ];
+  static const spineInk = Color(0xFF08262E);
+  static const spinePaper = Color(0xFFFFFFFF);
 
   @override
   FollowThemeTokens copyWith({
@@ -159,6 +216,11 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
     Color? error,
     Color? info,
     Color? offline,
+    Color? outline,
+    Color? plank,
+    Color? plankEdge,
+    Color? plankLip,
+    Color? vinyl,
     GlassSpec? glassLight,
     GlassSpec? glassStandard,
     GlassSpec? glassStrong,
@@ -186,6 +248,11 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
     error: error ?? this.error,
     info: info ?? this.info,
     offline: offline ?? this.offline,
+    outline: outline ?? this.outline,
+    plank: plank ?? this.plank,
+    plankEdge: plankEdge ?? this.plankEdge,
+    plankLip: plankLip ?? this.plankLip,
+    vinyl: vinyl ?? this.vinyl,
     glassLight: glassLight ?? this.glassLight,
     glassStandard: glassStandard ?? this.glassStandard,
     glassStrong: glassStrong ?? this.glassStrong,
@@ -218,6 +285,11 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
       error: Color.lerp(error, other.error, t)!,
       info: Color.lerp(info, other.info, t)!,
       offline: Color.lerp(offline, other.offline, t)!,
+      outline: Color.lerp(outline, other.outline, t)!,
+      plank: Color.lerp(plank, other.plank, t)!,
+      plankEdge: Color.lerp(plankEdge, other.plankEdge, t)!,
+      plankLip: Color.lerp(plankLip, other.plankLip, t)!,
+      vinyl: Color.lerp(vinyl, other.vinyl, t)!,
       glassLight: GlassSpec.lerp(glassLight, other.glassLight, t),
       glassStandard: GlassSpec.lerp(glassStandard, other.glassStandard, t),
       glassStrong: GlassSpec.lerp(glassStrong, other.glassStrong, t),

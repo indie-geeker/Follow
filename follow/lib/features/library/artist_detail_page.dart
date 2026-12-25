@@ -8,27 +8,37 @@ import 'package:follow/data/providers/artist_provider.dart';
 import 'package:follow/data/providers/audio_provider.dart';
 import 'package:follow/data/providers/lyrics_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
+import 'package:follow/features/library/widgets/artist_shelf_page.dart';
 import 'package:follow/features/player/lyrics_overlay.dart';
-import 'package:follow/router/app_router.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/desktop_player_bar.dart';
 import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
-import 'package:follow/shared/widgets/mini_player.dart';
 import 'package:follow/shared/widgets/play_all_tile.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
 @RoutePage()
-class ArtistDetailPage extends ConsumerStatefulWidget {
+class ArtistDetailPage extends StatelessWidget {
   const ArtistDetailPage({@PathParam('id') required this.id, super.key});
   final String id;
 
   @override
-  ConsumerState<ArtistDetailPage> createState() => _ArtistDetailPageState();
+  Widget build(BuildContext context) =>
+      usesDesktopNavigation(MediaQuery.sizeOf(context).width)
+      ? _DesktopArtist(id: id)
+      : ArtistShelfPage(id: id);
 }
 
-class _ArtistDetailPageState extends ConsumerState<ArtistDetailPage> {
+class _DesktopArtist extends ConsumerStatefulWidget {
+  const _DesktopArtist({required this.id});
+  final String id;
+
+  @override
+  ConsumerState<_DesktopArtist> createState() => _DesktopArtistState();
+}
+
+class _DesktopArtistState extends ConsumerState<_DesktopArtist> {
   static const _expandedHeight = 280.0;
   final _scrollController = ScrollController();
   bool _isCollapsed = false;
@@ -74,27 +84,18 @@ class _ArtistDetailPageState extends ConsumerState<ArtistDetailPage> {
     final artistAsync = ref.watch(artistProvider(widget.id));
     final tracksAsync = ref.watch(artistTracksProvider(widget.id));
     final currentTrack = ref.watch(currentTrackProvider);
-    final isDesktop = usesDesktopNavigation(MediaQuery.sizeOf(context).width);
-    final showDesktopLyrics =
-        isDesktop && ref.watch(lyricsOverlayVisibleProvider);
+    final showDesktopLyrics = ref.watch(lyricsOverlayVisibleProvider);
     final theme = Theme.of(context);
     final artistName = artistAsync.value?.name ?? '';
-    final appBarForeground =
-        _isCollapsed ? theme.colorScheme.onSurface : Colors.white;
+    final appBarForeground = _isCollapsed
+        ? theme.colorScheme.onSurface
+        : Colors.white;
 
     return Scaffold(
       resizeToAvoidBottomInset: false,
       bottomNavigationBar: currentTrack == null
           ? null
-          : isDesktop
-          ? DesktopPlayerBar(currentTrack: currentTrack)
-          : SafeArea(
-              top: false,
-              maintainBottomViewPadding: true,
-              child: MiniPlayer(
-                onTap: () => context.router.push(const PlayerRoute()),
-              ),
-            ),
+          : DesktopPlayerBar(currentTrack: currentTrack),
       body: Stack(
         children: [
           RefreshIndicator(
