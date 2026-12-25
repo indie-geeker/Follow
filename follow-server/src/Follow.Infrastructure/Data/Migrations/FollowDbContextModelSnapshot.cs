@@ -85,6 +85,57 @@ namespace Follow.Infrastructure.Data.Migrations
                     b.ToTable("Artists");
                 });
 
+            modelBuilder.Entity("Follow.Core.Entities.AudioCacheSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("MaxCacheBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("PrecacheFavorites")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("PrecacheQualities")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("AudioCacheSettings");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.AudioPrecacheTrack", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("TrackId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TrackId")
+                        .IsUnique();
+
+                    b.ToTable("AudioPrecacheTracks");
+                });
+
             modelBuilder.Entity("Follow.Core.Entities.Favorite", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1435,6 +1486,17 @@ namespace Follow.Infrastructure.Data.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Artist");
+                });
+
+            modelBuilder.Entity("Follow.Core.Entities.AudioPrecacheTrack", b =>
+                {
+                    b.HasOne("Follow.Core.Entities.Track", "Track")
+                        .WithMany()
+                        .HasForeignKey("TrackId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Track");
                 });
 
             modelBuilder.Entity("Follow.Core.Entities.Favorite", b =>

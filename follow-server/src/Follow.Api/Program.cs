@@ -45,6 +45,9 @@ builder.Services.AddScoped<StorageDeletionQueue>();
 builder.Services.Configure<TranscodingOptions>(builder.Configuration.GetSection("Transcoding"));
 builder.Services.AddSingleton<AudioTranscodeCache>();
 builder.Services.AddHostedService(services => services.GetRequiredService<AudioTranscodeCache>());
+builder.Services.AddSingleton<AudioPrecacheWorker>();
+builder.Services.AddHostedService(services => services.GetRequiredService<AudioPrecacheWorker>());
+builder.Services.AddScoped<AudioCacheService>();
 builder.Services.Configure<LrcLibOptions>(builder.Configuration.GetSection("Lyrics:LrcLib"));
 builder.Services.AddSingleton<LyricsBackfillGate>();
 builder.Services.AddScoped<TrackLyricsService>();
@@ -272,6 +275,7 @@ app.MapTagEndpoints();
 app.MapMusicImportEndpoints();
 app.MapMusicImportFolderUploadEndpoints();
 app.MapLibrarySyncEndpoints();
+app.MapAudioCacheEndpoints();
 app.MapSystemEndpoints();
 
 // Health check endpoint
@@ -339,6 +343,9 @@ using (var scope = app.Services.CreateScope())
     _ = scope.ServiceProvider.GetRequiredService<IStorageService>();
     var adminInitializer = scope.ServiceProvider.GetRequiredService<AdminAccountInitializer>();
     await adminInitializer.InitializeAsync();
+    // Before the cache starts, which would otherwise trim itself to the deployment's smaller limit.
+    app.Services.GetRequiredService<AudioTranscodeCache>().SetMaxCacheBytes(
+        (await AudioPrecacheWorker.LoadSettingsAsync(db, CancellationToken.None)).MaxCacheBytes);
 }
 
 app.Run();

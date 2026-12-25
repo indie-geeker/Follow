@@ -30,6 +30,8 @@ public class FollowDbContext : DbContext
     public DbSet<MusicImportReviewGroup> MusicImportReviewGroups => Set<MusicImportReviewGroup>();
     public DbSet<TrackAudioRevision> TrackAudioRevisions => Set<TrackAudioRevision>();
     public DbSet<LibrarySyncRun> LibrarySyncRuns => Set<LibrarySyncRun>();
+    public DbSet<AudioCacheSettings> AudioCacheSettings => Set<AudioCacheSettings>();
+    public DbSet<AudioPrecacheTrack> AudioPrecacheTracks => Set<AudioPrecacheTrack>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -405,6 +407,16 @@ public class FollowDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(e => new { e.UserId, e.TrackId }).IsUnique();
+        });
+
+        modelBuilder.Entity<AudioCacheSettings>().Property(e => e.PrecacheQualities).HasMaxLength(64);
+        modelBuilder.Entity<AudioPrecacheTrack>(entity =>
+        {
+            entity.HasOne(e => e.Track)
+                .WithMany()
+                .HasForeignKey(e => e.TrackId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(e => e.TrackId).IsUnique();
         });
 
         // Tag

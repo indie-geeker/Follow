@@ -71,6 +71,12 @@
             <span>标签管理</span>
           </el-menu-item>
         </el-tooltip>
+        <el-tooltip content="音频缓存" placement="right" :disabled="!isTabletCollapsed">
+          <el-menu-item index="/audio-cache" aria-label="音频缓存">
+            <el-icon><Coin /></el-icon>
+            <span>音频缓存</span>
+          </el-menu-item>
+        </el-tooltip>
         <el-tooltip content="用户管理" placement="right" :disabled="!isTabletCollapsed">
           <el-menu-item index="/users" aria-label="用户管理">
             <el-icon><UserFilled /></el-icon>
@@ -298,6 +304,7 @@ import {
   Headset,
   User,
   Collection,
+  Coin,
   UserFilled,
   ArrowDown,
   SwitchButton,

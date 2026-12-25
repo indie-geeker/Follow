@@ -83,6 +83,12 @@ const router = createRouter({
           meta: { title: '标签管理' }
         },
         {
+          path: 'audio-cache',
+          name: 'AudioCache',
+          component: () => import('@/views/music/AudioCacheView.vue'),
+          meta: { title: '音频缓存' }
+        },
+        {
           path: 'users',
           name: 'Users',
           component: () => import('@/views/users/UsersView.vue'),

@@ -24,6 +24,9 @@ public sealed class TranscodingOptions
 
 public sealed record TranscodedAudio(FileStream Stream, string ETag);
 
+/// <param name="FreeDiskBytes">Free space on the cache's disk, or null when it cannot be read.</param>
+public sealed record TranscodeCacheUsage(long Bytes, int Files, long? FreeDiskBytes);
+
 public sealed class AudioTranscodeCache(
     IOptions<TranscodingOptions> options,
     StorageRuntimeSettings storageSettings,
@@ -42,12 +45,63 @@ public sealed class AudioTranscodeCache(
     private readonly CancellationTokenSource _stopping = new();
     private string? _directory;
     private volatile bool _available;
+    private long _limitOverride;
+    private volatile IReadOnlySet<string> _pinned = new HashSet<string>();
 
     /// <summary>How many upcoming tracks one listener may have converted ahead of time.</summary>
     public const int MaxPreparedTracks = 3;
 
     public bool Available => _available;
     public bool Enabled => options.Value.Enabled;
+    public long DefaultMaxCacheBytes => options.Value.MaxCacheBytes;
+    public long MaxCacheBytes => Interlocked.Read(ref _limitOverride) is > 0 and var limit ? limit : DefaultMaxCacheBytes;
+
+    /// <summary>Replaces the deployment's size limit; null returns to it. Takes effect at the next trim.</summary>
+    public void SetMaxCacheBytes(long? limit) => Interlocked.Exchange(ref _limitOverride, limit ?? 0);
+
+    /// <summary>Names the files that are evicted last, whether or not they exist yet.</summary>
+    internal void SetPinned(IEnumerable<string> keys) => _pinned = keys.ToHashSet(StringComparer.Ordinal);
+
+    public TranscodeCacheUsage GetUsage()
+    {
+        if (_directory is not { } directory) return new TranscodeCacheUsage(0, 0, null);
+        long bytes = 0;
+        var files = 0;
+        long? free = null;
+        try
+        {
+            foreach (var file in EnumerateCacheFiles())
+            {
+                bytes += file.Length;
+                files++;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        try
+        {
+            // Unix answers for the mount that holds the path; Windows only accepts a drive.
+            free = new DriveInfo(OperatingSystem.IsWindows() ? Path.GetPathRoot(directory)! : directory)
+                .AvailableFreeSpace;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return new TranscodeCacheUsage(bytes, files, free);
+    }
+
+    /// <summary>The size of a finished conversion, or null when there is none. Does not count as use.</summary>
+    internal long? GetCachedLength(string key)
+    {
+        if (_directory == null) return null;
+        var file = new FileInfo(Path.Combine(_directory, key + ".m4a"));
+        return file.Exists ? file.Length : null;
+    }
+
+    /// <summary>Whether converting needs a temporary copy of the source next to the cache.</summary>
+    internal bool NeedsSourceCopy(TrackAudioMedia media) =>
+        media.FullFilePath == null && storage is not LocalFileStorageService;
+
+    private IEnumerable<FileInfo> EnumerateCacheFiles() =>
+        new DirectoryInfo(_directory!).EnumerateFiles("*.m4a")
+            .Where(file => file.Name.Length == 68 && file.Name[..64].All(Uri.IsHexDigit));
 
     public bool ShouldTranscode(TrackAudioMedia media, string quality)
     {
@@ -74,7 +128,7 @@ public sealed class AudioTranscodeCache(
     }
 
     /// <summary>The cache key of the source as it is now, or null when it has no version to tell apart.</summary>
-    private async Task<(string? Key, StorageObjectMetadata? Source)> LocateAsync(
+    internal async Task<(string? Key, StorageObjectMetadata? Source)> LocateAsync(
         TrackAudioMedia media, string quality, CancellationToken token)
     {
         var source = media.ManagedObjectPath == null ? null :
@@ -181,9 +235,43 @@ public sealed class AudioTranscodeCache(
         {
             _pendingPreparations.RemoveAll(item => item.Owner == owner);
             if (_preparing?.Owner == owner) _preparing.Superseded = true;
-            _pendingPreparations.AddRange(wanted);
+            foreach (var item in wanted) EnqueueLocked(item);
             StartNextPreparationLocked();
         }
+    }
+
+    /// <summary>
+    /// Converts one track for later. Comes after every listener and whatever they play next, and
+    /// starts over when a listener needs its slot. Call it for one track at a time.
+    /// </summary>
+    internal async Task PrecacheAsync(TrackAudioMedia media, string quality, CancellationToken token)
+    {
+        var item = new Preparation("", media, quality) { Precached = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        lock (_lock)
+        {
+            EnqueueLocked(item);
+            StartNextPreparationLocked();
+        }
+        try
+        {
+            await item.Precached.Task.WaitAsync(token);
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                item.Superseded = true;
+                _pendingPreparations.Remove(item);
+            }
+        }
+    }
+
+    /// <summary>Queues behind what listeners play next, but ahead of tracks that are only pre-cached.</summary>
+    private void EnqueueLocked(Preparation item, bool first = false)
+    {
+        var index = first ? 0 : _pendingPreparations.FindIndex(other => other.Precached != null);
+        if (item.Precached != null || index < 0) index = _pendingPreparations.Count;
+        _pendingPreparations.Insert(index, item);
     }
 
     private void StartNextPreparationLocked()
@@ -210,7 +298,7 @@ public sealed class AudioTranscodeCache(
                 if (_jobs.Count > 0)
                 {
                     // A listener came first. Whatever they are waiting for need not be prepared again.
-                    requeue = !_jobs.ContainsKey(path);
+                    requeue = item.Precached != null || !_jobs.ContainsKey(path);
                     return;
                 }
                 if (TryOpen(path, key) is { } cached)
@@ -232,7 +320,9 @@ public sealed class AudioTranscodeCache(
         catch (Exception ex)
         {
             // Playback converts the track itself when its turn comes.
-            if (!_stopping.IsCancellationRequested)
+            if (item.Precached != null)
+                item.Precached.TrySetException(ex);
+            else if (!_stopping.IsCancellationRequested)
                 logger.LogInformation(ex, "Could not prepare track {TrackId} ahead of playback", item.Media.TrackId);
         }
         finally
@@ -240,7 +330,8 @@ public sealed class AudioTranscodeCache(
             lock (_lock)
             {
                 _preparing = null;
-                if (requeue && !item.Superseded) _pendingPreparations.Insert(0, item);
+                if (requeue && !item.Superseded) EnqueueLocked(item, first: true);
+                else item.Precached?.TrySetResult();
                 StartNextPreparationLocked();
             }
         }
@@ -343,7 +434,7 @@ public sealed class AudioTranscodeCache(
                     throw new IOException("Audio source changed during transcoding.");
             }
             var info = new FileInfo(tempOutput);
-            if (!info.Exists || info.Length == 0 || info.Length > options.Value.MaxCacheBytes)
+            if (!info.Exists || info.Length == 0 || info.Length > MaxCacheBytes)
                 throw new IOException("Transcode output exceeds cache limits or is empty.");
             token.ThrowIfCancellationRequested();
             await _trimGate.WaitAsync(token);
@@ -395,13 +486,16 @@ public sealed class AudioTranscodeCache(
             activePaths = new HashSet<string>(_jobs.Keys, StringComparer.Ordinal);
         }
 
-        var files = new DirectoryInfo(_directory!).EnumerateFiles("*.m4a")
-            .Where(file => file.Name.Length == 68 && file.Name[..64].All(Uri.IsHexDigit))
-            .OrderBy(file => file.LastWriteTimeUtc).ToArray();
+        var limit = MaxCacheBytes;
+        var pinned = _pinned;
+        // Pinned files go last instead of never, so that playback always finds room.
+        var files = EnumerateCacheFiles()
+            .OrderBy(file => pinned.Contains(file.Name[..64]))
+            .ThenBy(file => file.LastWriteTimeUtc).ToArray();
         var total = files.Sum(file => file.Length) + incomingBytes;
         foreach (var file in files)
         {
-            if (total <= options.Value.MaxCacheBytes) break;
+            if (total <= limit) break;
             if (activePaths.Contains(file.FullName)) continue;
             var length = file.Length;
             try
@@ -414,7 +508,7 @@ public sealed class AudioTranscodeCache(
                 logger.LogWarning(ex, "Could not delete expired transcode cache file {FileName}", file.Name);
             }
         }
-        if (total > options.Value.MaxCacheBytes && incomingBytes > 0)
+        if (total > limit && incomingBytes > 0)
             throw new IOException("Audio cache is full.");
     }
 
@@ -622,6 +716,8 @@ public sealed class AudioTranscodeCache(
         public string Quality { get; } = quality;
         /// <summary>The listener has moved on, so an interrupted conversion is not worth resuming.</summary>
         public bool Superseded { get; set; }
+        /// <summary>Set when nobody is about to play the track; completes once it needs no more work.</summary>
+        public TaskCompletionSource? Precached { get; init; }
     }
 
     private sealed class Job
