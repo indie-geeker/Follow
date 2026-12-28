@@ -4,7 +4,8 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios'
 
-import { createHttpClient } from '../src/api/httpClient.ts'
+import { createHttpClient, isSessionRejection } from '../src/api/httpClient.ts'
+import { safeRedirect } from '../src/utils/redirect.ts'
 
 function readSource(relativePath: string): string {
   return readFileSync(fileURLToPath(new URL(`../src/${relativePath}`, import.meta.url)), 'utf8')
@@ -330,4 +331,31 @@ test('resetSessionExpiredNotification allows re-notifying after re-login and rou
   const capabilitiesLoadIndex = router.indexOf('await capabilities.load()')
   const recheckIndex = router.indexOf('if (!authStore.isAuthenticated)', capabilitiesLoadIndex)
   assert.ok(capabilitiesLoadIndex >= 0 && recheckIndex > capabilitiesLoadIndex)
+})
+
+test('only a rejected session leads to the login page after a failed restore', async () => {
+  const failWith = (status: number): AxiosAdapter => (config) => Promise.reject(new AxiosError(
+    'failed', AxiosError.ERR_BAD_RESPONSE, config, undefined,
+    { data: {}, status, statusText: '', headers: {}, config }))
+  const restore = async (apiAdapter: AxiosAdapter, authAdapter: AxiosAdapter) => {
+    const { api } = createHttpClient({ apiAdapter, authAdapter })
+    return api.get('/api/auth/me').then(() => undefined, (error: unknown) => error)
+  }
+
+  assert.equal(isSessionRejection(await restore(unauthorized, unauthorized)), true)
+  assert.equal(isSessionRejection(await restore(failWith(503), unauthorized)), false)
+  assert.equal(isSessionRejection(await restore(unauthorized, failWith(409))), false)
+
+  const store = readSource('stores/auth.ts')
+  assert.match(store, /if \(isSessionRejection\(error\)\) \{\s*clearSession\(\)\s*\} else \{[^}]*restoreError\.value = /)
+  const router = readSource('router/index.ts')
+  const unavailable = router.indexOf("return { name: 'ServerUnavailable'")
+  assert.ok(unavailable >= 0 && unavailable < router.indexOf('to.meta.requiresAuth && !authStore.isAuthenticated'))
+})
+
+test('a stored return address never leaves the admin site', () => {
+  assert.equal(safeRedirect('/tracks?page=2'), '/tracks?page=2')
+  for (const target of ['//evil.example', 'https://evil.example', undefined, ['/tracks']]) {
+    assert.equal(safeRedirect(target), '/')
+  }
 })

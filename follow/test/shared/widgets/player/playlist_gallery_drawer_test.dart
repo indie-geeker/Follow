@@ -8,7 +8,7 @@ import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/shared/widgets/player/playlist_gallery_drawer.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
@@ -59,7 +59,7 @@ void main() {
     tester,
   ) async {
     await pumpGallery(tester, playlists: const AsyncLoading<List<Playlist>>());
-    expect(find.byType(AppContentSkeleton), findsOneWidget);
+    expect(find.byType(AppLoadingView), findsOneWidget);
 
     await pumpGallery(tester, playlists: const AsyncData(<Playlist>[]));
     expect(find.byKey(playlistGalleryEmptyReadingPanelKey), findsOneWidget);

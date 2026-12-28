@@ -31,23 +31,21 @@ class AppTheme {
           surfaceContainerHighest: tokens.surfaceElevated,
           error: tokens.error,
         );
-    if (brightness == Brightness.dark) {
-      // The shades generated from the coral seed are brown, which clashes with
-      // the teal page. Neutral roles come from the page's own colours instead.
-      scheme = scheme.copyWith(
-        onSurfaceVariant: tokens.textSecondary,
-        outline: tokens.plankEdge,
-        outlineVariant: tokens.outline,
-        surfaceContainerLowest: tokens.background,
-        surfaceContainerLow: tokens.surface,
-        surfaceContainer: tokens.surface,
-        surfaceContainerHigh: tokens.surfaceElevated,
-        primaryContainer: tokens.plank,
-        onPrimaryContainer: tokens.textPrimary,
-        secondaryContainer: tokens.plank,
-        onSecondaryContainer: tokens.textPrimary,
-      );
-    }
+    // The shades generated from the coral seed are brown, which clashes with
+    // the teal page. Neutral roles come from the page's own colours instead.
+    scheme = scheme.copyWith(
+      onSurfaceVariant: tokens.textSecondary,
+      outline: tokens.plankEdge,
+      outlineVariant: tokens.outline,
+      surfaceContainerLowest: tokens.background,
+      surfaceContainerLow: tokens.surface,
+      surfaceContainer: tokens.surface,
+      surfaceContainerHigh: tokens.surfaceElevated,
+      primaryContainer: tokens.plank,
+      onPrimaryContainer: tokens.textPrimary,
+      secondaryContainer: tokens.plank,
+      onSecondaryContainer: tokens.textPrimary,
+    );
 
     final textTheme = _textTheme(tokens.textPrimary, tokens.textSecondary);
 

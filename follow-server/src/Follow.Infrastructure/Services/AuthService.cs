@@ -13,6 +13,12 @@ namespace Follow.Infrastructure.Services;
 
 public class AuthService : IAuthService
 {
+    /// <summary>
+    /// How long a replaced refresh token still gets its successor, for a client whose refresh
+    /// succeeded but whose reply was lost. Later use counts as theft and revokes the session.
+    /// </summary>
+    internal static readonly TimeSpan RefreshReplayWindow = TimeSpan.FromMinutes(5);
+
     private readonly FollowDbContext _context;
     private readonly IPasswordHasher _passwordHasher;
     private readonly IJwtService _jwtService;
@@ -152,7 +158,7 @@ public class AuthService : IAuthService
             throw new DomainUnauthorizedException("用户名/邮箱或密码错误");
         }
 
-        if (!_passwordHasher.VerifyPassword(request.Password, user.PasswordHash))
+        if (!_passwordHasher.VerifyPassword(request.Password ?? string.Empty, user.PasswordHash))
             throw new DomainUnauthorizedException("用户名/邮箱或密码错误");
 
         await using var transaction = await LockCredentialsAsync(user);
@@ -256,11 +262,18 @@ public class AuthService : IAuthService
         if (session == null || session.RevokedAt != null || session.ExpiresAt <= DateTime.UtcNow)
             throw new DomainUnauthorizedException("无效或过期的刷新令牌");
 
+        var issued = _refreshTokenProtector.IssueSuccessor(request.RefreshToken);
         if (!RefreshTokenProtector.Matches(session.RefreshTokenHash, presentedHash))
         {
             if (session.PreviousRefreshTokenHash != null &&
                 RefreshTokenProtector.Matches(session.PreviousRefreshTokenHash, presentedHash))
             {
+                if (session.RotatedAt > DateTime.UtcNow - RefreshReplayWindow &&
+                    RefreshTokenProtector.Matches(session.RefreshTokenHash, issued.Hash))
+                {
+                    return CreateAuthResponse(session.User, session, issued.Token);
+                }
+
                 session.RevokedAt = DateTime.UtcNow;
                 session.RevokedReason = "refresh-token-reuse";
                 session.Version++;
@@ -279,7 +292,6 @@ public class AuthService : IAuthService
             throw new DomainUnauthorizedException("无效或过期的刷新令牌");
         }
 
-        var issued = _refreshTokenProtector.Issue(session.Id);
         var now = DateTime.UtcNow;
         session.PreviousRefreshTokenHash = session.RefreshTokenHash;
         session.RefreshTokenHash = issued.Hash;

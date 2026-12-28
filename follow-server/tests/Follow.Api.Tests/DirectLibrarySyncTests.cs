@@ -586,13 +586,14 @@ public sealed class DirectLibrarySyncTests : IDisposable
         var source = MakeLibrary("empty-mount", files);
         await using var db = MakeContext();
         var (sync, tracks) = MakeServices(db, source.FullName);
-        Assert.True(await sync.IsSourceOnlineAsync());
+        var settings = new LibraryRuntimeSettings { Mode = LibraryModeKind.Direct, DirectRoot = source.FullName };
+        Assert.True(await DirectLibrarySource.IsOnlineAsync(db, settings));
         await sync.SyncAsync(LibrarySyncTrigger.Manual);
 
         foreach (var file in source.GetFiles()) file.Delete();
         await File.WriteAllBytesAsync(Path.Combine(source.FullName, ".DS_Store"), [1]);
 
-        Assert.False(await sync.IsSourceOnlineAsync());
+        Assert.False(await DirectLibrarySource.IsOnlineAsync(db, settings));
         var status = await sync.GetStatusAsync();
         Assert.Equal("empty", status.SourceState);
         Assert.False(status.SourceAvailable);

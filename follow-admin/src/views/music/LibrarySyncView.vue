@@ -237,7 +237,6 @@ const idlePollMs = 30000
 let pollTimer: number | undefined
 let fastPollUntil = 0
 let disposed = false
-let skipNextQueryWatch = false
 
 function formatRunDuration(run: SyncRun): string {
   if (!run.startedAt) return ''
@@ -282,7 +281,6 @@ function handleVisibilityChange() {
 
 async function dismissTrackedRun() {
   trackedRun.value = undefined
-  skipNextQueryWatch = true
   const nextQuery = { ...route.query }
   delete nextQuery.run
   await router.replace({ query: nextQuery })
@@ -321,7 +319,6 @@ async function load(target = page.value, options: { silent?: boolean } = {}) {
           if (isAxiosError(runErr) && runErr.response?.status === 404) {
             trackedRun.value = undefined
             error.value = '指定的同步任务不存在或已清理。'
-            skipNextQueryWatch = true
             const nextQuery = { ...route.query }
             delete nextQuery.run
             void router.replace({ query: nextQuery })
@@ -397,7 +394,6 @@ async function trackRun(id: string) {
   const existing = runs.value.find((item) => item.id === id)
   if (existing) {
     trackedRun.value = existing
-    skipNextQueryWatch = true
     await router.replace({ query: { ...route.query, run: id } })
     return
   }
@@ -411,7 +407,6 @@ async function sync(overwriteMetadata: boolean, confirmMissing = false, fullResc
     page.value = 1
     fastPollUntil = Date.now() + 15000
     trackedRun.value = result.data
-    skipNextQueryWatch = true
     await router.replace({ query: { ...route.query, run: result.data.id } })
     ElMessage.success('已提交同步任务')
     if (!disposed) await load(1, { silent: true })
@@ -426,17 +421,10 @@ async function sync(overwriteMetadata: boolean, confirmMissing = false, fullResc
 }
 
 watch(trackedRunId, (nextId) => {
-  if (disposed) return
-  if (skipNextQueryWatch) {
-    skipNextQueryWatch = false
-    return
-  }
-  if (!nextId) {
-    trackedRun.value = undefined
-    return
-  }
+  // Already shown, or already cleared, by the code that changed the address.
+  if (disposed || nextId === trackedRun.value?.id) return
   trackedRun.value = undefined
-  void load(page.value, { silent: true })
+  if (nextId) void load(page.value, { silent: true })
 })
 
 onMounted(() => {

@@ -1,8 +1,10 @@
 # Follow 家庭音乐服务部署指南
 
+> **当前处于开发阶段**：每次部署都从空数据库开始，版本之间不迁移数据，也不提供备份、升级或回滚流程。
+
 本文描述当前仓库的本机 Compose 边界以及上线要求：仓库不再内置 TLS 网关；网页管理后台与 API 仍必须通过运维提供的 HTTPS origin 对外服务。PostgreSQL 与 MinIO 不作为家庭网络中的独立服务暴露。
 
-> **Ubuntu 24 (`x86_64`) + 宝塔面板 / 本地跨架构预构建镜像部署与更新教程**，请直接参阅根目录文档：[docs/deployment.md](../../docs/deployment.md)（配合 `docker-compose.release.yml` 与 `scripts/build-release-images.sh`）。
+> **Ubuntu 24 (`x86_64`) + 宝塔面板 / 本地跨架构预构建镜像部署教程**，请直接参阅根目录文档：[docs/deployment.md](../../docs/deployment.md)（配合 `docker-compose.release.yml` 与 `scripts/build-release-images.sh`）。
 
 ## 1. 网络边界
 
@@ -38,7 +40,6 @@ Android Emulator Debug -- HTTP 10.0.2.2:5050 --> API
 - 一台在家庭网络中地址稳定的主机
 - 上线时使用的真实域名和公共可信 TLS 证书
 - 能转发到宿主机 `127.0.0.1:3000` 的独立 HTTPS 反向代理或负载均衡器
-- 迁移前数据库备份空间
 
 本地 Docker 健康检查使用 `http://127.0.0.1:5050`。手机、浏览器或其他电脑不得直接访问本地 HTTP 端口；上线客户端编译时的 `API_URL` 必须使用运维提供的真实 HTTPS origin。
 
@@ -68,13 +69,13 @@ MINIO_ROOT_USER=follow
 MINIO_ROOT_PASSWORD=使用随机生成的对象存储强密码
 ```
 
-Admin 与 API 共享 `internal` web 网络，Admin Nginx 只代理 `/api/*`；API、PostgreSQL 与 MinIO 共享独立的 `internal` data 网络。宿主机端口显式绑定 `127.0.0.1`，不能改成 `0.0.0.0` 作为上线捷径。若生产代理提供 `X-Forwarded-*`，只将该代理的确定地址或专用网络加入 `ForwardedHeaders` 信任列表。
+Admin 与 API 共享 `internal` web 网络，Admin Nginx 只代理 `/api/*`；API、PostgreSQL 与 MinIO 共享独立的 `internal` data 网络。宿主机端口显式绑定 `127.0.0.1`，不能改成 `0.0.0.0` 作为上线捷径。Compose 默认信任 Docker 自动分配的 `172.16.0.0/12` 与 `192.168.0.0/16`；使用其他地址池时，在 `.env` 中设置 `FOLLOW_TRUSTED_PROXY_NETWORK`。
 
 不要提交 `.env`。环境管理员密码是启动配置的权威值；修改后重启 API 会使环境管理员的数据库密码同步更新。
 
 ## 4. 部署前门禁
 
-先验证配置和构建，不触碰数据库：
+先验证配置和构建，不启动任何服务：
 
 ```bash
 docker compose config --quiet
@@ -82,54 +83,23 @@ bash scripts/verify-docker-config.sh
 docker compose build api admin minio
 ```
 
-任何一步失败都应停止，不要继续迁移。
+任何一步失败都应停止。
 
-MinIO 社区镜像仓库当前无法公开拉取，项目通过 `docker/minio/Dockerfile` 构建官方 `RELEASE.2025-10-15T17-29-55Z` 源码。源码归档校验 SHA-256，构建与运行基础镜像固定摘要，并保留上游 LICENSE/NOTICE。首次构建需要访问 GitHub、Go 模块代理和 Alpine 软件源，耗时会增加；后续复用 Docker 构建缓存。根目录、开发依赖与后端独立 Compose 使用同一构建配置，现有 MinIO 数据卷继续挂载在 `/data`。
+MinIO 社区镜像仓库当前无法公开拉取，项目通过 `docker/minio/Dockerfile` 构建官方 `RELEASE.2025-10-15T17-29-55Z` 源码。源码归档校验 SHA-256，构建与运行基础镜像固定摘要，并保留上游 LICENSE/NOTICE。首次构建需要访问 GitHub、Go 模块代理和 Alpine 软件源，耗时会增加；后续复用 Docker 构建缓存。根目录、开发依赖与后端独立 Compose 使用同一构建配置。
 
-## 5. 备份现有数据库
+## 5. 启动全新部署
 
-先启动或确认 PostgreSQL 正常：
-
-```bash
-docker compose up -d postgres
-docker compose ps postgres
-```
-
-创建自定义格式备份：
+以下命令会**永久删除**本机这套服务的账号、曲库和上传文件，然后从空数据库启动。首次部署时没有旧数据，命令相同：
 
 ```bash
-mkdir -p .local-backups
-chmod 700 .local-backups
-docker compose exec -T postgres sh -lc 'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' > .local-backups/follow-before-migration.dump
-chmod 600 .local-backups/follow-before-migration.dump
-docker run --rm -v "$PWD/.local-backups:/backups:ro" postgres:18 pg_restore --list /backups/follow-before-migration.dump
-```
-
-最后一条命令必须能列出表、数据和约束。将备份复制到 Docker 主机之外再继续。
-
-本次家庭音乐迁移会删除旧订阅功能的数据表；恢复旧版本必须使用迁移前备份，不能假设向下迁移能恢复已删除的数据。
-
-## 6. 依赖、迁移与启动
-
-按依赖顺序执行：
-
-```bash
-docker compose up -d postgres minio
-docker compose ps
-docker compose up -d api
+docker compose down --volumes --remove-orphans
+docker compose up -d --wait
 docker compose logs --tail=200 api
 ```
 
-API 启动时应用 EF Core 迁移。日志中必须没有迁移失败、数据库连接失败或 MinIO 初始化失败，然后再启动用户入口：
+API 启动时自动创建数据库结构、存储桶与管理员账号。`/health/ready` 会检查 PostgreSQL、对象存储以及音频指纹工具（只读曲库模式检查音乐目录），全部正常后管理后台才会启动。
 
-```bash
-docker compose up -d admin
-docker compose ps
-```
-
-禁止使用 `docker compose down -v`；它会删除持久化卷。
-
-## 7. 配置生产 HTTPS 入口
+## 6. 配置生产 HTTPS 入口
 
 仓库不绑定具体网关产品。生产环境必须由宿主机或基础设施提供以下能力：
 
@@ -139,9 +109,9 @@ docker compose ps
 - 只在明确配置可信代理后传递并信任 `X-Forwarded-For` / `X-Forwarded-Proto`；
 - 禁止从公网直接连接 `3000`、`5050`、PostgreSQL 或 MinIO。
 
-Release App 只接受 HTTPS，不安装或注入仓库私有 CA。证书部署、续期和回滚由选定的生产网关负责。
+Release App 只接受 HTTPS，不安装或注入仓库私有 CA。证书部署与续期由选定的生产网关负责。
 
-## 8. 验收
+## 7. 验收
 
 在服务器本机验证容器与 API：
 
@@ -170,35 +140,17 @@ curl --fail --head https://music.home.arpa/
 7. Member 不能修改其他用户的公开播放列表；列表分页连续读取时不重复、不跳项。
 8. 从家庭网络另一台机器确认 9000/9001 无法连接，MinIO Console 不可见。
 
-## 9. 日志与备份
+## 8. 日志与排查
 
 ```bash
 docker compose logs --tail=200 api
 docker compose logs --tail=200 minio
+curl http://127.0.0.1:5050/health/ready
 ```
 
-至少定期备份：
+`/health/ready` 返回 `503` 时，响应中的 `errorCode` 会指出不可用的依赖。修正后按第 5 节重新部署。
 
-- PostgreSQL 自定义格式 dump
-- MinIO 数据卷或其底层存储快照
-- 当前 `.env` 的加密副本
-- 生产 HTTPS 网关的独立配置和证书恢复方案
-
-数据库与 MinIO 必须来自同一备份时间点，否则数据库对象键与实际对象可能不一致。
-
-## 10. 回滚
-
-若 API 迁移或验收失败：
-
-```bash
-docker compose stop admin api
-```
-
-保留现场日志和当前卷，不要执行 `down -v`。推荐把 `.local-backups/follow-before-migration.dump` 恢复到一个新的临时数据库中验证，再由维护者明确决定是否替换当前数据库。回滚应用版本时，数据库必须同时恢复到与该版本兼容的迁移点。
-
-恢复后重新执行第 8 节；只有数据库、对象存储、API 与客户端契约同时通过才算回滚完成。
-
-## 11. 本地开发例外
+## 9. 本地开发例外
 
 Vite 开发服务器只使用相对 `/api`，由 `follow-admin/vite.config.ts` 代理到本机 API。Flutter Android Debug 默认通过官方 Emulator 宿主机别名直连 `http://10.0.2.2:5050`，不需要启动参数；Android 网络策略只对 Debug 的这个地址放行 HTTP。Profile、Release 和所有非本地 origin 仍强制 HTTPS。
 

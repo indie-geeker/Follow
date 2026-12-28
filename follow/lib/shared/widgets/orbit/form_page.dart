@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/router/mobile_navigation.dart';
@@ -24,6 +26,7 @@ class FormPage extends StatelessWidget {
     this.banner,
     this.onBack,
     this.busy = false,
+    this.fill = false,
   });
 
   final String title;
@@ -40,6 +43,10 @@ class FormPage extends StatelessWidget {
 
   /// Keeps the page open while something is on its way to the server.
   final bool busy;
+
+  /// Spreads [children] over the height of the page, so that a loading, empty
+  /// or failed state between the first and the last line stands in the middle.
+  final bool fill;
 
   @override
   Widget build(BuildContext context) {
@@ -60,43 +67,52 @@ class FormPage extends StatelessWidget {
             children: [
               FormPageHeader(title: title),
               Expanded(
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.only(
-                    bottom: MediaQuery.paddingOf(context).bottom + 24,
-                  ),
-                  child: Column(
-                    children: [
-                      ?banner,
-                      Container(
-                        constraints: const BoxConstraints(
-                          maxWidth: 520 + recordShelfPadding * 2,
-                        ),
-                        padding: EdgeInsets.fromLTRB(
-                          recordShelfPadding,
-                          banner == null ? 10 : 24,
-                          recordShelfPadding,
-                          0,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (hint case final hint?) ...[
-                              Text(
-                                hint,
-                                style: textTheme.bodyLarge?.copyWith(
-                                  fontSize: 17,
-                                  height: 24 / 17,
-                                  color: tokens.textSecondary,
-                                ),
-                              ),
-                              const SizedBox(height: 20),
-                            ],
-                            ...children,
-                          ],
-                        ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final bottom = MediaQuery.paddingOf(context).bottom + 24;
+                    return SingleChildScrollView(
+                      padding: EdgeInsets.only(bottom: bottom),
+                      child: Column(
+                        children: [
+                          ?banner,
+                          Container(
+                            constraints: BoxConstraints(
+                              maxWidth: 520 + recordShelfPadding * 2,
+                              minHeight: fill
+                                  ? math.max(0, constraints.maxHeight - bottom)
+                                  : 0,
+                            ),
+                            padding: EdgeInsets.fromLTRB(
+                              recordShelfPadding,
+                              banner == null ? 10 : 24,
+                              recordShelfPadding,
+                              0,
+                            ),
+                            child: Column(
+                              mainAxisAlignment: fill
+                                  ? MainAxisAlignment.spaceBetween
+                                  : MainAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (hint case final hint?) ...[
+                                  Text(
+                                    hint,
+                                    style: textTheme.bodyLarge?.copyWith(
+                                      fontSize: 17,
+                                      height: 24 / 17,
+                                      color: tokens.textSecondary,
+                                    ),
+                                  ),
+                                  if (!fill) const SizedBox(height: 20),
+                                ],
+                                ...children,
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ),
             ],

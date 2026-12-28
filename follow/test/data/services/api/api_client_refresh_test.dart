@@ -142,44 +142,42 @@ void main() {
     expect(unauthorizedCalls, 1);
   });
 
-  for (final refreshStatus in [400, 401, 409]) {
-    test(
-      'refresh $refreshStatus clears rejected tokens and expires session',
-      () async {
-        final tokenStore = _MemoryTokenStore(
-          const AuthTokenPair(
-            accessToken: 'expired-access-token',
-            refreshToken: 'rejected-refresh-token',
-          ),
-        );
-        final adapter = _FailingRefreshAdapter(refreshStatus);
-        var unauthorizedCalls = 0;
-        final refreshClient = Dio(BaseOptions(baseUrl: 'https://music.home'))
-          ..httpClientAdapter = adapter;
-        final requestClient = Dio(BaseOptions(baseUrl: 'https://music.home'))
-          ..httpClientAdapter = adapter;
-        requestClient.interceptors.add(
-          AuthInterceptor(
-            tokenStore: tokenStore,
-            refreshClient: refreshClient,
-            requestClient: requestClient,
-            onUnauthorized: () => unauthorizedCalls++,
-          ),
-        );
+  test(
+    'refresh 401 clears rejected tokens and expires session',
+    () async {
+      final tokenStore = _MemoryTokenStore(
+        const AuthTokenPair(
+          accessToken: 'expired-access-token',
+          refreshToken: 'rejected-refresh-token',
+        ),
+      );
+      final adapter = _FailingRefreshAdapter(401);
+      var unauthorizedCalls = 0;
+      final refreshClient = Dio(BaseOptions(baseUrl: 'https://music.home'))
+        ..httpClientAdapter = adapter;
+      final requestClient = Dio(BaseOptions(baseUrl: 'https://music.home'))
+        ..httpClientAdapter = adapter;
+      requestClient.interceptors.add(
+        AuthInterceptor(
+          tokenStore: tokenStore,
+          refreshClient: refreshClient,
+          requestClient: requestClient,
+          onUnauthorized: () => unauthorizedCalls++,
+        ),
+      );
 
-        await expectLater(
-          requestClient.get<void>('/protected'),
-          throwsA(isA<DioException>()),
-        );
+      await expectLater(
+        requestClient.get<void>('/protected'),
+        throwsA(isA<DioException>()),
+      );
 
-        expect(await tokenStore.readTokens(), isNull);
-        expect(unauthorizedCalls, 1);
-      },
-    );
-  }
+      expect(await tokenStore.readTokens(), isNull);
+      expect(unauthorizedCalls, 1);
+    },
+  );
 
-  for (final refreshStatus in [null, 503]) {
-    test('transient refresh failure retains secure tokens', () async {
+  for (final refreshStatus in [null, 400, 409, 503]) {
+    test('refresh failure $refreshStatus retains secure tokens', () async {
       final originalTokens = const AuthTokenPair(
         accessToken: 'expired-access-token',
         refreshToken: 'refresh-token',

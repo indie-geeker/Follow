@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Keep in sync with FollowThemeTokens.background. -->
-    <color name="app_background">#FF090D18</color>
+    <color name="app_background">#FF08262E</color>
 </resources>

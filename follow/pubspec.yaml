@@ -46,7 +46,6 @@ dependencies:
   # UI
   cached_network_image: ^4.1.2
   flutter_cache_manager: ^3.4.1
-  shimmer: ^4.0.0
   flutter_svg: ^2.0.15
   just_audio_media_kit: ^2.1.0
   media_kit_libs_windows_audio: ^1.0.9

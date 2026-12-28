@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:follow/data/models/lyric_line.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/lyrics/interactive_lyrics_view.dart';
 import 'package:follow/shared/widgets/lyrics/lyrics_failure_view.dart';
 import 'package:follow/shared/widgets/lyrics/timed_lyric_text.dart';
@@ -1937,7 +1937,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.byType(AppContentSkeleton), findsOneWidget);
+    expect(find.byType(AppLoadingView), findsOneWidget);
     expect(find.byKey(lyricsCenterPlayKey), findsNothing);
 
     lyricsNotifier.value = const AsyncData([]);

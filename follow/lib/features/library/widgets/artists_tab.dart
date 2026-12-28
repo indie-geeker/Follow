@@ -8,7 +8,7 @@ import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/artist_provider.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
@@ -23,20 +23,12 @@ class ArtistsTab extends ConsumerWidget {
     return artistsAsync.when(
       data: (artists) {
         if (artists.isEmpty) {
-          return RefreshIndicator(
+          return RefreshableState(
             onRefresh: () => ref.read(artistsProvider.notifier).refresh(),
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  child: AppStateView(
-                    kind: AppStateKind.emptyLibrary,
-                    title: l10n.get('noArtists'),
-                    description: l10n.get('noArtistsDesc'),
-                  ),
-                ),
-              ),
+            child: AppStateView(
+              kind: AppStateKind.emptyLibrary,
+              title: l10n.get('noArtists'),
+              description: l10n.get('noArtistsDesc'),
             ),
           );
         }
@@ -59,10 +51,7 @@ class ArtistsTab extends ConsumerWidget {
           ),
         );
       },
-      loading: () => const Padding(
-        padding: EdgeInsets.all(16),
-        child: AppContentSkeleton(),
-      ),
+      loading: () => const AppLoadingView(),
       error: (error, stack) => AppStateView(
         kind: AppStateKind.failure,
         title: l10n.get('artistsLoadFailed'),

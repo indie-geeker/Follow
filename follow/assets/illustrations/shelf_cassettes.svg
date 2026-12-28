@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -96 66 96">
+  <g transform="translate(0 0)">
+  <rect x="0" y="-24" width="66" height="22" rx="3" fill="#804F9C"/>
+  <rect x="8" y="-20" width="50" height="14" rx="2" fill="#F1D9A6"/>
+  <circle cx="22" cy="-13" r="4" fill="#08262E"/>
+  <circle cx="44" cy="-13" r="4" fill="#08262E"/>
+  <rect x="27" y="-15" width="12" height="4" fill="#08262E" fill-opacity=".45"/>
+  </g>
+  <g transform="translate(0 -24)">
+  <rect x="0" y="-24" width="66" height="22" rx="3" fill="#E07A4E"/>
+  <rect x="8" y="-20" width="50" height="14" rx="2" fill="#F6F2E6"/>
+  <circle cx="22" cy="-13" r="4" fill="#08262E"/>
+  <circle cx="44" cy="-13" r="4" fill="#08262E"/>
+  <rect x="27" y="-15" width="12" height="4" fill="#08262E" fill-opacity=".45"/>
+  </g>
+  <g transform="translate(0 -48)">
+  <rect x="0" y="-24" width="66" height="22" rx="3" fill="#3F8571"/>
+  <rect x="8" y="-20" width="50" height="14" rx="2" fill="#F2D14E"/>
+  <circle cx="22" cy="-13" r="4" fill="#08262E"/>
+  <circle cx="44" cy="-13" r="4" fill="#08262E"/>
+  <rect x="27" y="-15" width="12" height="4" fill="#08262E" fill-opacity=".45"/>
+  </g>
+  <g transform="translate(0 -72)">
+  <rect x="0" y="-24" width="66" height="22" rx="3" fill="#A83C60"/>
+  <rect x="8" y="-20" width="50" height="14" rx="2" fill="#F3C9D3"/>
+  <circle cx="22" cy="-13" r="4" fill="#08262E"/>
+  <circle cx="44" cy="-13" r="4" fill="#08262E"/>
+  <rect x="27" y="-15" width="12" height="4" fill="#08262E" fill-opacity=".45"/>
+  </g>
+</svg>

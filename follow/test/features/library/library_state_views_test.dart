@@ -16,7 +16,7 @@ import 'package:follow/features/library/artist_detail_page.dart';
 import 'package:follow/features/library/library_page.dart';
 import 'package:follow/features/library/widgets/albums_tab.dart';
 import 'package:follow/features/library/widgets/artists_tab.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
@@ -29,7 +29,7 @@ void main() {
 
       final pending = Completer<List<Track>>();
       await _pumpLibrary(tester, _FakeTracks(() => pending.future));
-      expect(find.byType(AppContentSkeleton), findsOneWidget);
+      expect(find.byType(AppLoadingView), findsOneWidget);
 
       final failed = _FakeTracks(() async => throw StateError('offline'));
       await _pumpLibrary(tester, failed);

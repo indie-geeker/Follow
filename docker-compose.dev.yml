@@ -2,7 +2,7 @@ name: follow-dev
 
 services:
   postgres:
-    image: postgres:18@sha256:5773fe724c49c42a7a9ca70202e11e1dff21fb7235b335a73f39297d200b73a2
+    image: postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     ports:
       - "127.0.0.1:5432:5432"
     environment:

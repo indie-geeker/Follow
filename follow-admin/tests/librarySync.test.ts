@@ -42,3 +42,9 @@ test('links into the track list apply their filters to the first request', () =>
   const tracks = readSource('views/music/TracksView.vue')
   assert.match(tracks, /applyRouteQueryFilters\(\)\n(?:\s*\/\/.*\n)?\s*void trackBrowser\.search\(\)/)
 })
+
+test('the followed sync run is compared with the address instead of skipping one change', () => {
+  const sync = readSource('views/music/LibrarySyncView.vue')
+  assert.doesNotMatch(sync, /skipNextQueryWatch/)
+  assert.match(sync, /nextId === trackedRun\.value\?\.id\) return/)
+})

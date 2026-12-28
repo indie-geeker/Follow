@@ -151,12 +151,8 @@ class AuthRepository {
   }
 }
 
-bool _isAuthenticationRejection(DioException error) {
-  return switch (error.response?.statusCode) {
-    400 || 401 || 409 => true,
-    _ => false,
-  };
-}
+bool _isAuthenticationRejection(DioException error) =>
+    error.response?.statusCode == 401;
 
 AccountDeletionFailure _mapAccountDeletionFailure(DioException error) {
   final data = error.response?.data;

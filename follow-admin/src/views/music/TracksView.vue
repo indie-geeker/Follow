@@ -722,7 +722,8 @@ async function handleAssetUpdated() {
     currentTrack.value = {
       ...currentTrack.value,
       coverUrl: updatedCoverUrl,
-      lyricsUrl: editForm.lyricsUrl || null
+      lyricsUrl: editForm.lyricsUrl || null,
+      lyricsInstrumental: editForm.lyricsInstrumental
     }
   }
   await loadTracks()

@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useCapabilitiesStore } from '@/stores/capabilities'
+import { safeRedirect } from '@/utils/redirect'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -10,6 +11,12 @@ const router = createRouter({
       name: 'Login',
       component: () => import('@/views/auth/LoginView.vue'),
       meta: { requiresAuth: false, title: '登录' }
+    },
+    {
+      path: '/unavailable',
+      name: 'ServerUnavailable',
+      component: () => import('@/views/ServerUnavailableView.vue'),
+      meta: { requiresAuth: false, title: '无法连接服务器' }
     },
     {
       path: '/',
@@ -108,8 +115,15 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   const authStore = useAuthStore()
 
-  if (!authStore.isRestored) {
+  if (!authStore.isRestored && !authStore.restoreError) {
     await authStore.restoreSession()
+  }
+
+  if (!authStore.isRestored && to.meta.requiresAuth) {
+    return { name: 'ServerUnavailable', query: { redirect: to.fullPath } }
+  }
+  if (authStore.isRestored && to.name === 'ServerUnavailable') {
+    return safeRedirect(to.query.redirect)
   }
 
   if (to.meta.requiresAuth && !authStore.isAuthenticated) {

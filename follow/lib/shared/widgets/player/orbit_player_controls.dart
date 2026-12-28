@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
+import 'package:follow/shared/widgets/lyrics/lyrics_peek.dart';
 import 'package:follow/shared/widgets/player/player_control_button.dart';
 import 'package:follow/shared/widgets/player/player_mode_control.dart';
 
@@ -10,7 +11,7 @@ const playerPlayButtonKey = ValueKey('player-primary-control');
 const playerLyricsToggleKey = ValueKey('player-visual-mode-toggle');
 
 /// Playback buttons along the top of a wide circle that rises from the bottom
-/// of the screen, with the lyrics switch below them.
+/// of the screen, with the line being sung below them; it opens the lyrics.
 class OrbitPlayerControls extends StatelessWidget {
   const OrbitPlayerControls({
     super.key,
@@ -40,6 +41,7 @@ class OrbitPlayerControls extends StatelessWidget {
   static const height = 136.0;
   static const _maxWidth = 480.0;
   static const _sideButton = 56.0;
+  static const _lyricsInset = 32.0;
 
   @override
   Widget build(BuildContext context) {
@@ -160,32 +162,38 @@ class OrbitPlayerControls extends StatelessWidget {
                   ),
                 ),
                 Positioned(
-                  left: 0,
-                  right: 0,
+                  left: (fullWidth - width) / 2 + _lyricsInset,
+                  right: (fullWidth - width) / 2 + _lyricsInset,
                   bottom: 0,
                   height: 48,
-                  child: Center(
-                    child: Semantics(
-                      container: true,
-                      selected: showingLyrics,
-                      child: TextButton(
-                        key: playerLyricsToggleKey,
-                        onPressed: onToggleLyrics,
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size(100, 48),
-                          foregroundColor: showingLyrics
-                              ? tokens.brandPrimary
-                              : tokens.textSecondary,
-                          textStyle: Theme.of(context).textTheme.titleMedium
-                              ?.copyWith(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w500,
+                  // With the lyrics open above, their lines are not repeated.
+                  child: showingLyrics
+                      ? Center(
+                          child: Semantics(
+                            container: true,
+                            selected: true,
+                            child: TextButton(
+                              key: playerLyricsToggleKey,
+                              onPressed: onToggleLyrics,
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(100, 48),
+                                foregroundColor: tokens.brandPrimary,
+                                textStyle: Theme.of(context)
+                                    .textTheme
+                                    .titleMedium
+                                    ?.copyWith(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w500,
+                                    ),
                               ),
+                              child: Text(l10n.get('lyrics'), maxLines: 1),
+                            ),
+                          ),
+                        )
+                      : LyricsPeek(
+                          key: playerLyricsToggleKey,
+                          onTap: onToggleLyrics,
                         ),
-                        child: Text(l10n.get('lyrics'), maxLines: 1),
-                      ),
-                    ),
-                  ),
                 ),
               ],
             ),

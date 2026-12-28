@@ -464,9 +464,9 @@ class AuthInterceptor extends Interceptor {
   }
 }
 
-bool _isAuthenticationRejection(int? statusCode) {
-  return statusCode == 400 || statusCode == 401 || statusCode == 409;
-}
+/// Only 401 says that the session is over. A 409 means that another request
+/// refreshed it at the same moment, and a 400 can come from a proxy.
+bool _isAuthenticationRejection(int? statusCode) => statusCode == 401;
 
 class SameOriginRequestInterceptor extends Interceptor {
   SameOriginRequestInterceptor(this.allowedOrigin);

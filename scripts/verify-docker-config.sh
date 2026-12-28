@@ -253,9 +253,9 @@ assert_compose \
   '((.services.admin.build.args // {}) | has("VITE_API_URL")) | not' \
   'admin must not embed a browser-visible API origin at build time'
 
-if ! search_q '^FROM mcr\.microsoft\.com/dotnet/sdk:10\.0\.401@sha256:[0-9a-f]{64} AS build$' follow-server/Dockerfile ||
-  ! search_q '^FROM mcr\.microsoft\.com/dotnet/aspnet:10\.0\.12@sha256:[0-9a-f]{64} AS final$' follow-server/Dockerfile ||
-  ! search_q '^FROM node:24\.21\.0-alpine@sha256:[0-9a-f]{64} AS builder$' follow-admin/Dockerfile ||
+if ! search_q '^FROM mcr\.microsoft\.com/dotnet/sdk:10\.0\.405@sha256:[0-9a-f]{64} AS build$' follow-server/Dockerfile ||
+  ! search_q '^FROM mcr\.microsoft\.com/dotnet/aspnet:10\.0\.16@sha256:[0-9a-f]{64} AS final$' follow-server/Dockerfile ||
+  ! search_q '^FROM node:24\.24\.0-alpine@sha256:[0-9a-f]{64} AS builder$' follow-admin/Dockerfile ||
   ! search_q '^FROM nginx:alpine@sha256:[0-9a-f]{64} AS production$' follow-admin/Dockerfile; then
   echo 'Docker config check failed: build/runtime base images must use stable versions pinned by digest' >&2
   exit 1

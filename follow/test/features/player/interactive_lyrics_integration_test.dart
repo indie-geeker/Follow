@@ -14,7 +14,7 @@ import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/features/player/lyrics_overlay.dart';
 import 'package:follow/shared/widgets/lyrics/interactive_lyrics_view.dart';
 import 'package:follow/shared/widgets/lyrics/lyrics_failure_view.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/player_progress_bar.dart';
 import 'package:follow/shared/widgets/player/player_aurora_background.dart';
 import 'package:follow/shared/widgets/track_cover_image.dart';
@@ -359,7 +359,7 @@ void main() {
       lyrics: const AsyncLoading<List<LyricLine>>(),
     );
 
-    expect(find.byType(AppContentSkeleton), findsOneWidget);
+    expect(find.byType(AppLoadingView), findsOneWidget);
     expect(find.byKey(lyricsCenterPlayKey), findsNothing);
   });
 

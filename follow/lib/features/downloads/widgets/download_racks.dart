@@ -6,6 +6,7 @@ import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/download_provider.dart';
 import 'package:follow/features/downloads/downloads_page.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/orbit/collection_rack.dart';
 import 'package:follow/shared/widgets/orbit/orbit_tab_page.dart';
 import 'package:follow/shared/widgets/orbit/pill_buttons.dart';
@@ -53,9 +54,15 @@ class _Downloading extends ConsumerWidget {
         if (task.status != TaskStatus.complete) task,
     ];
     if (tasks.isEmpty) {
-      return ShelfMessage(
-        title: l10n.get('noDownloadTasks'),
-        text: l10n.get('noDownloadTasksDesc'),
+      return SafeArea(
+        top: false,
+        child: AppStateView(
+          kind: AppStateKind.emptyDownloads,
+          title: l10n.get('noDownloadTasks'),
+          description: l10n.get('noDownloadTasksDesc'),
+          actionLabel: l10n.get('browseLibrary'),
+          onAction: () => openLibraryTab(context),
+        ),
       );
     }
     return ListView.builder(
@@ -254,6 +261,30 @@ class _DownloadedState extends ConsumerState<_Downloaded> {
     void play(int index) =>
         playDownloads(context, ref, tracks, startIndex: index);
 
+    if (!downloaded.hasValue && !downloaded.hasError) {
+      return const SafeArea(top: false, child: AppLoadingView());
+    }
+    if (tracks.isEmpty) {
+      return RefreshableState(
+        onRefresh: _refresh,
+        child: downloaded.hasError
+            ? AppStateView(
+                kind: AppStateKind.failure,
+                title: l10n.get('downloadsLoadFailed'),
+                description: l10n.get('downloadsLoadFailedDesc'),
+                actionLabel: l10n.get('retry'),
+                onAction: _refresh,
+              )
+            : AppStateView(
+                kind: AppStateKind.emptyDownloads,
+                title: l10n.get('noDownloadedMusic'),
+                description: l10n.get('noDownloadedMusicDesc'),
+                actionLabel: l10n.get('browseLibrary'),
+                onAction: () => openLibraryTab(context),
+              ),
+      );
+    }
+
     return ShelfBody(
       key: _body,
       onRefresh: _refresh,
@@ -267,28 +298,7 @@ class _DownloadedState extends ConsumerState<_Downloaded> {
         onPlay: play,
         onOptions: (index) => showSongOptions(context, tracks[index]),
       ),
-      heading: tracks.isEmpty
-          ? null
-          : PlayAllRow(count: tracks.length, onPlay: () => play(0)),
-      loading: !downloaded.hasValue,
-      message: downloaded.hasError && tracks.isEmpty
-          ? SafeArea(
-              top: false,
-              child: AppStateView(
-                kind: AppStateKind.failure,
-                title: l10n.get('downloadsLoadFailed'),
-                description: l10n.get('downloadsLoadFailedDesc'),
-                actionLabel: l10n.get('retry'),
-                onAction: _refresh,
-                illustrationSize: 120,
-              ),
-            )
-          : downloaded.hasValue && tracks.isEmpty
-          ? ShelfMessage(
-              title: l10n.get('noDownloadedMusic'),
-              text: l10n.get('noDownloadedMusicDesc'),
-            )
-          : null,
+      heading: PlayAllRow(count: tracks.length, onPlay: () => play(0)),
       slivers: [
         SliverFixedExtentList.builder(
           itemExtent: rowHeight,

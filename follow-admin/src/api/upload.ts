@@ -11,10 +11,12 @@ const UPLOAD_TIMEOUT_MS = 660_000
 
 function appendUploadData(formData: FormData, data: UploadRequestOptions['data']): void {
   for (const [key, value] of Object.entries(data)) {
-    if (Array.isArray(value)) {
+    if (!Array.isArray(value)) {
+      formData.append(key, value)
+    } else if (value[0] instanceof Blob) {
       formData.append(key, value[0], value[1])
     } else {
-      formData.append(key, value)
+      for (const item of value) formData.append(key, item)
     }
   }
 }

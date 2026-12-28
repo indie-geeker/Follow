@@ -281,6 +281,32 @@ void main() {
     expect(find.byType(QueuePage), findsNothing);
   });
 
+  testWidgets('a short pull lets the sheet rise again', (tester) async {
+    await _pump(tester);
+    final heading = find.text('Queue 30');
+    final top = tester.getTopLeft(heading).dy;
+    final gesture = await tester.startGesture(tester.getCenter(heading));
+    await gesture.moveBy(const Offset(0, 30));
+    await gesture.moveBy(const Offset(0, 50));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.getTopLeft(heading).dy, greaterThan(top + 40));
+    await gesture.up();
+    await _wait(tester);
+    expect(tester.getTopLeft(heading).dy, moreOrLessEquals(top));
+  });
+
+  testWidgets('a tap beside the record closes it, one on the sheet does not', (
+    tester,
+  ) async {
+    await _pump(tester);
+    await tester.tapAt(const Offset(195, 268));
+    await _wait(tester);
+    expect(find.byType(QueuePage), findsOneWidget);
+    await tester.tapAt(const Offset(370, 130));
+    await _wait(tester);
+    expect(find.byType(QueuePage), findsNothing);
+  });
+
   testWidgets('reads the page as buttons with their songs', (tester) async {
     final handle = tester.ensureSemantics();
     await _pump(tester);
@@ -291,9 +317,9 @@ void main() {
     expect(
       labels,
       containsAllInOrder([
-        'Clear',
         'Queue 30',
         'Play Mode: Sequential',
+        'Clear',
         'Play Song 0, Ines Varga, 3:00',
         'Playing: Song 1, Ines Varga, 3:00',
       ]),

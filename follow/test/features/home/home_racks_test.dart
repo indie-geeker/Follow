@@ -15,16 +15,12 @@ import 'package:follow/data/providers/history_provider.dart';
 import 'package:follow/data/providers/playlist_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/features/home/widgets/home_racks.dart';
+import 'package:follow/features/home/widgets/listening_shelf.dart';
 import 'package:follow/shared/widgets/create_playlist_dialog.dart';
 import 'package:follow/shared/widgets/orbit/now_playing_ring.dart';
 import 'package:follow/shared/widgets/orbit/record_rack.dart';
+import 'package:follow/shared/widgets/orbit/record_shelf.dart';
 
-const _user = User(
-  id: 'u',
-  username: 'Jo',
-  email: 'jo@example.test',
-  role: 'User',
-);
 const _songs = [
   Track(id: 'a', title: 'Salt on the Window'),
   Track(id: 'b', title: 'Kite Weather'),
@@ -47,6 +43,7 @@ Future<void> _pump(
   Future<List<Playlist>> Function()? playlists,
   FutureOr<PlaylistDetail> Function(String id)? detail,
   Track? current,
+  String username = 'Jo',
   Size size = const Size(390, 844),
   double textScale = 1,
   ThemeData? theme,
@@ -59,7 +56,14 @@ Future<void> _pump(
       key: UniqueKey(),
       retry: (_, _) => null,
       overrides: [
-        currentUserProvider.overrideWithValue(_user),
+        currentUserProvider.overrideWithValue(
+          User(
+            id: 'u',
+            username: username,
+            email: 'jo@example.test',
+            role: 'User',
+          ),
+        ),
         currentTrackProvider.overrideWithValue(current),
         playerPositionProvider.overrideWithValue(
           const AsyncData(Duration(seconds: 30)),
@@ -168,7 +172,12 @@ void main() {
   testWidgets('empty shelves explain themselves and offer the library', (
     tester,
   ) async {
-    await _pump(tester, history: () => const [], favorites: () => const []);
+    await _pump(
+      tester,
+      size: const Size(390, 1000),
+      history: () => const [],
+      favorites: () => const [],
+    );
     expect(
       find.text('Pick a song from your library to start playing'),
       findsOneWidget,
@@ -178,6 +187,56 @@ void main() {
       find.text('Browse your library and add songs you love'),
       findsOneWidget,
     );
+    expect(find.text('Search Songs'), findsOneWidget);
+    // The bookshelf stays, with a box in the middle of every shelf.
+    expect(find.byType(RecordShelf), findsNWidgets(3));
+    expect(find.byType(ListeningShelf), findsNWidgets(3));
+    for (final text in [
+      'Pick a song from your library to start playing',
+      'Browse Library',
+      'Put songs together in a list of your own',
+    ]) {
+      expect(tester.getCenter(find.text(text)).dx, moreOrLessEquals(195));
+    }
+    await tester.tap(find.text('New Playlist'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CreatePlaylistDialog), findsOneWidget);
+  });
+
+  testWidgets('an empty shelf is as tall as one with records', (tester) async {
+    // The letters of the test font are about twice as wide as real ones.
+    await _pump(tester, textScale: 0.6);
+    final loaded = tester.getTopLeft(find.text('Playlists')).dy;
+    await _pump(tester, textScale: 0.6, favorites: () => const []);
+    expect(
+      tester.getTopLeft(find.text('Playlists')).dy,
+      moreOrLessEquals(loaded, epsilon: 4),
+    );
+  });
+
+  testWidgets('an empty playlist only offers songs to those who may add them', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      size: const Size(390, 1200),
+      playlists: () async => const [
+        Playlist(id: 'p1', name: 'Mine', canEdit: true),
+        Playlist(id: 'p2', name: 'Theirs', canEdit: false, ownerName: 'Ada'),
+      ],
+      detail: (id) => PlaylistDetail(id: id, name: id),
+    );
+    expect(find.byType(ListeningShelf), findsNWidgets(2));
+    expect(find.text('Browse Library'), findsOneWidget);
+    expect(find.textContaining('Ada'), findsOneWidget);
+  });
+
+  testWidgets('a long name moves below the greeting', (tester) async {
+    const name = 'someone_with_a_long_name';
+    await _pump(tester, size: const Size(320, 700), username: name);
+    expect(find.text(name), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp(', $name\$')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('loading shelves are as tall as loaded ones', (tester) async {
@@ -197,7 +256,11 @@ void main() {
       size: const Size(390, 1200),
       playlists: () async => throw StateError('offline'),
     );
-    expect(find.text('Failed to load playlists, tap to retry'), findsOneWidget);
+    expect(
+      find.text('Failed to load playlists. Please try again.'),
+      findsOneWidget,
+    );
+    expect(find.text('Retry'), findsOneWidget);
     await tester.tap(find.text('New Playlist'));
     await tester.pumpAndSettle();
     expect(find.byType(CreatePlaylistDialog), findsOneWidget);

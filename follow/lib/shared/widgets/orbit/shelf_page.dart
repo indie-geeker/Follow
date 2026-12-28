@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/orbit/orbit_header_actions.dart';
 import 'package:follow/shared/widgets/orbit/record_shelf.dart';
 
@@ -170,20 +170,20 @@ class ShelfBodyState extends State<ShelfBody> {
             if (!_shelfStays) SliverToBoxAdapter(child: head),
             if (message != null)
               _shelfStays
-                  ? SliverFillRemaining(child: message)
+                  ? SliverFillRemaining(
+                      child: SafeArea(top: false, child: message),
+                    )
                   : SliverToBoxAdapter(child: message)
             else if (widget.loading)
-              const SliverPadding(
-                padding: EdgeInsets.all(recordShelfPadding),
-                sliver: SliverToBoxAdapter(
-                  child: AppContentSkeleton(itemHeight: 46),
-                ),
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: SafeArea(top: false, child: AppLoadingView()),
               )
             else
               ...widget.slivers,
             SliverPadding(
               padding: EdgeInsets.only(
-                bottom: message == null || !_shelfStays
+                bottom: message == null && !widget.loading || !_shelfStays
                     ? MediaQuery.paddingOf(context).bottom + 24
                     : 0,
               ),
@@ -203,45 +203,6 @@ class ShelfBodyState extends State<ShelfBody> {
               )
             : songs;
       },
-    );
-  }
-}
-
-/// Says why there are no songs, in the place where they would be.
-class ShelfMessage extends StatelessWidget {
-  const ShelfMessage({super.key, required this.title, required this.text});
-
-  final String title;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(
-        horizontal: recordShelfPadding,
-        vertical: 26,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: textTheme.headlineSmall?.copyWith(
-              fontSize: 24,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            text,
-            style: textTheme.bodyLarge?.copyWith(
-              fontSize: 17,
-              color: context.followTokens.textSecondary,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

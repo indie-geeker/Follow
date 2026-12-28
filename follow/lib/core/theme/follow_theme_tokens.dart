@@ -97,38 +97,38 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
   final Duration motionPalette;
 
   static const light = FollowThemeTokens(
-    background: Color(0xFFF7F6FC),
-    surface: Color(0xFFFFFBFF),
-    surfaceElevated: Color(0xFFECEAF4),
-    textPrimary: Color(0xFF181720),
-    textSecondary: Color(0xFF5C5968),
-    brandPrimary: Color(0xFF5B46F0),
+    background: Color(0xFFEDF4F3),
+    surface: Color(0xFFFBFDFC),
+    surfaceElevated: Color(0xFFDFEAEA),
+    textPrimary: Color(0xFF08262E),
+    textSecondary: Color(0xFF45616A),
+    brandPrimary: Color(0xFFBA4122),
     onBrandPrimary: Color(0xFFFFFFFF),
-    brandSecondary: Color(0xFFB62D71),
-    auroraCyan: Color(0xFF2A8EAF),
+    brandSecondary: Color(0xFFA35A12),
+    auroraCyan: Color(0xFF2F7F8C),
     success: Color(0xFF18794E),
     warning: Color(0xFF9A6700),
-    error: Color(0xFFB3261E),
+    error: Color(0xFFA3123F),
     info: Color(0xFF276EF1),
-    offline: Color(0xFF6F6D78),
-    outline: Color(0xFFD3CFE2),
-    plank: Color(0xFFD9D4EA),
-    plankEdge: Color(0xFFB4ABD6),
-    plankLip: Color(0xFFC1B9DC),
-    vinyl: Color(0xFF181720),
+    offline: Color(0xFF5A7078),
+    outline: Color(0xFFC3D5D6),
+    plank: Color(0xFFBAD0D2),
+    plankEdge: Color(0xFF7BA1A7),
+    plankLip: Color(0xFF9DBABE),
+    vinyl: Color(0xFF08262E),
     glassLight: GlassSpec(
       blurSigma: 14,
-      fill: Color(0xD9FFFBFF),
+      fill: Color(0xD9FBFDFC),
       border: Color(0xA6FFFFFF),
     ),
     glassStandard: GlassSpec(
       blurSigma: 20,
-      fill: Color(0xCCFFFBFF),
+      fill: Color(0xCCFBFDFC),
       border: Color(0xB8FFFFFF),
     ),
     glassStrong: GlassSpec(
       blurSigma: 26,
-      fill: Color(0xE0FFFBFF),
+      fill: Color(0xE0FBFDFC),
       border: Color(0xCCFFFFFF),
     ),
   );
@@ -145,10 +145,10 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
     auroraCyan: Color(0xFF5B94A0),
     success: Color(0xFF5FD3A2),
     warning: Color(0xFFF5C451),
-    error: Color(0xFFFFB4AB),
+    error: Color(0xFFFFA3B5),
     info: Color(0xFF8BB8FF),
     offline: Color(0xFF9DB3B6),
-    outline: Color(0xFF25505A),
+    outline: Color(0xFF2C5A65),
     plank: Color(0xFF245662),
     plankEdge: Color(0xFF5B94A0),
     plankLip: Color(0xFF0F3640),
@@ -196,6 +196,14 @@ class FollowThemeTokens extends ThemeExtension<FollowThemeTokens> {
     Color(0xFF8DB26A),
     Color(0xFFF47B20),
     Color(0xFFF1D9A6),
+  ];
+
+  /// The storage boxes on Home's empty shelves, the same in both themes. Text
+  /// on them is [spinePaper].
+  static const shelfBoxes = <Color>[
+    Color(0xFF2F6683),
+    Color(0xFF96365A),
+    Color(0xFF6D4590),
   ];
   static const spineInk = Color(0xFF08262E);
   static const spinePaper = Color(0xFFFFFFFF);

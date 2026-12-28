@@ -152,9 +152,12 @@ public static class PlaylistEndpoints
         var userId = GetUserId(user);
         if (userId == null) return Results.Unauthorized();
 
+        if (request.TrackIds == null)
+            return Results.BadRequest(ApiResponse.Error(400, "trackIds 不能为空"));
+
         var success = await playlistService.ReorderTracksAsync(id, userId.Value, request.TrackIds);
         return success ? Results.Ok() : Results.NotFound();
     }
 }
 
-public record ReorderTracksRequest(List<Guid> TrackIds);
+public record ReorderTracksRequest(List<Guid>? TrackIds);

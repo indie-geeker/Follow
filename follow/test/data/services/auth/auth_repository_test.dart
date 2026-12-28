@@ -232,7 +232,12 @@ void main() {
     expect(events, ['tokens-cleared', 'account-state-cleared']);
   });
 
-  for (final failure in [_dioError(), _dioError(statusCode: 503)]) {
+  for (final failure in [
+    _dioError(),
+    _dioError(statusCode: 400),
+    _dioError(statusCode: 409),
+    _dioError(statusCode: 503),
+  ]) {
     test('transient current-user failure retains secure tokens', () async {
       final api = _FakeAuthApi(currentUserError: failure);
       final tokenStore = _MemoryTokenStore()

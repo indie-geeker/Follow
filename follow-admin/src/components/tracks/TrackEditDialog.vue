@@ -252,6 +252,7 @@ function handleLyricsUpload(response: LyricsUploadResponse) {
   if (response.lyricsUrl) {
     if (props.form.id === lyricsUploadTrackId) {
       props.form.lyricsUrl = response.lyricsUrl
+      props.form.lyricsInstrumental = false
     }
     ElMessage.success('歌词上传成功')
     emit('asset-updated')

@@ -1622,6 +1622,12 @@ class DownloadManager extends _$DownloadManager {
       if (await file.exists()) {
         await file.delete();
       }
+      // The lyrics lie next to the song, which may not be the current folder.
+      try {
+        await writeDownloadedLyricsToDirectory(file.parent.path, trackId, null);
+      } on FileSystemException catch (e) {
+        debugPrint('Failed to delete downloaded lyrics for $trackId: $e');
+      }
     }
 
     await _saveDownloadedLyricsFile(trackId, null);

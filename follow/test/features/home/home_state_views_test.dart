@@ -12,7 +12,7 @@ import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/features/home/views/favorites_view.dart';
 import 'package:follow/features/home/views/playlist_view.dart';
 import 'package:follow/features/home/views/recently_played_view.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/play_all_tile.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
@@ -52,7 +52,7 @@ void main() {
       favoritesProvider.overrideWith((ref) => pending.future),
     ]);
 
-    expect(find.byType(AppContentSkeleton), findsOneWidget);
+    expect(find.byType(AppLoadingView), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 

@@ -277,54 +277,7 @@ app.MapMusicImportFolderUploadEndpoints();
 app.MapLibrarySyncEndpoints();
 app.MapAudioCacheEndpoints();
 app.MapSystemEndpoints();
-
-// Health check endpoint
-app.MapGet("/health", () => Results.Ok(new { status = "healthy", timestamp = DateTime.UtcNow }))
-    .WithTags("Health");
-
-app.MapGet("/health/ready", async (
-    AudioFingerprintCapabilityState fingerprintCapability,
-    LibraryRuntimeSettings activeLibrarySettings,
-    DirectLibrarySyncService directLibrarySync,
-    CancellationToken cancellationToken) =>
-{
-    if (activeLibrarySettings.IsDirectMode)
-    {
-        return await directLibrarySync.IsSourceOnlineAsync(cancellationToken)
-            ? Results.Ok(new
-            {
-                status = "ready",
-                libraryMode = "direct",
-                fingerprintAvailable = fingerprintCapability.Current.IsAvailable,
-                timestamp = DateTime.UtcNow
-            })
-            : Results.Json(new
-            {
-                status = "not-ready",
-                libraryMode = "direct",
-                errorCode = "DIRECT_LIBRARY_UNAVAILABLE",
-                timestamp = DateTime.UtcNow
-            }, statusCode: StatusCodes.Status503ServiceUnavailable);
-    }
-
-    return fingerprintCapability.Current.IsAvailable
-        ? Results.Ok(new
-        {
-            status = "ready",
-            libraryMode = "managed",
-            fingerprintVersion = fingerprintCapability.Current.Version,
-            fingerprintAlgorithm = fingerprintCapability.Current.Algorithm,
-            timestamp = DateTime.UtcNow
-        })
-        : Results.Json(new
-        {
-            status = "not-ready",
-            libraryMode = "managed",
-            errorCode = fingerprintCapability.Current.ErrorCode,
-            timestamp = DateTime.UtcNow
-        }, statusCode: StatusCodes.Status503ServiceUnavailable);
-})
-    .WithTags("Health");
+app.MapHealthEndpoints();
 
 // API info endpoint
 app.MapGet("/", () => Results.Ok(new 

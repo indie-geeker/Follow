@@ -123,12 +123,18 @@
       </p>
     </section>
 
-    <section v-if="managed && stats?.totalTracks === 0" class="glass-workspace tasks-panel">
-      <h2>添加第一批音乐</h2>
-      <p>分析后可复核候选曲目和重复文件。</p>
-      <el-button v-if="capabilities.canUpload" @click="router.push({ name: 'Tracks', hash: '#single-track-upload' })">上传单曲</el-button>
-      <el-button v-if="capabilities.canUpload" @click="router.push({ name: 'MusicImportFolderUpload' })">上传电脑文件夹</el-button>
-      <el-button v-if="capabilities.canScanImport" @click="router.push({ name: 'MusicImportCreate' })">扫描服务器目录</el-button>
+    <section v-if="managed && stats?.totalTracks === 0" class="first-music-panel glass-workspace">
+      <div class="panel-heading">
+        <div>
+          <h2>添加第一批音乐</h2>
+          <p>分析后可复核候选曲目和重复文件。</p>
+        </div>
+        <div class="first-music-actions">
+          <el-button v-if="capabilities.canUpload" @click="router.push({ name: 'Tracks', hash: '#single-track-upload' })">上传单曲</el-button>
+          <el-button v-if="capabilities.canUpload" @click="router.push({ name: 'MusicImportFolderUpload' })">上传电脑文件夹</el-button>
+          <el-button v-if="capabilities.canScanImport" @click="router.push({ name: 'MusicImportCreate' })">扫描服务器目录</el-button>
+        </div>
+      </div>
     </section>
 
     <section v-if="managed" class="tasks-panel glass-workspace">
@@ -472,6 +478,7 @@ onBeforeUnmount(() => {
 }
 .dashboard-heading,
 .stats-grid,
+.first-music-panel,
 .dashboard > .inline-notice {
   flex-shrink: 0;
 }
@@ -596,11 +603,13 @@ h1 {
 }
 .tasks-panel { flex: 1; }
 .tasks-panel.direct-sync-panel { flex: 0 0 auto; }
+.first-music-actions,
 .direct-sync-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
+.first-music-actions .el-button,
 .direct-sync-actions .el-button {
   margin-left: 0;
 }
@@ -805,6 +814,7 @@ h2 {
     padding: 12px 14px;
     align-items: flex-start;
   }
+  .first-music-panel .panel-heading { flex-direction: column; }
   .task-shortcuts {
     padding: 0 14px 12px;
     gap: 8px;
@@ -881,12 +891,13 @@ h2 {
   .dashboard {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-    grid-template-rows: auto auto auto minmax(0, 1fr);
-    grid-template-areas: 'heading heading' 'notice notice' 'stats stats' 'tasks recent';
+    grid-template-rows: auto auto auto auto minmax(0, 1fr);
+    grid-template-areas: 'heading heading' 'notice notice' 'stats stats' 'first first' 'tasks recent';
   }
   .dashboard-heading { grid-area: heading; }
   .dashboard > .inline-notice { grid-area: notice; }
   .stats-grid { grid-area: stats; }
+  .first-music-panel { grid-area: first; }
   .tasks-panel { grid-area: tasks; }
   .recent-panel { grid-area: recent; }
   .task-shortcut { grid-template-columns: minmax(0, 1fr) auto; }

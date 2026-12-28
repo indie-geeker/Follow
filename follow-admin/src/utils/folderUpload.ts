@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { isAxiosError } from 'axios'
 import type { FolderUploadApi } from '../api/musicImportFolderUploadClient.ts'
 import type { FolderUpload, FolderUploadFile, UploadFileManifest } from '../types/musicImportFolderUpload.ts'
 import { getApiErrorMessage } from './apiError.ts'
@@ -84,7 +85,7 @@ export async function retryUpload<T>(action: () => Promise<T>, signal: AbortSign
 export function createFolderUploader(api: FolderUploadApi, onCreated?: (upload: FolderUpload) => Promise<void> | void) {
   const state = reactive({
     upload: null as FolderUpload | null, selectedCount: 0, selectedBytes: 0, ignoredCount: 0, folderName: '',
-    running: false, loading: false, paused: false, error: '', phase: '', uploadedBytes: 0, completedFiles: 0,
+    running: false, loading: false, missing: false, paused: false, error: '', phase: '', uploadedBytes: 0, completedFiles: 0,
     activeFiles: {} as Record<string, string>, activeBytes: {} as Record<string, number>
   })
   let selection: SelectedMusicFile[] = []
@@ -105,13 +106,17 @@ export function createFolderUploader(api: FolderUploadApi, onCreated?: (upload: 
 
   async function load(id: string) {
     const version = ++loadVersion
-    state.loading = true; state.error = ''
+    state.loading = true; state.error = ''; state.missing = false
     try {
       const upload = await api.get(id)
       if (disposed || version !== loadVersion) return
       state.upload = upload; state.folderName = upload.folderName
       state.uploadedBytes = upload.uploadedBytes; state.completedFiles = upload.completedFileCount
-    } catch (error) { if (!disposed && version === loadVersion) state.error = getApiErrorMessage(error, '无法读取上传任务') }
+    } catch (error) {
+      if (disposed || version !== loadVersion) return
+      state.missing = isAxiosError(error) && error.response?.status === 404
+      state.error = getApiErrorMessage(error, '无法读取上传任务')
+    }
     finally { if (!disposed && version === loadVersion) state.loading = false }
   }
 
@@ -120,7 +125,7 @@ export function createFolderUploader(api: FolderUploadApi, onCreated?: (upload: 
     if (state.running) throw new Error('请先暂停上传。')
     loadVersion++; selection = []
     state.upload = null; state.selectedCount = 0; state.selectedBytes = 0; state.ignoredCount = 0
-    state.folderName = ''; state.error = ''; state.phase = ''; state.uploadedBytes = 0; state.completedFiles = 0; state.paused = false
+    state.folderName = ''; state.error = ''; state.phase = ''; state.uploadedBytes = 0; state.completedFiles = 0; state.paused = false; state.missing = false
   }
 
   async function run(clientRequestId: string) {

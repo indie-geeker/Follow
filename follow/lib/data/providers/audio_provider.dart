@@ -1032,6 +1032,33 @@ class AudioPlayerService {
     return generation;
   }
 
+  /// Whether music plays, or will once the current song has loaded.
+  bool get _wantsToPlay =>
+      _playingReader() ||
+      (_activePlaybackGeneration == null &&
+          !_needsInitialLoadForRestoredTrack &&
+          _pausedGeneration != _playbackGeneration);
+
+  /// Shows [track] as the current song without starting it; [play] loads it.
+  Future<void> _selectWithoutPlaying(Track track) async {
+    final generation = _invalidatePlayback();
+    _loadedTrackId = null;
+    _pendingSeek = null;
+    _needsInitialLoadForRestoredTrack = true;
+    audioRepresentation.value = null;
+    _ref.read(playbackFailureProvider.notifier).clear();
+    _ref.read(currentTrackProvider.notifier).setTrack(track);
+    await _enqueuePlayerMutation(generation, () async {
+      try {
+        // Stopping keeps the position, which belongs to the previous song.
+        await _seeker(Duration.zero);
+      } catch (_) {
+        // The next load starts at the beginning anyway.
+      }
+      await _stopper();
+    });
+  }
+
   int _invalidatePlayback() {
     _cancelQualitySwitch();
     _activePlaybackGeneration = null;
@@ -2543,6 +2570,7 @@ class AudioPlayerService {
 
   Future<void> stop() async {
     final generation = _invalidatePlayback();
+    _pausedGeneration = generation;
     _loadedTrackId = null;
     await _enqueuePlayerMutation(generation, _stopper);
   }
@@ -2666,6 +2694,17 @@ class AudioPlayerService {
 
     if (index < 0 || index >= queue.length) return;
 
+    // The song that follows, in the order that is being played.
+    final following = _ref.read(playerModeProvider) == PlayMode.shuffle
+        ? resolveAdjacentQueueIndex(
+            queueLength: queue.length,
+            currentIndex: index,
+            mode: PlayMode.shuffle,
+            shuffledIndices: _ref.read(shuffledIndicesProvider),
+            delta: 1,
+          )
+        : null;
+
     _queueSelectionVersion++;
     _ref.read(currentPlaylistIdProvider.notifier).setPlaylistId(null);
 
@@ -2694,14 +2733,21 @@ class AudioPlayerService {
         unawaited(_persistQueueAndIndex());
       } else {
         int newIndex = index;
+        if (following != null && following != index) {
+          newIndex = following > index ? following - 1 : following;
+        }
         if (newIndex >= newQueueLength) {
           newIndex = 0;
         }
 
         _ref.read(currentIndexProvider.notifier).setIndex(newIndex);
         unawaited(_persistQueueAndIndex());
-        final newQueue = _ref.read(playQueueProvider);
-        await playTrack(newQueue[newIndex]);
+        final newTrack = _ref.read(playQueueProvider)[newIndex];
+        if (_wantsToPlay) {
+          await playTrack(newTrack);
+        } else {
+          await _selectWithoutPlaying(newTrack);
+        }
       }
     } else {
       unawaited(_persistQueueAndIndex());

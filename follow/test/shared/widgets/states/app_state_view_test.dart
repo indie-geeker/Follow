@@ -85,6 +85,29 @@ void main() {
     expect(tester.getSize(find.byType(SvgPicture)).width, 220);
   });
 
+  testWidgets('stands in the middle of a page that can be pulled down', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _themed(
+        RefreshableState(
+          onRefresh: () async {},
+          child: const AppStateView(
+            kind: AppStateKind.emptyLibrary,
+            title: '资料库为空',
+            description: '添加音乐后会显示在这里',
+          ),
+        ),
+      ),
+    );
+    final top = tester.getRect(find.byType(SvgPicture)).top;
+    final bottom = tester.getRect(find.text('添加音乐后会显示在这里')).bottom;
+    expect((top + bottom) / 2, moreOrLessEquals(400, epsilon: 8));
+    expect(tester.getCenter(find.byType(SvgPicture)).dx, 195);
+  });
+
   testWidgets('wraps large text without overflow', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 700));
     addTearDown(() => tester.binding.setSurfaceSize(null));

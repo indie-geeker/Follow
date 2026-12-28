@@ -9,7 +9,7 @@ import 'package:follow/data/models/lyric_line.dart';
 import 'package:follow/shared/widgets/lyrics/lyrics_failure_view.dart';
 import 'package:follow/shared/widgets/lyrics/lyrics_scroll_geometry.dart';
 import 'package:follow/shared/widgets/lyrics/timed_lyric_text.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
@@ -806,10 +806,7 @@ class _InteractiveLyricsViewState extends State<InteractiveLyricsView> {
           },
         );
       },
-      loading: () => const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 32, vertical: 80),
-        child: AppContentSkeleton(itemCount: 4, itemHeight: 20, spacing: 16),
-      ),
+      loading: () => const AppLoadingView(),
       error: (_, _) => LyricsFailureView(
         foregroundColor: widget.foregroundColor.withValues(alpha: 0.5),
       ),

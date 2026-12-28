@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createFolderUploader, selectMusicFolder } from '../src/utils/folderUpload.ts'
 import type { FolderUploadApi } from '../src/api/musicImportFolderUploadClient.ts'
@@ -146,4 +147,39 @@ test('resume skips already-completed files without fetching part history again',
   await resumed.run('resume-skip-2')
   assert.equal(resumed.state.upload?.status, 'completed')
   assert.equal(fileInspectCalls, 1)
+})
+
+test('only a 404 counts as a missing upload; other load errors can be retried', async () => {
+  const remote = fakeApi()
+  const originalGet = remote.api.get
+  const failWith = (status?: number) => {
+    remote.api.get = async () => {
+      throw Object.assign(new Error('failed'), { isAxiosError: true, response: status ? { status } : undefined })
+    }
+  }
+  const page = createFolderUploader(remote.api)
+
+  for (const status of [undefined, 503]) {
+    failWith(status)
+    await page.load('upload')
+    assert.equal(page.state.missing, false)
+    assert.notEqual(page.state.error, '')
+    assert.equal(page.state.loading, false)
+  }
+
+  failWith(404)
+  await page.load('upload')
+  assert.equal(page.state.missing, true)
+
+  remote.api.get = originalGet
+  await page.load('upload')
+  assert.equal(page.state.missing, false)
+  assert.equal(page.state.error, '')
+  assert.equal(page.state.upload?.id, 'upload')
+})
+
+test('the folder page forgets its draft only when the upload is finished or missing', () => {
+  const view = readFileSync(new URL('../src/views/music/imports/MusicImportFolderUploadView.vue', import.meta.url), 'utf8')
+  assert.match(view, /if \(terminal\.value \|\| state\.missing\) saveDraft\(null\)/)
+  assert.match(view, /v-if="loadFailed"[^>]*@click="loadUpload\(/)
 })

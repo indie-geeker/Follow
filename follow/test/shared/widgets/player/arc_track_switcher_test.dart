@@ -50,6 +50,7 @@ Future<_Log> _pump(
                     tracks: tracks ?? _tracks,
                     current: current,
                     isPlaying: false,
+                    turns: kAlwaysDismissedAnimation,
                     onSelect: result.selected.add,
                     onPreview: result.previewed.add,
                     onTogglePlay: () => result.toggles++,

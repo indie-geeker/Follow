@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:follow/core/platform/download_locations.dart';
 import 'package:follow/data/providers/download_provider.dart';
+import 'package:follow/data/services/lyrics_service.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,6 +26,11 @@ class _FakePaths extends PathProviderPlatform with MockPlatformInterfaceMixin {
   Future<List<String>?> getExternalStoragePaths({
     StorageDirectory? type,
   }) async => ['$root/shared', '$root/sd'];
+}
+
+class _IdleManager extends DownloadManager {
+  @override
+  Map<String, DownloadTaskInfo> build() => const {};
 }
 
 void main() {
@@ -82,4 +89,37 @@ void main() {
     expect(await notifier.selectLocation(locations[0]), isTrue);
     expect(container.read(downloadPathProvider).value, initial);
   });
+
+  test(
+    'deleting a download removes lyrics left in an earlier folder',
+    () async {
+      final earlier = await Directory('${root.path}/earlier').create();
+      final song = await File('${earlier.path}/song-1.flac').writeAsString('x');
+      await writeDownloadedLyricsToDirectory(
+        earlier.path,
+        'song-1',
+        const LyricsPayload('plain', 'Words'),
+      );
+      final lyrics = File(
+        resolveDownloadedLyricsFilePath(earlier.path, 'song-1')!,
+      );
+      expect(await lyrics.exists(), isTrue);
+      SharedPreferences.setMockInitialValues({
+        'downloaded_tracks_metadata': jsonEncode({
+          'song-1': {'title': 'Song', 'localPath': song.path},
+        }),
+      });
+      final container = ProviderContainer(
+        overrides: [downloadManagerProvider.overrideWith(_IdleManager.new)],
+      );
+      addTearDown(container.dispose);
+
+      await container
+          .read(downloadManagerProvider.notifier)
+          .deleteDownloadedTrack('song-1');
+
+      expect(await song.exists(), isFalse);
+      expect(await lyrics.exists(), isFalse);
+    },
+  );
 }

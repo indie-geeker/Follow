@@ -99,6 +99,7 @@ class _ArtistShelves extends ConsumerWidget {
       if (artistId != null) (albumsByArtist[artistId] ??= []).add(album);
     }
     return _Shelves<Artist>(
+      centered: true,
       items: ref.watch(artistsProvider),
       onRefresh: () => ref.read(artistsProvider.notifier).refresh(),
       emptyTitle: l10n.get('noArtists'),
@@ -114,6 +115,7 @@ class _ArtistShelves extends ConsumerWidget {
               ? artist.bio ?? ''
               : albums.map((album) => album.title).join(', '),
           playing: playing,
+          centered: true,
           onOpen: () => context.pushRoute(ArtistDetailRoute(id: artist.id)),
           picture: ArtistDisc(
             name: artist.name,
@@ -171,6 +173,7 @@ class _Shelves<T> extends StatelessWidget {
     required this.errorTitle,
     required this.errorDescription,
     required this.itemBuilder,
+    this.centered = false,
   });
 
   final AsyncValue<List<T>> items;
@@ -181,12 +184,20 @@ class _Shelves<T> extends StatelessWidget {
   final String errorDescription;
   final Widget Function(BuildContext context, T item) itemBuilder;
 
+  /// Whether everything stands in the middle of its column.
+  final bool centered;
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final contentWidth = constraints.maxWidth - recordShelfPadding;
       final columns = math.max(2, contentWidth ~/ _minimumColumnWidth);
-      final columnWidth = (contentWidth - 6) / columns;
+      // Centered columns leave the same room at both sides of the shelf.
+      final columnWidth =
+          (centered
+              ? constraints.maxWidth - 2 * _Shelf.centeredInset
+              : contentWidth - 6) /
+          columns;
       final padding = EdgeInsets.only(
         top: 12,
         bottom: MediaQuery.paddingOf(context).bottom + 24,
@@ -198,7 +209,11 @@ class _Shelves<T> extends StatelessWidget {
           itemCount: 4,
           itemBuilder: (_, _) => _Shelf(
             columnWidth: columnWidth,
-            children: [for (var i = 0; i < columns; i++) const _EmptySleeve()],
+            centered: centered,
+            children: [
+              for (var i = 0; i < columns; i++)
+                _EmptySleeve(centered: centered),
+            ],
           ),
         ),
         error: (_, _) => SafeArea(
@@ -211,32 +226,24 @@ class _Shelves<T> extends StatelessWidget {
             onAction: onRefresh,
           ),
         ),
-        data: (items) => RefreshIndicator(
-          onRefresh: onRefresh,
-          child: items.isEmpty
-              ? SingleChildScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: math.max(
-                        0,
-                        constraints.maxHeight -
-                            MediaQuery.paddingOf(context).bottom,
-                      ),
-                    ),
-                    child: AppStateView(
-                      kind: AppStateKind.emptyLibrary,
-                      title: emptyTitle,
-                      description: emptyDescription,
-                    ),
-                  ),
-                )
-              : ListView.builder(
+        data: (items) => items.isEmpty
+            ? RefreshableState(
+                onRefresh: onRefresh,
+                child: AppStateView(
+                  kind: AppStateKind.emptyLibrary,
+                  title: emptyTitle,
+                  description: emptyDescription,
+                ),
+              )
+            : RefreshIndicator(
+                onRefresh: onRefresh,
+                child: ListView.builder(
                   padding: padding,
                   physics: const AlwaysScrollableScrollPhysics(),
                   itemCount: (items.length / columns).ceil(),
                   itemBuilder: (context, row) => _Shelf(
                     columnWidth: columnWidth,
+                    centered: centered,
                     children: [
                       for (
                         var i = row * columns;
@@ -247,7 +254,7 @@ class _Shelves<T> extends StatelessWidget {
                     ],
                   ),
                 ),
-        ),
+              ),
       );
     },
   );
@@ -255,9 +262,17 @@ class _Shelves<T> extends StatelessWidget {
 
 /// One board with the records standing on it and their names below.
 class _Shelf extends StatelessWidget {
-  const _Shelf({required this.columnWidth, required this.children});
+  const _Shelf({
+    required this.columnWidth,
+    required this.centered,
+    required this.children,
+  });
+
+  static const _centeredGap = 6.0;
+  static const centeredInset = recordShelfPadding - _centeredGap;
 
   final double columnWidth;
+  final bool centered;
   final List<Widget> children;
 
   @override
@@ -266,14 +281,19 @@ class _Shelf extends StatelessWidget {
       const Positioned(left: 0, right: 0, top: _coverSize, child: ShelfPlank()),
       Padding(
         // The names stay closer to their own records than to the next shelf.
-        padding: const EdgeInsets.only(left: recordShelfPadding, bottom: 22),
+        padding: EdgeInsets.only(
+          left: centered ? centeredInset : recordShelfPadding,
+          bottom: 22,
+        ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             for (final child in children)
               Container(
                 width: columnWidth,
-                padding: const EdgeInsets.only(right: 14),
+                padding: centered
+                    ? const EdgeInsets.symmetric(horizontal: _centeredGap)
+                    : const EdgeInsets.only(right: 14),
                 child: child,
               ),
           ],
@@ -290,6 +310,7 @@ class _ShelfItem extends StatelessWidget {
     required this.picture,
     required this.playing,
     required this.onOpen,
+    this.centered = false,
   });
 
   final String title;
@@ -297,6 +318,7 @@ class _ShelfItem extends StatelessWidget {
   final Widget picture;
   final bool playing;
   final VoidCallback onOpen;
+  final bool centered;
 
   @override
   Widget build(BuildContext context) {
@@ -312,12 +334,17 @@ class _ShelfItem extends StatelessWidget {
         onTap: onOpen,
         borderRadius: sleeveRadius,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: centered
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.start,
           children: [
             SizedBox(
               height: _coverSize,
               width: double.infinity,
-              child: Align(alignment: Alignment.topLeft, child: picture),
+              child: Align(
+                alignment: centered ? Alignment.topCenter : Alignment.topLeft,
+                child: picture,
+              ),
             ),
             const SizedBox(height: _plankHeight + 8),
             Text(
@@ -349,14 +376,16 @@ class _ShelfItem extends StatelessWidget {
 }
 
 class _EmptySleeve extends StatelessWidget {
-  const _EmptySleeve();
+  const _EmptySleeve({required this.centered});
+
+  final bool centered;
 
   @override
   Widget build(BuildContext context) => Container(
     width: _coverSize,
     height: _coverSize,
     margin: const EdgeInsets.only(bottom: _plankHeight + 8 + 42),
-    alignment: Alignment.topLeft,
+    alignment: centered ? Alignment.topCenter : Alignment.topLeft,
     child: Container(
       width: _coverSize,
       decoration: BoxDecoration(

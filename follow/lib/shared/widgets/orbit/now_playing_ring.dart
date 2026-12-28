@@ -5,9 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/providers/audio_provider.dart';
+import 'package:follow/shared/widgets/orbit/spinning.dart';
 import 'package:follow/shared/widgets/track_cover_image.dart';
 
-/// The song that is playing, as a small round cover inside its progress ring.
+/// The song that is playing, as a small record inside its progress ring. The
+/// record turns while it plays and stops where it is.
 /// Takes no space while nothing is loaded.
 class NowPlayingRing extends ConsumerWidget {
   const NowPlayingRing({
@@ -17,6 +19,7 @@ class NowPlayingRing extends ConsumerWidget {
     this.size = 48,
     this.coverSize = 34,
     this.strokeWidth = 3,
+    this.turns,
   });
 
   final VoidCallback onTap;
@@ -27,6 +30,12 @@ class NowPlayingRing extends ConsumerWidget {
   final double coverSize;
   final double strokeWidth;
 
+  /// Turns the record together with another one, instead of on its own.
+  final Animation<double>? turns;
+
+  /// The record inside the ring, whose rim shows around the cover.
+  static double recordSizeFor(double coverSize) => coverSize + 2;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final track = ref.watch(currentTrackProvider);
@@ -36,6 +45,35 @@ class NowPlayingRing extends ConsumerWidget {
         AppLocalizations.of(
           context,
         ).format('openPlayerNamed', {'title': track.title});
+
+    final tokens = context.followTokens;
+    final recordSize = recordSizeFor(coverSize);
+    final labelSize = recordSize * 5 / 6;
+    final record = Container(
+      width: recordSize,
+      height: recordSize,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(shape: BoxShape.circle, color: tokens.vinyl),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          TrackCoverImage(
+            track: track,
+            size: labelSize,
+            borderRadius: BorderRadius.circular(labelSize / 2),
+          ),
+          Container(
+            width: recordSize * 0.14,
+            height: recordSize * 0.14,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: tokens.background,
+            ),
+          ),
+        ],
+      ),
+    );
+    final turns = this.turns;
 
     return Semantics(
       button: true,
@@ -58,11 +96,16 @@ class NowPlayingRing extends ConsumerWidget {
                     strokeWidth: strokeWidth,
                   ),
                 ),
-                TrackCoverImage(
-                  track: track,
-                  size: coverSize,
-                  borderRadius: BorderRadius.circular(coverSize / 2),
-                ),
+                if (turns != null)
+                  RepaintBoundary(
+                    child: RotationTransition(turns: turns, child: record),
+                  )
+                else
+                  Spinning(
+                    spinning: ref.watch(isPlayingProvider).value ?? false,
+                    turn: const Duration(seconds: 6),
+                    child: record,
+                  ),
               ],
             ),
           ),

@@ -184,6 +184,94 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  group('removing the current song', () {
+    Future<void> shuffleFrom(int index) async {
+      await h.service.playAll([_a, _b, _c, _d], startIndex: index);
+      h.container
+          .read(playerModeProvider.notifier)
+          .restoreMode(PlayMode.shuffle);
+      h.container.read(shuffledIndicesProvider.notifier)
+        ..reshuffle(0)
+        ..insertIndex(0)
+        ..insertIndex(0)
+        ..insertIndex(2, afterIndex: 1)
+        ..insertIndex(2);
+      // The songs b, d, a, c.
+      expect(h.container.read(shuffledIndicesProvider), [1, 3, 0, 2]);
+    }
+
+    test('plays the next song of the shuffled order', () async {
+      await shuffleFrom(1);
+
+      await h.service.removeQueueItemAt(1);
+
+      expect(h.current, 'd');
+      expect(h.container.read(currentIndexProvider), 2);
+      expect(h.plays, 2);
+
+      // Then a, and after it c, as before the removal.
+      await h.service.playNext();
+      expect(h.current, 'a');
+      await h.service.playNext();
+      expect(h.current, 'c');
+    });
+
+    test('continues at the front after the last shuffled song', () async {
+      await shuffleFrom(2);
+
+      await h.service.removeQueueItemAt(2);
+
+      expect(h.current, 'b');
+      expect(h.container.read(currentIndexProvider), 1);
+    });
+
+    test('stays paused and starts the shown song on play', () async {
+      await h.service.playAll([_a, _b, _c], startIndex: 1);
+      await h.service.pause();
+      h.loads.clear();
+
+      await h.service.removeQueueItemAt(1);
+      await h.settle();
+
+      expect(h.current, 'c');
+      expect(h.plays, 1);
+      expect(h.loads, isEmpty);
+      // The position shown is no longer that of the removed song.
+      expect(h.seeks.last, Duration.zero);
+
+      // Removing the shown song again still does not start anything.
+      await h.service.removeQueueItemAt(1);
+      expect(h.current, 'a');
+      expect(h.plays, 1);
+
+      await h.service.play();
+      expect(h.loads, ['remote:a']);
+      expect(h.plays, 2);
+    });
+
+    test('stays stopped after a stop', () async {
+      await h.service.playAll([_a, _b]);
+      await h.service.stop();
+      h.playing = false;
+
+      await h.service.removeQueueItemAt(0);
+
+      expect(h.current, 'b');
+      expect(h.plays, 1);
+    });
+
+    test('plays on when it was still loading', () async {
+      h.playing = false;
+      final loading = h.service.playAll([_a, _b]);
+
+      await h.service.removeQueueItemAt(0);
+      await loading;
+
+      expect(h.current, 'b');
+      expect(h.plays, 1);
+    });
+  });
+
   group('a dropped stream', () {
     test('continues at the position where it broke', () async {
       await h.service.playTrack(_a);

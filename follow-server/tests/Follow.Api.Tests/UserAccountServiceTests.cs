@@ -330,7 +330,8 @@ public class UserAccountServiceTests
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["JwtSettings:RefreshTokenExpirationDays"] = "7"
+                ["JwtSettings:RefreshTokenExpirationDays"] = "7",
+                ["JwtSettings:SecretKey"] = "test-only-signing-key-32-bytes-long"
             })
             .Build();
 
@@ -338,7 +339,7 @@ public class UserAccountServiceTests
             context,
             new TestPasswordHasher(),
             new TestJwtService(),
-            new RefreshTokenProtector(),
+            new RefreshTokenProtector(configuration),
             configuration,
             new InvitationService(context));
     }

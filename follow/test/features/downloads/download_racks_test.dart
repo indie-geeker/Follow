@@ -304,6 +304,7 @@ void main() {
   testWidgets('both tabs say so when there is nothing', (tester) async {
     final harness = await _pump(tester, saved: () async => const []);
     expect(find.text('No Active Downloads'), findsOneWidget);
+    expect(find.text('Browse Library'), findsOneWidget);
     await tester.tap(find.widgetWithText(Tab, 'Downloaded'));
     await tester.pumpAndSettle();
     expect(find.text('No Downloaded Music'), findsOneWidget);

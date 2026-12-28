@@ -81,7 +81,7 @@ Cookie 均为 `HttpOnly`、`Secure`、`SameSite=Strict`。`cookie` 模式下 JSO
 |---|---|
 | `UserId` | 会话所属用户 |
 | `RefreshTokenHash` | 当前 Refresh Token 的不可逆哈希；数据库不保存明文 |
-| `PreviousRefreshTokenHash` | 用于识别轮换后的令牌重放 |
+| `PreviousRefreshTokenHash` | 用于识别轮换后的令牌重放：5 分钟内返回同一个新令牌（应对响应丢失），之后重放会撤销会话 |
 | `DeviceName` / `ClientType` / `UserAgent` | 设备展示和审计信息 |
 | `LastUsedAt` / `ExpiresAt` | 最近使用与到期时间 |
 | `RotatedAt` / `RevokedAt` / `RevokedReason` | 轮换、撤销和原因 |
@@ -270,7 +270,7 @@ dotnet test follow-server/tests/Follow.Api.Tests
 dotnet test follow-server/tests/Follow.Core.Tests
 ```
 
-Production 启动会自动应用 EF Core 迁移并维护环境指定的管理员。上线前仍需备份真实 PostgreSQL、验证迁移、确认公共 HTTPS 证书与代理配置、检查 Range/Cookie/多设备注销和对象删除 worker；自动化测试不能替代真实浏览器、真实设备和局域网验证。
+Production 启动会自动应用 EF Core 迁移并维护环境指定的管理员。上线前仍需确认公共 HTTPS 证书与代理配置、检查 Range/Cookie/多设备注销和对象删除 worker；自动化测试不能替代真实浏览器、真实设备和局域网验证。
 
 ## 11. 设计结论
 

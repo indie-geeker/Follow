@@ -53,11 +53,24 @@ class RecordShelf extends StatelessWidget {
               borderRadius: BorderRadius.circular(tokens.radiusInput),
               child: Container(
                 constraints: BoxConstraints(minHeight: tokens.minimumTapTarget),
-                alignment: Alignment.centerLeft,
+                alignment: AlignmentDirectional.centerStart,
                 padding: const EdgeInsets.symmetric(
                   horizontal: recordShelfPadding,
                 ),
-                child: heading,
+                child: onOpen == null
+                    ? heading
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(child: heading),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 22,
+                            color: tokens.textSecondary,
+                          ),
+                        ],
+                      ),
               ),
             ),
           ),

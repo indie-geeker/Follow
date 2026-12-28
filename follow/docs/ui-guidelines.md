@@ -29,6 +29,13 @@ Take text styles from `Theme.of(context).textTheme`. Do not set `shape` or `back
 - Audio quality: `showAudioQualityPicker`, in both the player and settings. It always rises from the bottom, with its options centered in one row.
 - Server address: `showServerAddressDialog`, in both login and settings.
 
+## Empty, failed and loading
+
+- Every state stands in the middle of the space it fills, across and down: `AppStateView` for empty and failed, `AppLoadingView` for loading. Never write one as text at the top of a page.
+- Wrap it in `RefreshableState` when the page can be pulled down to reload. It also keeps the state clear of the dock.
+- Home keeps its shelves. An empty or failed shelf holds a `ListeningShelf`: a storage box with the message and one button. A loading shelf holds blank sleeves.
+- Offer the next step as a button when there is one.
+
 ## Keyboard
 
 A full-page text field must not resize its page. Set `resizeToAvoidBottomInset: false`, add `viewInsets.bottom` to the scroll padding, and use `maintainBottomViewPadding: true` on bottom bars. Otherwise the page, and the one under it, move while the keyboard closes.
@@ -43,7 +50,10 @@ For a centered form, use `AuroraBackground(avoidKeyboard: true)` instead of scro
 
 ## Player
 
+- Below the playback buttons, `LyricsPeek` shows the line being sung and the next one; tapping it opens the full lyrics. Without timed lyrics it is a plain label.
 - Lyrics replace the full control deck with the mini player bar. Tapping the bar brings the full controls back.
+- The `Tonearm` lies on the record while it plays and swings off when paused. The small record in page headers (`NowPlayingRing`) turns while it plays.
+- On phones the queue is a sheet over the player (`showPlayQueue`), not a page of its own. The record glides to its place above the songs and back; both draw it with `RecordDisc` and share its turns, so it never jumps. Pulling the sheet down moves everything with the finger. The pivot of the `Tonearm` stays where it is on the player; the arm keeps its length and only turns, until the needle lies on the part of the record above the sheet. The ring of the covers runs through the pivot, and `recordRingRadii` spaces the others around it.
 - The top-left button always closes the player. System back steps out of lyrics, the queue or the gallery first.
 
 ## Gestures
@@ -55,6 +65,7 @@ Every release decision goes through `shouldCommitDrag` (`lib/shared/gestures/dra
 | Record up/down (next/previous) | 30% of the record page |
 | Record left/right, lyrics back | 56 px |
 | Pull down the player to close it | 16% of screen height |
+| Pull down the queue to close it | 88 px |
 | Open / close the playlist gallery | 88 px / 64 px |
 
 A cancelled drag must animate back, and dragging past the end of the queue must meet resistance.

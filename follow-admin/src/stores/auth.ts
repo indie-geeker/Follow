@@ -2,7 +2,9 @@ import { computed, ref } from 'vue'
 import { isAxiosError } from 'axios'
 import { defineStore } from 'pinia'
 import api, { resetSessionExpiredNotification } from '@/api'
+import { isSessionRejection } from '@/api/httpClient'
 import { useCapabilitiesStore } from '@/stores/capabilities'
+import { getApiErrorMessage } from '@/utils/apiError'
 
 interface User {
   id: string
@@ -41,6 +43,8 @@ function readUser(response: { data: ApiEnvelope<User> }): User {
 export const useAuthStore = defineStore('auth', () => {
   const status = ref<AuthStatus>('unknown')
   const user = ref<User | null>(null)
+  /** Set while the server could not say whether the session is still valid. */
+  const restoreError = ref('')
   let restorePromise: Promise<boolean> | null = null
 
   const isRestored = computed(() => status.value !== 'unknown')
@@ -61,6 +65,7 @@ export const useAuthStore = defineStore('auth', () => {
   function clearSession(): void {
     user.value = null
     status.value = 'anonymous'
+    restoreError.value = ''
     useCapabilitiesStore().reset()
   }
 
@@ -112,6 +117,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     user.value = payload.user
     status.value = 'authenticated'
+    restoreError.value = ''
     resetSessionExpiredNotification()
   }
 
@@ -131,9 +137,15 @@ export const useAuthStore = defineStore('auth', () => {
 
         user.value = restoredUser
         status.value = 'authenticated'
+        restoreError.value = ''
         return true
-      } catch {
-        clearSession()
+      } catch (error) {
+        if (isSessionRejection(error)) {
+          clearSession()
+        } else {
+          // The cookie may still be good, so asking for the password would be wrong.
+          restoreError.value = getApiErrorMessage(error, '无法连接服务器，请检查网络后重试。')
+        }
         return false
       }
     })().finally(() => {
@@ -162,6 +174,7 @@ export const useAuthStore = defineStore('auth', () => {
   return {
     status,
     user,
+    restoreError,
     isRestored,
     isAuthenticated,
     isAdmin,

@@ -43,13 +43,14 @@
       <div class="folder-actions">
         <el-button v-if="state.upload?.status === 'paused'" type="primary" :loading="resuming" :disabled="state.running || cancelling" @click="resumeBatch">恢复分析任务</el-button>
         <el-button v-if="state.running" @click="uploader.pause">暂停上传</el-button>
-        <el-button v-else-if="!terminal && !staleDraftMissing" type="primary" :disabled="!canStart" @click="startUpload">
+        <el-button v-else-if="!terminal && !state.missing && !loadFailed" type="primary" :disabled="!canStart" @click="startUpload">
           {{ state.upload ? '继续上传' : '开始上传' }}
         </el-button>
+        <el-button v-if="loadFailed" type="primary" @click="loadUpload(String(route.params.uploadId))">重新加载</el-button>
         <el-button v-if="state.upload && !terminal" type="danger" plain :loading="cancelling" @click="cancelUpload">取消任务</el-button>
         <el-button v-if="state.upload" :disabled="state.running" @click="openBatch">查看分析任务</el-button>
-        <el-button v-if="terminal || staleDraftMissing" type="primary" :disabled="state.running || cancelling" @click="newTask">
-          {{ staleDraftMissing ? '开始新的上传任务' : '上传另一个文件夹' }}
+        <el-button v-if="terminal || state.missing" type="primary" :disabled="state.running || cancelling" @click="newTask">
+          {{ state.missing ? '开始新的上传任务' : '上传另一个文件夹' }}
         </el-button>
       </div>
     </el-card>
@@ -94,7 +95,7 @@ const totalBytes = computed(() => state.upload?.totalBytes || state.selectedByte
 const transferredBytes = computed(() => Math.min(totalBytes.value, state.uploadedBytes + Object.values(state.activeBytes).reduce((sum, bytes) => sum + bytes, 0)))
 const percent = computed(() => totalBytes.value ? Math.round(transferredBytes.value * 100 / totalBytes.value) : 0)
 const terminal = computed(() => Boolean(state.upload && ['completed', 'cancelled', 'expired'].includes(state.upload.status)))
-const staleDraftMissing = computed(() => Boolean(route.params.uploadId && !state.upload && !state.loading && state.error))
+const loadFailed = computed(() => Boolean(route.params.uploadId && !state.upload && !state.loading && !state.missing))
 const canStart = computed(() => Boolean(capabilities.value?.canUpload && state.selectedCount && !selectionError.value && !state.loading && !cancelling.value &&
   (!route.params.uploadId || state.upload) && state.upload?.status !== 'paused' && !terminal.value))
 const statusLabel = computed(() => {
@@ -170,7 +171,7 @@ async function resumeBatch() {
 async function loadUpload(id: string) {
   await uploader.load(id)
   if (disposed) return
-  if (terminal.value || (!state.upload && state.error)) saveDraft(null)
+  if (terminal.value || state.missing) saveDraft(null)
 }
 async function newTask() {
   uploader.reset(); clientRequestId = createRequestId(); saveDraft(null)

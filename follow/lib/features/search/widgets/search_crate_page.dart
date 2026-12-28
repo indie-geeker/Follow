@@ -285,65 +285,82 @@ class _SearchCratePageState extends ConsumerState<SearchCratePage> {
                 child: _SearchField(controller: _text, focusNode: _focus),
               ),
               Expanded(
-                child: SingleChildScrollView(
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: EdgeInsets.only(
-                    top: 16,
-                    bottom:
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final bottom =
                         math.max(
                           MediaQuery.viewInsetsOf(context).bottom,
                           MediaQuery.viewPaddingOf(context).bottom,
                         ) +
-                        16,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (!nothingToShow) ...[
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: RecordCrate(
-                            tracks: tracks,
-                            sunk: found == null
-                                ? const []
-                                : librarySongs
-                                      .where(
-                                        (track) => !upIds.contains(track.id),
-                                      )
-                                      .take(30)
-                                      .toList(),
-                            selectedId: pulled?.id,
-                            onPull: (track) {
-                              _focus.unfocus();
-                              setState(() => _pulledId = track.id);
-                            },
-                            onOptions: options,
-                            onNearEnd: () => found == null
-                                ? ref
-                                      .read(searchCrateProvider.notifier)
-                                      .loadMore()
-                                : search?.loadMore(),
+                        16;
+                    return SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: EdgeInsets.only(top: 16, bottom: bottom),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: math.max(
+                            0,
+                            constraints.maxHeight - 16 - bottom,
                           ),
                         ),
-                        _CrateFront(
-                          tally: tally,
-                          announce: !searching,
-                          onRetry: retry,
+                        child: Column(
+                          // Without the crate the message has the page to itself.
+                          mainAxisAlignment: nothingToShow
+                              ? MainAxisAlignment.center
+                              : MainAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (!nothingToShow) ...[
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                child: RecordCrate(
+                                  tracks: tracks,
+                                  sunk: found == null
+                                      ? const []
+                                      : librarySongs
+                                            .where(
+                                              (track) =>
+                                                  !upIds.contains(track.id),
+                                            )
+                                            .take(30)
+                                            .toList(),
+                                  selectedId: pulled?.id,
+                                  onPull: (track) {
+                                    _focus.unfocus();
+                                    setState(() => _pulledId = track.id);
+                                  },
+                                  onOptions: options,
+                                  onNearEnd: () => found == null
+                                      ? ref
+                                            .read(searchCrateProvider.notifier)
+                                            .loadMore()
+                                      : search?.loadMore(),
+                                ),
+                              ),
+                              _CrateFront(
+                                tally: tally,
+                                announce: !searching,
+                                onRetry: retry,
+                              ),
+                            ],
+                            AnimatedSwitcher(
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 200),
+                              layoutBuilder: (current, previous) => Stack(
+                                alignment: Alignment.topCenter,
+                                children: [...previous, ?current],
+                              ),
+                              child: body,
+                            ),
+                          ],
                         ),
-                      ],
-                      AnimatedSwitcher(
-                        duration: MediaQuery.disableAnimationsOf(context)
-                            ? Duration.zero
-                            : const Duration(milliseconds: 200),
-                        layoutBuilder: (current, previous) => Stack(
-                          alignment: Alignment.topCenter,
-                          children: [...previous, ?current],
-                        ),
-                        child: body,
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ),
             ],
@@ -511,15 +528,15 @@ class _Message extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(
         recordShelfPadding,
-        32,
+        24,
         recordShelfPadding,
-        0,
+        24,
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             title,
+            textAlign: TextAlign.center,
             style: textTheme.headlineMedium?.copyWith(
               fontSize: 28,
               height: 34 / 28,
@@ -529,6 +546,7 @@ class _Message extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             text,
+            textAlign: TextAlign.center,
             style: textTheme.bodyLarge?.copyWith(
               fontSize: 18,
               height: 26 / 18,

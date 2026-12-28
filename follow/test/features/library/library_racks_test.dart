@@ -210,6 +210,20 @@ void main() {
     expect(find.text('Night Bus, Understory'), findsOneWidget);
     expect(find.text('Sings at home'), findsOneWidget);
 
+    // Picture and name share the middle of their column, and the columns
+    // leave the same room at both sides.
+    final discs = find.byType(ArtistDisc);
+    final left = tester.getCenter(discs.first).dx;
+    expect(
+      tester.getCenter(find.text('Tomo Arai')).dx,
+      anyOf([
+        moreOrLessEquals(left),
+        moreOrLessEquals(tester.getCenter(discs.at(1)).dx),
+      ]),
+    );
+    final width = tester.view.physicalSize.width / tester.view.devicePixelRatio;
+    expect(left + tester.getCenter(discs.at(1)).dx, moreOrLessEquals(width));
+
     await tester.tap(find.text('Tomo Arai'));
     expect(router.opened, [ArtistDetailRoute(id: 'tomo')]);
   });

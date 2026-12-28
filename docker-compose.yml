@@ -35,7 +35,7 @@ services:
       MinioSettings__BucketName: follow-music
       MinioSettings__UseSSL: "false"
       ForwardedHeaders__ForwardLimit: "${FOLLOW_FORWARD_LIMIT:-2}"
-      ForwardedHeaders__KnownNetworks__0: "${FOLLOW_TRUSTED_PROXY_NETWORK:-172.16.0.0/12}"
+      ForwardedHeaders__KnownNetworks__0: "${FOLLOW_TRUSTED_PROXY_NETWORK:-172.16.0.0/12,192.168.0.0/16}"
       Lyrics__LrcLib__Enabled: "${FOLLOW_LRCLIB_ENABLED:-false}"
       Lyrics__LrcLib__AutoFetch: "${FOLLOW_LRCLIB_AUTO_FETCH:-false}"
       Transcoding__Enabled: "${FOLLOW_TRANSCODING_ENABLED:-true}"
@@ -93,7 +93,7 @@ services:
       - web
 
   postgres:
-    image: postgres:18@sha256:5773fe724c49c42a7a9ca70202e11e1dff21fb7235b335a73f39297d200b73a2
+    image: postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     environment:
       POSTGRES_USER: "${POSTGRES_USER:?Set POSTGRES_USER in .env}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"

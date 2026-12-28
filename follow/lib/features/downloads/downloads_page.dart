@@ -16,9 +16,10 @@ import 'package:follow/shared/widgets/default_cover.dart';
 import 'package:follow/shared/widgets/download_action_button.dart';
 import 'package:follow/shared/widgets/play_all_tile.dart';
 import 'package:follow/features/downloads/widgets/download_racks.dart';
+import 'package:follow/router/app_router.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/router/player_navigation.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/section_header.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
@@ -285,6 +286,8 @@ class _DownloadingTab extends ConsumerWidget {
         kind: AppStateKind.emptyDownloads,
         title: l10n.get('noDownloadTasks'),
         description: l10n.get('noDownloadTasksDesc'),
+        actionLabel: l10n.get('browseLibrary'),
+        onAction: () => openLibraryTab(context),
       );
     }
 
@@ -451,6 +454,10 @@ class _DownloadingItem extends ConsumerWidget {
   }
 }
 
+/// Where songs to download are found.
+void openLibraryTab(BuildContext context) =>
+    AutoTabsRouter.of(context).navigate(const LibraryRoute());
+
 /// What a download is doing, or empty for one that just ended.
 String downloadStatusText(TaskStatus status, AppLocalizations l10n) {
   switch (status) {
@@ -488,23 +495,15 @@ class _DownloadedTab extends ConsumerWidget {
     return tracksAsync.when(
       data: (tracks) {
         if (tracks.isEmpty) {
-          return RefreshIndicator(
+          return RefreshableState(
             onRefresh: () =>
                 ref.read(downloadedTracksProvider.notifier).refresh(),
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                // A fixed height lets the state view center itself; it scrolls
-                // on its own when the viewport is too short.
-                child: SizedBox(
-                  height: constraints.maxHeight,
-                  child: AppStateView(
-                    kind: AppStateKind.emptyDownloads,
-                    title: l10n.get('noDownloadedMusic'),
-                    description: l10n.get('noDownloadedMusicDesc'),
-                  ),
-                ),
-              ),
+            child: AppStateView(
+              kind: AppStateKind.emptyDownloads,
+              title: l10n.get('noDownloadedMusic'),
+              description: l10n.get('noDownloadedMusicDesc'),
+              actionLabel: l10n.get('browseLibrary'),
+              onAction: () => openLibraryTab(context),
             ),
           );
         }
@@ -540,10 +539,7 @@ class _DownloadedTab extends ConsumerWidget {
           ),
         );
       },
-      loading: () => const Padding(
-        padding: EdgeInsets.all(16),
-        child: AppContentSkeleton(itemCount: 5),
-      ),
+      loading: () => const AppLoadingView(),
       error: (e, _) => AppStateView(
         kind: AppStateKind.failure,
         title: l10n.get('downloadsLoadFailed'),

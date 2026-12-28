@@ -32,7 +32,7 @@ function requestPath(url?: string): string {
   return (url ?? '').split('?')[0] ?? ''
 }
 
-function isSessionRejection(error: unknown): boolean {
+export function isSessionRejection(error: unknown): boolean {
   return axios.isAxiosError(error) && error.response?.status === 401
 }
 

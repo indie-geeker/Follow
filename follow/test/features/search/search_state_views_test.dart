@@ -10,7 +10,7 @@ import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/features/search/providers/search_provider.dart';
 import 'package:follow/features/search/search_page.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
@@ -34,7 +34,7 @@ void main() {
     final pending = Completer<List<Track>>();
     await _pumpSearch(tester, query: 'aurora', result: () => pending.future);
 
-    expect(find.byType(AppContentSkeleton), findsOneWidget);
+    expect(find.byType(AppLoadingView), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 

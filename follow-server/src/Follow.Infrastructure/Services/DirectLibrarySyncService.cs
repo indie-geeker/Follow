@@ -83,9 +83,6 @@ public sealed partial class DirectLibrarySyncService
     }
 
     /// <summary>Whether the library is readable and not suspiciously empty.</summary>
-    public Task<bool> IsSourceOnlineAsync(CancellationToken cancellationToken = default) =>
-        DirectLibrarySource.IsOnlineAsync(_context, _settings, cancellationToken);
-
     public async Task<LibrarySyncStatusDto> GetStatusAsync(CancellationToken cancellationToken = default)
     {
         var totalDirect = await _context.Tracks

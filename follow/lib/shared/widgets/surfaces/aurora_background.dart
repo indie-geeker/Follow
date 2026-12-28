@@ -29,11 +29,8 @@ class AuroraBackground extends StatelessWidget {
     final tokens = context.followTokens;
     final primary = primaryAccent ?? tokens.brandPrimary;
     final secondary = secondaryAccent ?? tokens.auroraCyan;
-    // The dark theme is one flat colour unless a caller brings its own accents.
-    final showGlows =
-        Theme.of(context).brightness == Brightness.light ||
-        primaryAccent != null ||
-        secondaryAccent != null;
+    // The page is one flat colour unless a caller brings its own accents.
+    final showGlows = primaryAccent != null || secondaryAccent != null;
 
     return ColoredBox(
       color: tokens.background,

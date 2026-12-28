@@ -12,7 +12,7 @@ import 'package:follow/features/library/widgets/artist_shelf_page.dart';
 import 'package:follow/features/player/lyrics_overlay.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/desktop_player_bar.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/play_all_tile.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
@@ -262,11 +262,9 @@ class _DesktopArtistState extends ConsumerState<_DesktopArtist> {
                         },
                       );
                     },
-                    loading: () => const SliverToBoxAdapter(
-                      child: Padding(
-                        padding: EdgeInsets.all(16),
-                        child: AppContentSkeleton(itemCount: 4),
-                      ),
+                    loading: () => const SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: AppLoadingView(),
                     ),
                     error: (e, _) => SliverFillRemaining(
                       child: AppStateView(

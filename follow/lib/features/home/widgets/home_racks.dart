@@ -10,6 +10,7 @@ import 'package:follow/data/providers/history_provider.dart';
 import 'package:follow/data/providers/playlist_provider.dart';
 import 'package:follow/data/providers/track_provider.dart';
 import 'package:follow/features/home/home_page.dart';
+import 'package:follow/features/home/widgets/listening_shelf.dart';
 import 'package:follow/router/app_router.dart';
 import 'package:follow/router/player_navigation.dart';
 import 'package:follow/shared/widgets/create_playlist_dialog.dart';
@@ -48,6 +49,8 @@ class HomeRacks extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final tokens = context.followTokens;
     final user = ref.watch(currentUserProvider);
+    void browseLibrary() =>
+        AutoTabsRouter.of(context).navigate(const LibraryRoute());
     final playlistsAsync = ref.watch(playlistsProvider);
     final playlists = playlistsAsync.value ?? const <Playlist>[];
 
@@ -68,26 +71,12 @@ class HomeRacks extends ConsumerWidget {
                 titleSpacing: recordShelfPadding,
                 backgroundColor: tokens.background,
                 surfaceTintColor: Colors.transparent,
-                title: Semantics(
-                  header: true,
-                  child: Text(
-                    user == null
-                        ? l10n.get('welcome')
-                        : l10n.format(greetingKeyForHour(DateTime.now().hour), {
-                            'name': user.username,
-                          }),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
+                title: _Greeting(name: user?.username),
                 actions: const [OrbitHeaderActions()],
               ),
               SliverToBoxAdapter(
                 child: _TrackShelf(
+                  look: 0,
                   title: l10n.get('recentlyPlayed'),
                   onOpen: () =>
                       context.router.push(const RecentlyPlayedRoute()),
@@ -95,8 +84,8 @@ class HomeRacks extends ConsumerWidget {
                   height: _recentRowHeight,
                   emptyText: l10n.get('noPlayHistoryDesc'),
                   emptyAction: l10n.get('browseLibrary'),
-                  onEmptyAction: () =>
-                      AutoTabsRouter.of(context).navigate(const LibraryRoute()),
+                  onEmptyAction: browseLibrary,
+                  emphasized: true,
                   errorText: l10n.get('historyLoadFailed'),
                   onRetry: () => ref.invalidate(historyProvider),
                   builder: (tracks) => _RecentRow(tracks: tracks),
@@ -104,10 +93,14 @@ class HomeRacks extends ConsumerWidget {
               ),
               SliverToBoxAdapter(
                 child: _TrackShelf(
+                  look: 1,
                   title: l10n.get('favorites'),
                   onOpen: () => context.router.push(const FavoritesRoute()),
                   tracks: ref.watch(favoritesProvider),
                   emptyText: l10n.get('noFavoritesDesc'),
+                  emptyAction: l10n.get('searchSongs'),
+                  onEmptyAction: () =>
+                      context.router.root.push(const SearchRoute()),
                   errorText: l10n.get('favoritesLoadFailed'),
                   onRetry: () => ref.invalidate(favoritesProvider),
                   builder: (tracks) => _PlayableRack(
@@ -119,24 +112,34 @@ class HomeRacks extends ConsumerWidget {
                   ),
                 ),
               ),
-              SliverList.builder(
-                itemCount: playlists.length,
-                itemBuilder: (context, index) => _PlaylistShelf(
-                  key: ValueKey(playlists[index].id),
-                  playlist: playlists[index],
-                ),
-              ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    recordShelfPadding,
-                    12,
-                    recordShelfPadding,
-                    24,
+              if (playlists.isEmpty)
+                SliverToBoxAdapter(
+                  child: _PlaylistsShelf(playlists: playlistsAsync),
+                )
+              else
+                SliverList.builder(
+                  itemCount: playlists.length,
+                  itemBuilder: (context, index) => _PlaylistShelf(
+                    key: ValueKey(playlists[index].id),
+                    // The shelves above use the first two looks.
+                    look: index + 2,
+                    playlist: playlists[index],
+                    onBrowseLibrary: browseLibrary,
                   ),
-                  child: _HomeFooter(playlists: playlistsAsync),
                 ),
-              ),
+              // Without playlists, their own shelf has the button.
+              if (playlists.isNotEmpty || playlistsAsync.hasError)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      recordShelfPadding,
+                      12,
+                      recordShelfPadding,
+                      24,
+                    ),
+                    child: _HomeFooter(playlists: playlistsAsync),
+                  ),
+                ),
               // The dock covers the bottom of the page.
               SliverPadding(
                 padding: EdgeInsets.only(
@@ -147,6 +150,113 @@ class HomeRacks extends ConsumerWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The greeting on one line, or on two when the name is too long for that.
+class _Greeting extends StatelessWidget {
+  const _Greeting({required this.name});
+
+  final String? name;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final name = this.name;
+    final key = greetingKeyForHour(DateTime.now().hour);
+    final greeting = name == null
+        ? l10n.get('welcome')
+        : l10n.format(key, {'name': name});
+    final textTheme = Theme.of(context).textTheme;
+    final style = textTheme.headlineMedium?.copyWith(
+      fontSize: 26,
+      fontWeight: FontWeight.w500,
+    );
+    return Semantics(
+      header: true,
+      label: greeting,
+      excludeSemantics: true,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final painter = TextPainter(
+            text: TextSpan(
+              text: greeting,
+              style: DefaultTextStyle.of(context).style.merge(style),
+            ),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: 1,
+          )..layout();
+          final fits = painter.width <= constraints.maxWidth;
+          painter.dispose();
+          if (fits || name == null) {
+            return Text(
+              greeting,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            );
+          }
+          return FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    l10n.get('${key}Short'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodyMedium?.copyWith(
+                      fontSize: 15,
+                      height: 18 / 15,
+                    ),
+                  ),
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style?.copyWith(fontSize: 24, height: 29 / 24),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+void _createPlaylist(BuildContext context, WidgetRef ref) =>
+    showCreatePlaylistDialog(
+      context,
+      onCreate: (name) => ref.read(playlistsProvider.notifier).create(name),
+    );
+
+/// Stands in for the playlists until there is one.
+class _PlaylistsShelf extends ConsumerWidget {
+  const _PlaylistsShelf({required this.playlists});
+
+  final AsyncValue<List<Playlist>> playlists;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    return _TrackShelf(
+      look: 2,
+      title: l10n.playlists,
+      tracks: playlists.whenData((_) => const []),
+      emptyText: l10n.get('noPlaylistsShelfDesc'),
+      emptyAction: l10n.get('createPlaylist'),
+      onEmptyAction: () => _createPlaylist(context, ref),
+      errorText: l10n.get('playlistsLoadFailedShort'),
+      onRetry: () => ref.invalidate(playlistsProvider),
+      builder: (_) => const SizedBox.shrink(),
     );
   }
 }
@@ -170,7 +280,7 @@ class _HomeFooter extends ConsumerWidget {
       runSpacing: 12,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (playlists.hasError)
+        if (playlists.hasError && (playlists.value?.isNotEmpty ?? false))
           OutlinedButton.icon(
             style: style,
             onPressed: () => ref.invalidate(playlistsProvider),
@@ -179,11 +289,7 @@ class _HomeFooter extends ConsumerWidget {
           ),
         OutlinedButton.icon(
           style: style,
-          onPressed: () => showCreatePlaylistDialog(
-            context,
-            onCreate: (name) =>
-                ref.read(playlistsProvider.notifier).create(name),
-          ),
+          onPressed: () => _createPlaylist(context, ref),
           icon: const Icon(Icons.add_rounded),
           label: Text(l10n.get('createPlaylist')),
         ),
@@ -193,20 +299,34 @@ class _HomeFooter extends ConsumerWidget {
 }
 
 class _PlaylistShelf extends ConsumerWidget {
-  const _PlaylistShelf({super.key, required this.playlist});
+  const _PlaylistShelf({
+    super.key,
+    required this.look,
+    required this.playlist,
+    required this.onBrowseLibrary,
+  });
 
+  final int look;
   final Playlist playlist;
+  final VoidCallback onBrowseLibrary;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final detail = ref.watch(playlistDetailProvider(playlist.id));
     return _TrackShelf(
+      look: look,
       title: playlist.name,
       onOpen: () =>
           context.router.root.push(PlaylistDetailRoute(id: playlist.id)),
       tracks: detail.whenData((value) => value.tracks),
-      emptyText: l10n.get('emptyPlaylist'),
+      emptyText: playlist.canEdit
+          ? l10n.get('emptyPlaylistEditableDesc')
+          : l10n.format('emptyPlaylistReadOnlyDesc', {
+              'owner': playlist.ownerName ?? l10n.get('otherFamilyMember'),
+            }),
+      emptyAction: playlist.canEdit ? l10n.get('browseLibrary') : null,
+      onEmptyAction: onBrowseLibrary,
       errorText: l10n.get('playlistLoadFailed'),
       onRetry: () => ref.invalidate(playlistDetailProvider(playlist.id)),
       builder: (tracks) => _PlayableRack(
@@ -223,8 +343,9 @@ class _PlaylistShelf extends ConsumerWidget {
 /// the page does not jump while the shelves fill.
 class _TrackShelf extends StatelessWidget {
   const _TrackShelf({
+    required this.look,
     required this.title,
-    required this.onOpen,
+    this.onOpen,
     required this.tracks,
     required this.emptyText,
     required this.errorText,
@@ -233,15 +354,23 @@ class _TrackShelf extends StatelessWidget {
     this.height = recordRackHeight,
     this.emptyAction,
     this.onEmptyAction,
+    this.emphasized = false,
   });
 
+  /// See [ListeningShelf.look].
+  final int look;
   final String title;
-  final VoidCallback onOpen;
+
+  /// Opens the full list, once there is something in it.
+  final VoidCallback? onOpen;
   final AsyncValue<List<Track>> tracks;
   final double height;
   final String emptyText;
   final String? emptyAction;
   final VoidCallback? onEmptyAction;
+
+  /// Makes the empty shelf's action the main one of the page.
+  final bool emphasized;
   final String errorText;
   final VoidCallback onRetry;
   final Widget Function(List<Track> tracks) builder;
@@ -254,62 +383,31 @@ class _TrackShelf extends StatelessWidget {
     if (value != null && value.isNotEmpty) {
       content = SizedBox(height: height, child: builder(value));
     } else if (value != null) {
-      content = _ShelfNotice(
-        text: emptyText,
+      content = ListeningShelf(
+        look: look,
         height: height,
+        text: emptyText,
         actionLabel: emptyAction,
         onAction: onEmptyAction,
+        emphasized: emphasized,
       );
     } else if (tracks.hasError) {
-      content = _ShelfNotice(
-        text: errorText,
+      content = ListeningShelf(
+        look: look,
         height: height,
+        text: errorText,
         actionLabel: l10n.get('retry'),
         onAction: onRetry,
       );
     } else {
       content = _EmptySleeves(height: height);
     }
-    return RecordShelf(title: title, onOpen: onOpen, child: content);
+    return RecordShelf(
+      title: title,
+      onOpen: value != null && value.isEmpty ? null : onOpen,
+      child: content,
+    );
   }
-}
-
-class _ShelfNotice extends StatelessWidget {
-  const _ShelfNotice({
-    required this.text,
-    required this.height,
-    this.actionLabel,
-    this.onAction,
-  });
-
-  final String text;
-  final double height;
-  final String? actionLabel;
-  final VoidCallback? onAction;
-
-  @override
-  Widget build(BuildContext context) => ConstrainedBox(
-    constraints: BoxConstraints(minHeight: height, minWidth: double.infinity),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: recordShelfPadding),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(text, style: Theme.of(context).textTheme.bodyMedium),
-          if (actionLabel != null)
-            TextButton(
-              style: TextButton.styleFrom(
-                minimumSize: Size(0, context.followTokens.minimumTapTarget),
-                padding: const EdgeInsets.only(right: 16),
-              ),
-              onPressed: onAction,
-              child: Text(actionLabel!),
-            ),
-        ],
-      ),
-    ),
-  );
 }
 
 class _EmptySleeves extends StatelessWidget {

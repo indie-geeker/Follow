@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -36,12 +38,15 @@ class AppStateView extends StatelessWidget {
         final resolvedIllustrationSize =
             illustrationSize ?? (constraints.maxWidth >= 800 ? 220.0 : 172.0);
         final resolvedPadding = padding.resolve(Directionality.of(context));
-        final minimumContentHeight = constraints.hasBoundedHeight
-            ? (constraints.maxHeight - resolvedPadding.vertical).clamp(
-                0.0,
-                double.infinity,
-              )
-            : 0.0;
+        // Inside a scrolling page there is no largest height, but the page
+        // still says how much room there is to fill.
+        final availableHeight = constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : constraints.minHeight;
+        final minimumContentHeight = math.max(
+          0.0,
+          availableHeight - resolvedPadding.vertical,
+        );
         return SingleChildScrollView(
           padding: resolvedPadding,
           child: ConstrainedBox(
@@ -88,6 +93,33 @@ class AppStateView extends StatelessWidget {
       },
     );
   }
+}
+
+/// A state view that can be pulled down to load the page again, centered in
+/// the part of the page that the dock leaves free.
+class RefreshableState extends StatelessWidget {
+  const RefreshableState({
+    super.key,
+    required this.onRefresh,
+    required this.child,
+  });
+
+  final Future<void> Function() onRefresh;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => RefreshIndicator(
+    onRefresh: onRefresh,
+    child: LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          child: SafeArea(top: false, child: child),
+        ),
+      ),
+    ),
+  );
 }
 
 class _StateIllustrationSpecification {

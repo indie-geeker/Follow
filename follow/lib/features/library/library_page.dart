@@ -13,7 +13,7 @@ import 'package:follow/features/library/widgets/library_racks.dart';
 import 'package:follow/features/library/widgets/library_search_box.dart';
 import 'package:follow/features/library/widgets/track_filter_bar.dart';
 import 'package:follow/router/mobile_navigation.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/section_header.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
@@ -173,35 +173,23 @@ class LibraryTracks extends ConsumerWidget {
           final filtered = ref.watch(
             trackFilterProvider.select((filter) => filter.hidesTracks),
           );
-          return RefreshIndicator(
+          return RefreshableState(
             onRefresh: notifier.refresh,
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  // On phones the dock covers the bottom of the list.
-                  child: SafeArea(
-                    top: false,
-                    child: filtered
-                        ? AppStateView(
-                            kind: AppStateKind.noResults,
-                            title: l10n.get('noMatchingSongs'),
-                            description: l10n.get('noMatchingSongsDesc'),
-                            actionLabel: l10n.get('clearFilter'),
-                            onAction: ref
-                                .read(trackFilterProvider.notifier)
-                                .clearFilters,
-                          )
-                        : AppStateView(
-                            kind: AppStateKind.emptyLibrary,
-                            title: l10n.get('noTracks'),
-                            description: l10n.get('noTracksDesc'),
-                          ),
+            child: filtered
+                ? AppStateView(
+                    kind: AppStateKind.noResults,
+                    title: l10n.get('noMatchingSongs'),
+                    description: l10n.get('noMatchingSongsDesc'),
+                    actionLabel: l10n.get('clearFilter'),
+                    onAction: ref
+                        .read(trackFilterProvider.notifier)
+                        .clearFilters,
+                  )
+                : AppStateView(
+                    kind: AppStateKind.emptyLibrary,
+                    title: l10n.get('noTracks'),
+                    description: l10n.get('noTracksDesc'),
                   ),
-                ),
-              ),
-            ),
           );
         }
         final hasMore = notifier.hasMore;
@@ -248,12 +236,7 @@ class LibraryTracks extends ConsumerWidget {
           ),
         );
       },
-      // Cut off, rather than too tall, on a phone held sideways.
-      loading: () => const SingleChildScrollView(
-        physics: NeverScrollableScrollPhysics(),
-        padding: EdgeInsets.all(16),
-        child: AppContentSkeleton(),
-      ),
+      loading: () => const SafeArea(top: false, child: AppLoadingView()),
       error: (e, _) => SafeArea(
         top: false,
         child: AppStateView(

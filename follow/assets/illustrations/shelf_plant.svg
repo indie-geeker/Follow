@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-19 -111 101 111">
+  <g transform="translate(19.9 -40.0) rotate(-38)">
+  <path d="M0 0C-13 -18 -12 -44 0 -62C12 -44 13 -18 0 0Z" fill="#539A62"/>
+  <path d="M0 -4V-50" stroke="#3A6C45" stroke-width="1.5"/>
+  </g>
+  <g transform="translate(44.1 -40.6) rotate(36)">
+  <path d="M0 0C-13 -18 -12 -44 0 -62C12 -44 13 -18 0 0Z" fill="#539A62"/>
+  <path d="M0 -4V-50" stroke="#3A6C45" stroke-width="1.5"/>
+  </g>
+  <g transform="translate(24.85 -45.4) rotate(-18)">
+  <path d="M0 0C-13 -18 -12 -44 0 -62C12 -44 13 -18 0 0Z" fill="#7FBE6E"/>
+  <path d="M0 -4V-50" stroke="#59854D" stroke-width="1.5"/>
+  </g>
+  <g transform="translate(39.7 -46.0) rotate(20)">
+  <path d="M0 0C-13 -18 -12 -44 0 -62C12 -44 13 -18 0 0Z" fill="#7FBE6E"/>
+  <path d="M0 -4V-50" stroke="#59854D" stroke-width="1.5"/>
+  </g>
+  <g transform="translate(32.0 -48.4) rotate(0)">
+  <path d="M0 0C-13 -18 -12 -44 0 -62C12 -44 13 -18 0 0Z" fill="#539A62"/>
+  <path d="M0 -4V-50" stroke="#3A6C45" stroke-width="1.5"/>
+  </g>
+  <path d="M8 -42H56L51 -3Q50.500 0 47 0H17Q13.500 0 13 -3Z" fill="#E3B94F"/>
+  <rect x="5" y="-46" width="54" height="10" rx="2" fill="#FFD35A"/>
+</svg>

@@ -7,7 +7,7 @@ import 'playlist_management.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/play_all_tile.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
@@ -32,10 +32,7 @@ class PlaylistView extends ConsumerWidget {
           Expanded(child: _buildTracks(context, ref, playlist)),
         ],
       ),
-      loading: () => const Padding(
-        padding: EdgeInsets.all(16),
-        child: AppContentSkeleton(),
-      ),
+      loading: () => const AppLoadingView(),
       error: (e, _) => AppStateView(
         kind: AppStateKind.failure,
         title: l10n.get('playlistLoadFailed'),
@@ -54,26 +51,16 @@ class PlaylistView extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final tracks = playlist.tracks;
     if (tracks.isEmpty) {
-      return RefreshIndicator(
+      return RefreshableState(
         onRefresh: () => ref.refresh(playlistDetailProvider(playlistId).future),
-        child: LayoutBuilder(
-          builder: (context, constraints) => SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: constraints.maxHeight),
-              child: AppStateView(
-                kind: AppStateKind.emptyPlaylist,
-                title: l10n.get('emptyPlaylist'),
-                description: playlist.canEdit
-                    ? l10n.get('emptyPlaylistEditableDesc')
-                    : l10n.format('emptyPlaylistReadOnlyDesc', {
-                        'owner':
-                            playlist.ownerName ??
-                            l10n.get('otherFamilyMember'),
-                      }),
-              ),
-            ),
-          ),
+        child: AppStateView(
+          kind: AppStateKind.emptyPlaylist,
+          title: l10n.get('emptyPlaylist'),
+          description: playlist.canEdit
+              ? l10n.get('emptyPlaylistEditableDesc')
+              : l10n.format('emptyPlaylistReadOnlyDesc', {
+                  'owner': playlist.ownerName ?? l10n.get('otherFamilyMember'),
+                }),
         ),
       );
     }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,7 +10,8 @@ import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/data/models/track.dart';
 import 'package:follow/data/providers/audio_provider.dart';
-import 'package:follow/shared/widgets/track_cover_image.dart';
+import 'package:follow/shared/widgets/player/record_disc.dart';
+import 'package:follow/shared/widgets/player/tonearm.dart';
 
 /// Queue indices in the order they play.
 List<int> playOrderOf({
@@ -39,7 +41,7 @@ class RecordStageGeometry {
   Offset get center =>
       Offset(size.width - 18 * scale, size.height * (290 / 500));
   double get discRadius => 138 * scale;
-  double get coverRadius => 124 * scale;
+  Rect get discRect => Rect.fromCircle(center: center, radius: discRadius);
   double get progressRadius => 160 * scale;
   double get trackRadius => 262 * scale;
 
@@ -66,6 +68,102 @@ class RecordStageGeometry {
   static const visibleTracks = 2.7;
 }
 
+/// The radii of the faint rings around a record of radius 138 * [scale]. The
+/// second one, where the covers travel, carries the [pivot] of the tonearm.
+///
+/// The record of the queue lies closer to the pivot. So as the queue opens,
+/// that ring stays with the pivot and the others are spaced around it.
+List<double> recordRingRadii({
+  required Offset center,
+  required double scale,
+  Offset? pivot,
+  double open = 0,
+}) {
+  final onStage = [for (final radius in _ringRadii) radius * scale];
+  if (pivot == null || open == 0) return onStage;
+  final reach = (pivot - center).distance;
+  final track = _ringRadii[1];
+  final inQueue = [
+    // Halfway to the ring that the record has in the queue.
+    (reach + queueRecordRing * scale) / 2,
+    reach,
+    for (final radius in _ringRadii.skip(2)) reach * radius / track,
+  ];
+  return [
+    for (var i = 0; i < onStage.length; i++)
+      i == 1
+          // On the stage the pivot is just inside of the ring.
+          ? reach + (track - Tonearm.pivotDistance) * scale * (1 - open)
+          : lerpDouble(onStage[i], inQueue[i], open)!,
+  ];
+}
+
+const _ringRadii = [200.0, 262.0, 330.0, 410.0];
+
+/// The radius of the ring close around the record in the queue, for a record
+/// of radius 138.
+const queueRecordRing = 159.0;
+
+/// Draws the rings of [radii] around a record.
+void paintRecordRings(
+  Canvas canvas, {
+  required Offset center,
+  required List<double> radii,
+  required FollowThemeTokens tokens,
+  double opacity = 1,
+}) {
+  final paint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.5;
+  for (final (i, radius) in radii.indexed) {
+    final color = i == 1
+        // The covers travel on this one.
+        ? Color.lerp(tokens.outline, tokens.plankEdge, 0.42)!
+        : tokens.outline;
+    canvas.drawCircle(
+      center,
+      radius,
+      paint..color = color.withValues(alpha: opacity),
+    );
+  }
+}
+
+/// How visible the rest of the player is while its record glides away to the
+/// queue; [open] runs from 0, on the player, to 1, in the queue.
+double playerOpacityAt(double open) => math.max(0, 1 - open * 1.4);
+
+/// The way of the record from the stage to its place in the queue. The queue
+/// draws the record itself meanwhile, above the player.
+class RecordGlide {
+  const RecordGlide({
+    required this.progress,
+    required this.center,
+    required this.radius,
+  });
+
+  /// From 0, on the stage, to 1, in the queue.
+  final ValueListenable<double> progress;
+
+  /// Where the record ends up, measured on the stage.
+  final Offset center;
+  final double radius;
+
+  Offset centerFrom(RecordStageGeometry geometry) =>
+      Offset.lerp(geometry.center, center, progress.value)!;
+
+  double scaleFrom(RecordStageGeometry geometry) =>
+      1 + (radius / geometry.discRadius - 1) * progress.value;
+
+  /// Takes what lies around the record along with it.
+  Matrix4 transformFrom(RecordStageGeometry geometry) {
+    final to = centerFrom(geometry);
+    final scale = scaleFrom(geometry);
+    return Matrix4.translationValues(to.dx, to.dy, 0)
+      ..scaleByDouble(scale, scale, 1, 1)
+      ..translateByDouble(-geometry.center.dx, -geometry.center.dy, 0, 1);
+  }
+}
+
 /// The spinning record with the neighbouring covers on a curve beside it.
 ///
 /// Dragging moves the covers along the curve. Letting go settles on the nearest
@@ -76,10 +174,12 @@ class ArcTrackSwitcher extends StatefulWidget {
     required this.tracks,
     required this.current,
     required this.isPlaying,
+    required this.turns,
     required this.onSelect,
     required this.onPreview,
     required this.onTogglePlay,
     this.progressRing,
+    this.glide,
   });
 
   /// Tracks in play order.
@@ -88,19 +188,23 @@ class ArcTrackSwitcher extends StatefulWidget {
   /// Position of the playing track in [tracks].
   final int current;
   final bool isPlaying;
+
+  /// Turns the record.
+  final Animation<double> turns;
   final ValueChanged<int> onSelect;
 
   /// Reports the track nearest to the middle whenever it changes.
   final ValueChanged<int> onPreview;
   final VoidCallback onTogglePlay;
   final Widget? progressRing;
+  final RecordGlide? glide;
 
   @override
   State<ArcTrackSwitcher> createState() => _ArcTrackSwitcherState();
 }
 
 class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
-    with TickerProviderStateMixin {
+    with SingleTickerProviderStateMixin {
   static const _overshoot = 0.35;
   static const _flickVelocity = 320.0;
 
@@ -109,10 +213,6 @@ class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
     vsync: this,
     value: widget.current.toDouble(),
   )..addListener(_reportNearest);
-  late final AnimationController _spin = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 16),
-  );
   late int _nearest = widget.current;
   bool _dragging = false;
   double _dragOrigin = 0;
@@ -123,15 +223,8 @@ class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
   int get _last => math.max(0, widget.tracks.length - 1);
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _updateSpin();
-  }
-
-  @override
   void didUpdateWidget(ArcTrackSwitcher oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _updateSpin();
     final sameTracks = listEquals(
       [for (final track in oldWidget.tracks) track.id],
       [for (final track in widget.tracks) track.id],
@@ -159,17 +252,7 @@ class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
     }
     _picked = null;
     _position.dispose();
-    _spin.dispose();
     super.dispose();
-  }
-
-  void _updateSpin() {
-    final spins = widget.isPlaying && !MediaQuery.disableAnimationsOf(context);
-    if (spins && !_spin.isAnimating) {
-      _spin.repeat();
-    } else if (!spins && _spin.isAnimating) {
-      _spin.stop();
-    }
   }
 
   void _reportNearest() {
@@ -268,16 +351,52 @@ class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
             explicitChildNodes: true,
             label: l10n.get('switchTrack'),
             child: AnimatedBuilder(
-              animation: _position,
-              builder: (context, _) => Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  if (widget.progressRing != null)
-                    Positioned.fill(child: widget.progressRing!),
-                  _buildRecord(context, geometry),
-                  ..._buildTracks(context, geometry),
-                ],
-              ),
+              animation: Listenable.merge([_position, widget.glide?.progress]),
+              builder: (context, _) {
+                final glide = widget.glide;
+                final open = glide?.progress.value ?? 0;
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    if (widget.progressRing != null)
+                      Positioned.fill(
+                        child: Opacity(
+                          opacity: playerOpacityAt(open),
+                          child: Transform(
+                            transform:
+                                glide?.transformFrom(geometry) ??
+                                Matrix4.identity(),
+                            child: widget.progressRing,
+                          ),
+                        ),
+                      ),
+                    Positioned.fromRect(
+                      rect: geometry.discRect,
+                      child: Opacity(
+                        opacity: open > 0 ? 0 : 1,
+                        child: RecordDisc(
+                          track: widget.tracks[_nearest.clamp(0, _last)],
+                          size: geometry.discRadius * 2,
+                          turns: widget.turns,
+                          isPlaying: widget.isPlaying,
+                          onTogglePlay: widget.onTogglePlay,
+                        ),
+                      ),
+                    ),
+                    Positioned.fromRect(
+                      rect: Tonearm.rectFor(
+                        geometry.center,
+                        geometry.discRadius,
+                      ),
+                      child: Opacity(
+                        opacity: open > 0 ? 0 : 1,
+                        child: Tonearm(onRecord: widget.isPlaying),
+                      ),
+                    ),
+                    ..._buildTracks(context, geometry, playerOpacityAt(open)),
+                  ],
+                );
+              },
             ),
           ),
         );
@@ -285,51 +404,10 @@ class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
     );
   }
 
-  Widget _buildRecord(BuildContext context, RecordStageGeometry geometry) {
-    final tokens = context.followTokens;
-    final l10n = AppLocalizations.of(context);
-    final track = widget.tracks[_nearest.clamp(0, _last)];
-    return Positioned.fromRect(
-      rect: Rect.fromCircle(
-        center: geometry.center,
-        radius: geometry.discRadius,
-      ),
-      child: Semantics(
-        container: true,
-        button: true,
-        label: l10n.get(widget.isPlaying ? 'pause' : 'play'),
-        excludeSemantics: true,
-        onTap: widget.onTogglePlay,
-        // Round to the touch too: the progress curve passes its corners.
-        child: ClipOval(
-          child: GestureDetector(
-            onTap: widget.onTogglePlay,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: tokens.vinyl,
-              ),
-              child: Center(
-                child: RepaintBoundary(
-                  child: RotationTransition(
-                    turns: _spin,
-                    child: _RoundCover(
-                      track: track,
-                      size: geometry.coverRadius * 2,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   List<Widget> _buildTracks(
     BuildContext context,
     RecordStageGeometry geometry,
+    double opacity,
   ) {
     final l10n = AppLocalizations.of(context);
     final tokens = context.followTokens;
@@ -374,7 +452,8 @@ class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
                 onTap: () => _pick(index),
                 child: Center(
                   child: Opacity(
-                    opacity: RecordStageGeometry.trackOpacity(distance),
+                    opacity:
+                        opacity * RecordStageGeometry.trackOpacity(distance),
                     child: Container(
                       width: frame,
                       height: frame,
@@ -389,7 +468,7 @@ class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
                           width: 2 * geometry.scale,
                         ),
                       ),
-                      child: _RoundCover(
+                      child: RoundCover(
                         track: widget.tracks[index],
                         size: size,
                       ),
@@ -402,20 +481,4 @@ class _ArcTrackSwitcherState extends State<ArcTrackSwitcher>
         }(),
     ];
   }
-}
-
-class _RoundCover extends StatelessWidget {
-  const _RoundCover({required this.track, required this.size});
-
-  final Track track;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => TrackCoverImage(
-    track: track,
-    size: size,
-    borderRadius: BorderRadius.circular(size / 2),
-    // One decoded size per cover, whatever its place on the arc.
-    memCacheWidth: size > 130 ? 744 : 252,
-  );
 }

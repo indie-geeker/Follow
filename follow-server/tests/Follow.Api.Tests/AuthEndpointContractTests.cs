@@ -4,6 +4,7 @@ using Follow.Api.Middleware;
 using Follow.Core.Exceptions;
 using Follow.Shared.DTOs;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Follow.Api.Tests;
@@ -118,6 +119,25 @@ public class AuthEndpointContractTests
         Assert.NotNull(error);
         Assert.Equal(500, error.Code);
         Assert.Equal(GlobalExceptionHandler.GenericServerErrorMessage, error.Message);
+        Assert.DoesNotContain("internal sensitive details", error.Message);
+    }
+
+    [Fact]
+    public async Task GlobalExceptionHandler_ReportsConcurrentEditsAsConflict()
+    {
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+        var handler = new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance);
+
+        await handler.InvokeAsync(
+            context, _ => throw new DbUpdateConcurrencyException("internal sensitive details"));
+
+        Assert.Equal(StatusCodes.Status409Conflict, context.Response.StatusCode);
+        context.Response.Body.Position = 0;
+        var error = await JsonSerializer.DeserializeAsync<ApiResponse>(
+            context.Response.Body,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal(409, error!.Code);
         Assert.DoesNotContain("internal sensitive details", error.Message);
     }
 

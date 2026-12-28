@@ -135,11 +135,61 @@ public class AuthSessionServiceTests
 
         Assert.Equal(registered.SessionId, refreshed.SessionId);
         Assert.NotEqual(registered.RefreshToken, refreshed.RefreshToken);
+        await BackdateRotationAsync(context, AuthService.RefreshReplayWindow + TimeSpan.FromSeconds(1));
         await Assert.ThrowsAsync<DomainUnauthorizedException>(() =>
             service.RefreshTokenAsync(new RefreshTokenRequest(registered.RefreshToken)));
         Assert.False(await service.IsSessionActiveAsync(
             registered.User.Id,
             registered.SessionId));
+    }
+
+    [Fact]
+    public async Task Refresh_AfterLostReply_ReturnsTheSameNewTokenAndKeepsTheSession()
+    {
+        await using var context = CreateContext();
+        var service = CreateService(context);
+        var registered = await RegisterViaInvitationAsync(
+            context, service, "member", "member@example.com", "StrongPassword!2026");
+
+        var lost = await service.RefreshTokenAsync(new RefreshTokenRequest(registered.RefreshToken));
+        var retried = await service.RefreshTokenAsync(new RefreshTokenRequest(registered.RefreshToken));
+        var retriedAgain = await service.RefreshTokenAsync(new RefreshTokenRequest(registered.RefreshToken));
+        var next = await service.RefreshTokenAsync(new RefreshTokenRequest(retried.RefreshToken));
+
+        Assert.Equal(lost.RefreshToken, retried.RefreshToken);
+        Assert.Equal(lost.RefreshToken, retriedAgain.RefreshToken);
+        Assert.NotEqual(retried.RefreshToken, next.RefreshToken);
+        Assert.True(await service.IsSessionActiveAsync(registered.User.Id, registered.SessionId));
+    }
+
+    [Fact]
+    public async Task Refresh_WithATokenReplacedTwice_IsRejected()
+    {
+        await using var context = CreateContext();
+        var service = CreateService(context);
+        var registered = await RegisterViaInvitationAsync(
+            context, service, "member", "member@example.com", "StrongPassword!2026");
+        var second = await service.RefreshTokenAsync(new RefreshTokenRequest(registered.RefreshToken));
+        await service.RefreshTokenAsync(new RefreshTokenRequest(second.RefreshToken));
+
+        await Assert.ThrowsAsync<DomainUnauthorizedException>(() =>
+            service.RefreshTokenAsync(new RefreshTokenRequest(registered.RefreshToken)));
+    }
+
+    [Fact]
+    public async Task Login_WithoutPassword_IsRejectedLikeAWrongPassword()
+    {
+        await using var context = CreateContext();
+        var service = CreateService(context, new PasswordHasher());
+        await RegisterViaInvitationAsync(
+            context, service, "member", "member@example.com", "StrongPassword!2026");
+
+        var known = await Assert.ThrowsAsync<DomainUnauthorizedException>(() =>
+            service.LoginAsync(new LoginRequest("member", null!)));
+        var unknown = await Assert.ThrowsAsync<DomainUnauthorizedException>(() =>
+            service.LoginAsync(new LoginRequest("nobody", null!)));
+
+        Assert.Equal(unknown.Message, known.Message);
     }
 
     [Fact]
@@ -342,22 +392,32 @@ public class AuthSessionServiceTests
             userAgent);
     }
 
-    private static AuthService CreateService(FollowDbContext context)
+    private static AuthService CreateService(
+        FollowDbContext context,
+        IPasswordHasher? passwordHasher = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["JwtSettings:RefreshTokenExpirationDays"] = "7"
+                ["JwtSettings:RefreshTokenExpirationDays"] = "7",
+                ["JwtSettings:SecretKey"] = "test-only-signing-key-32-bytes-long"
             })
             .Build();
 
         return new AuthService(
             context,
-            new TestPasswordHasher(),
+            passwordHasher ?? new TestPasswordHasher(),
             new TestJwtService(),
-            new RefreshTokenProtector(),
+            new RefreshTokenProtector(configuration),
             configuration,
             new InvitationService(context));
+    }
+
+    private static async Task BackdateRotationAsync(FollowDbContext context, TimeSpan age)
+    {
+        var session = await context.UserSessions.SingleAsync();
+        session.RotatedAt = DateTime.UtcNow - age;
+        await context.SaveChangesAsync();
     }
 
     private static async Task<object> CaptureRefresh(

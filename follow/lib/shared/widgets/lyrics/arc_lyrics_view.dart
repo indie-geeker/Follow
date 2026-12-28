@@ -7,7 +7,7 @@ import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/models/lyric_line.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/lyrics/lyrics_failure_view.dart';
 import 'package:follow/shared/widgets/lyrics/timed_lyric_text.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
@@ -41,10 +41,7 @@ class ArcLyricsView extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final textTheme = Theme.of(context).textTheme;
     return lyrics.when(
-      loading: () => const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 32, vertical: 48),
-        child: AppContentSkeleton(itemCount: 4, itemHeight: 20, spacing: 16),
-      ),
+      loading: () => const AppLoadingView(),
       error: (_, _) => const LyricsFailureView(),
       data: (lines) {
         if (lines.isEmpty) {

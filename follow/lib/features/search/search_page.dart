@@ -13,7 +13,7 @@ import 'package:follow/features/search/providers/search_provider.dart';
 import 'package:follow/features/search/widgets/search_crate_page.dart';
 import 'package:follow/router/mobile_navigation.dart';
 import 'package:follow/shared/widgets/desktop_player_bar.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
@@ -319,10 +319,7 @@ class _DesktopSearchState extends ConsumerState<_DesktopSearch> {
           ),
         );
       },
-      loading: () => const Padding(
-        padding: EdgeInsets.all(16),
-        child: AppContentSkeleton(itemCount: 5),
-      ),
+      loading: () => const AppLoadingView(),
       error: (e, _) => AppStateView(
         kind: AppStateKind.failure,
         title: l10n.get('searchFailed'),

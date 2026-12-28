@@ -90,7 +90,7 @@ test('Element Plus is registered through the scoped plugin instead of the full b
 test('large framework dependencies are split into cacheable vendor chunks', () => {
   const config = readProjectFile('vite.config.ts')
 
-  assert.match(config, /manualChunks/)
+  assert.match(config, /codeSplitting/)
   assert.match(config, /element-plus/)
   assert.match(config, /vue-vendor/)
 })

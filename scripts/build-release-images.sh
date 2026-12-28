@@ -10,7 +10,7 @@ REGISTRY=""
 OUTPUT_DIR="$REPO_ROOT/tmp/release"
 INCLUDE_POSTGRES="false"
 MINIO_TAG="RELEASE.2025-10-15T17-29-55Z"
-POSTGRES_DIGEST_IMAGE="postgres:18@sha256:5773fe724c49c42a7a9ca70202e11e1dff21fb7235b335a73f39297d200b73a2"
+POSTGRES_DIGEST_IMAGE="postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"
 
 usage() {
   cat <<'EOF'
@@ -19,7 +19,7 @@ Usage: scripts/build-release-images.sh [options]
 Build Follow Docker images locally for an x86_64 (linux/amd64) server.
 
 Options:
-  --mode <full|update>    full: build api + admin + minio (first deploy)
+  --mode <full|update>    full: build api + admin + minio (server lacks this MinIO image)
                           update: build api + admin only (default)
   --tag <tag>             Release image tag (default: vYYYYMMDD-HHMM)
   --platform <platform>   Target platform (default: linux/amd64)

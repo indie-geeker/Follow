@@ -1,14 +1,16 @@
-# Follow 服务器部署、Nginx 反代、更新与回滚操作指南
+# Follow 服务器部署、Nginx 反代与重新部署操作指南
 
 本文档覆盖 Follow 家庭音乐服务（**PostgreSQL 18 + MinIO + .NET 10 API + Vue 3 管理后台**，无 Redis）在生产服务器上的完整部署与运维流程，包括：
 
 - 本地跨架构打包构建 `linux/amd64` 镜像（离线归档包或私有镜像仓库）
 - Ubuntu 24.04 (`x86_64`) 服务器与宝塔面板环境准备
 - 宝塔面板 Nginx 与原生 Ubuntu Nginx 的 HTTPS 反向代理配置及避坑说明
-- 存储规划、首次启动、全链路验收、日常版本更新、异常回滚与故障排查
+- 存储规划、首次启动、全链路验收、重新部署与故障排查
 - 服务器源码直建方案、本地预览验收及 Flutter Release 客户端打包
 
 > 仓库内另有一份侧重本机源码 Compose 网络边界与安全验收清单的文档：[follow-server/docs/deployment-guide.md](../follow-server/docs/deployment-guide.md)。
+
+> **当前处于开发阶段**：每次部署都是一套全新的服务，从空数据库开始。版本之间不迁移数据，也不提供备份、升级或回滚流程。发布新版本请按[第六节](#六重新部署新版本)操作。
 
 ---
 
@@ -42,7 +44,7 @@
   - 管理后台“上传电脑文件夹”依赖浏览器 Web Crypto 计算分片 SHA-256，远程域名必须为 HTTPS（安全上下文）。
   - Flutter Profile / Release 客户端强制校验 HTTPS origin。
 - **端口最小暴露**：防火墙与云安全组只开放 `80`/`443`（以及 SSH / 宝塔面板自身管理端口），**严禁开放 `3000`、`5050`、`5432`、`9000`、`9001`**，也不要将 Compose 中的 `127.0.0.1` 改为 `0.0.0.0`。
-- **真实客户端 IP 透传**：[docker-compose.release.yml](../docker-compose.release.yml) 默认通过 `ForwardedHeaders__KnownNetworks__0=172.16.0.0/12` 信任 Docker 内网，配合宿主机 Nginx 的 `proxy_set_header X-Forwarded-For $remote_addr;`（单层反代防伪造），可确保登录/刷新限流与设备会话记录真实客户端 IP。
+- **真实客户端 IP 透传**：[docker-compose.release.yml](../docker-compose.release.yml) 默认信任 Docker 自动分配的两个网段 `172.16.0.0/12` 与 `192.168.0.0/16`，配合宿主机 Nginx 的 `proxy_set_header X-Forwarded-For $remote_addr;`（单层反代防伪造），可确保登录/刷新限流与设备会话记录真实客户端 IP。
 
 ---
 
@@ -58,7 +60,7 @@
 
 ### 2. Ubuntu 24.04 (`x86_64`) 服务器准备
 
-- **配置建议**：建议至少 **2 vCPU / 4 GB 内存**；系统盘或数据盘按曲库体积预留充足空间（MinIO 存储音频/封面/歌词，另需为数据库备份和上传暂存留出余量）。
+- **配置建议**：建议至少 **2 vCPU / 4 GB 内存**；系统盘或数据盘按曲库体积预留充足空间（MinIO 存储音频/封面/歌词，另需为上传暂存留出余量）。
 - **安装 Docker Engine 与 Docker Compose v2**（二选一）：
   - **方式 A（宝塔面板安装）**：登录宝塔面板 → 左侧菜单「Docker」→ 按提示一键安装 Docker 与 Docker Compose。
   - **方式 B（Ubuntu 命令行官方源安装）**：
@@ -98,7 +100,7 @@
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `--mode <full\|update>` | `update` | `full` 构建 `api + admin + minio`（首次部署）；`update` 仅构建 `api + admin`（日常更新） |
+| `--mode <full\|update>` | `update` | `full` 构建 `api + admin + minio`（服务器上还没有当前 MinIO 镜像时使用）；`update` 仅构建 `api + admin` |
 | `--tag <tag>` | `vYYYYMMDD-HHMM` | 镜像版本号（建议显式指定，便于与 `.env` 的 `FOLLOW_IMAGE_TAG` 严格对应） |
 | `--platform <platform>` | `linux/amd64` | 目标 CPU 架构 |
 | `--output <dir>` | `tmp/release` | 离线 `.tar.gz` 压缩包输出目录 |
@@ -154,7 +156,7 @@ bash scripts/build-release-images.sh \
 服务器无需拉取 Git 源码，仅需运行目录 `/opt/follow`：
 
 ```bash
-ssh root@<服务器IP> "mkdir -p /opt/follow/.local-backups && chmod 700 /opt/follow/.local-backups"
+ssh root@<服务器IP> "mkdir -p /opt/follow"
 
 # 离线压缩包模式：上传纯运行版 Compose 文件和镜像包
 scp docker-compose.release.yml "tmp/release/follow-full-${TAG}.tar.gz" root@<服务器IP>:/opt/follow/
@@ -228,7 +230,7 @@ POSTGRES_PASSWORD=请替换为随机强密码
 # 至少 32 字节的高熵随机值
 JWT_SECRET=请替换为至少32字节随机密钥
 
-# 服务器稳定公开身份与发现元数据（必填；FOLLOW_INSTANCE_ID 须为持久化 UUID，升级/恢复期间不可修改）
+# 服务器稳定公开身份与发现元数据（必填；FOLLOW_INSTANCE_ID 须为 UUID）
 FOLLOW_INSTANCE_ID=请替换为uuidgen生成的UUID
 FOLLOW_INSTANCE_NAME=Family Music
 FOLLOW_PRIVACY_POLICY_URL=https://music.yourdomain.com/privacy
@@ -243,9 +245,6 @@ ADMIN_PASSWORD=请替换为管理员强密码
 MINIO_ROOT_USER=follow
 MINIO_ROOT_PASSWORD=请替换为随机强密码
 
-# Docker 内网可信反代网段（宿主机 Nginx -> admin 容器 -> api）
-FOLLOW_TRUSTED_PROXY_NETWORK=172.16.0.0/12
-
 # 可选：仅当同时叠加 docker-compose.import.yml 挂载服务器本地音乐目录时启用（目录须已存在）
 # FOLLOW_IMPORT_SOURCE_PATH=/data/music-library
 EOF
@@ -259,10 +258,10 @@ chmod 600 /opt/follow/.env
 
 ### 4. （可选）大容量数据盘存储与本地音乐目录挂载
 
-默认情况下，[docker-compose.release.yml](../docker-compose.release.yml) 使用 Docker 命名卷 `postgres_data`（挂载到容器 `/var/lib/postgresql`，注意 PostgreSQL 18 路径不再是旧版的 `/var/lib/postgresql/data`）和 `minio_data`（挂载到容器 `/data`），存储在 `/var/lib/docker/volumes/`。
+默认情况下，[docker-compose.release.yml](../docker-compose.release.yml) 使用 Docker 命名卷 `postgres_data`（挂载到容器 `/var/lib/postgresql`）和 `minio_data`（挂载到容器 `/data`），存储在 `/var/lib/docker/volumes/`。
 
 - **情况 A：将 MinIO 对象存储放到大容量数据盘（如 `/data/follow/minio`）**
-  建议新建独立覆盖文件 `/opt/follow/docker-compose.storage.yml`（避免直接改 `docker-compose.release.yml` 导致日后更新被覆盖）：
+  建议新建独立覆盖文件 `/opt/follow/docker-compose.storage.yml`（重新部署时会覆盖 `docker-compose.release.yml`，不要直接修改它）：
   ```bash
   mkdir -p /data/follow/minio
   cat > /opt/follow/docker-compose.storage.yml << 'EOF'
@@ -438,9 +437,9 @@ curl --fail --head http://127.0.0.1:3000/
 
 ### 5.3 进阶网络注意事项
 
-- **自定义 Docker 网段**：如果服务器在 `/etc/docker/daemon.json` 中自定义了 Docker 地址池（非 `172.16.0.0/12`，如 `10.x.x.x` 或 `192.168.x.x`），请查看实际 `web` 网络子网并更新 `.env` 中的 `FOLLOW_TRUSTED_PROXY_NETWORK`：
+- **自定义 Docker 网段**：Compose 默认信任 `172.16.0.0/12` 与 `192.168.0.0/16`，已覆盖 Docker Engine、Docker Desktop 与 OrbStack 的默认地址池。只有在 `/etc/docker/daemon.json` 中改用其他地址池（如 `10.x.x.x`）时，才需要查看实际子网，并在 `.env` 中设置 `FOLLOW_TRUSTED_PROXY_NETWORK`（多个 CIDR 用逗号分隔）：
   ```bash
-  docker network inspect follow_web --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
+  docker network inspect follow_web follow_local --format '{{.Name}}: {{range .IPAM.Config}}{{.Subnet}}{{end}}'
   ```
 - **前置有 CDN / Cloudflare / 云负载均衡（SLB）**：不要将 `0.0.0.0/0` 写入 `FOLLOW_TRUSTED_PROXY_NETWORK`，也不要直接信任未校验的客户端 `X-Forwarded-For`。应在宿主机 Nginx 配置 `set_real_ip_from <CDN或SLB网段>;` 与 `real_ip_header X-Forwarded-For;`（或 `CF-Connecting-IP`），由 Nginx 还原真实 `$remote_addr` 后再按上述规则转发。
 
@@ -459,13 +458,11 @@ curl --fail --head http://127.0.0.1:3000/
 
 ---
 
-## 六、版本更新与平滑升级
+## 六、重新部署新版本
 
-> **安全铁律**：严禁在生产环境执行 `docker compose down -v`！`-v` 会直接删除 PostgreSQL 与 MinIO 数据卷，导致所有数据库记录与曲库文件永久丢失。
+每次部署都会清空上一版的数据，再从空数据库启动。
 
-### 场景 A：日常业务版本更新（最常见，仅更新 `api` + `admin`）
-
-日常业务更新不会重建 `postgres` 与 `minio`，业务数据完全保留。
+> **会永久删除的内容**：账号、收藏、播放列表、手工编辑，以及上传到 MinIO 或 `follow_storage` 卷的音乐、封面和歌词。只读挂载的音乐目录（直读模式与 `docker-compose.import.yml`）不受影响。客户端需要重新登录。
 
 #### 1. 本地构建新版本镜像
 
@@ -473,132 +470,46 @@ curl --fail --head http://127.0.0.1:3000/
 export TAG="v$(date +%Y%m%d-%H%M)"
 echo "New TAG: $TAG"
 
-# 方式 A：离线导出仅包含 api + admin 的轻量升级包
+# 服务器上已有当前版本的 MinIO 镜像时，只需构建 api + admin；否则改用 --mode full
 bash scripts/build-release-images.sh --mode update --tag "$TAG"
-scp "tmp/release/follow-update-${TAG}.tar.gz" root@<服务器IP>:/opt/follow/
+scp "tmp/release/follow-update-${TAG}.tar.gz" docker-compose.release.yml root@<服务器IP>:/opt/follow/
 
-# 方式 B：推送到私有镜像仓库（若采用仓库模式则用此命令代替上面两行）
+# 使用私有镜像仓库时，用以下命令代替上面的构建命令，且只需上传 Compose 文件
 # bash scripts/build-release-images.sh --mode update --tag "$TAG" --registry registry.example.com/your-ns/
 ```
 
-> **提示**：若本次代码更新同步修改了仓库根目录的 `docker-compose.release.yml`（例如新增环境变量或健康检查参数），请一并上传并在服务器覆盖前做好备份：
-> ```bash
-> ssh root@<服务器IP> "cp /opt/follow/docker-compose.release.yml /opt/follow/docker-compose.release.yml.bak"
-> scp docker-compose.release.yml root@<服务器IP>:/opt/follow/
-> ```
-
-#### 2. 服务器更新前备份数据库并准备新镜像
+#### 2. 在服务器上清空旧版本并启动
 
 ```bash
 ssh root@<服务器IP>
 cd /opt/follow
 
-# 1) 更新前强制备份 PostgreSQL（建议每次更新都执行并核验非空）
-BACKUP=".local-backups/follow-$(date +%Y%m%d-%H%M%S).dump"
-docker compose -f docker-compose.release.yml exec -T postgres sh -lc \
-  'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' \
-  > "$BACKUP"
-chmod 600 "$BACKUP"
-ls -lh "$BACKUP"
-
-# 2) 导入离线升级包（若使用私有镜像仓库，改为在下一步改完 TAG 后执行 pull）
 docker load -i "follow-update-<TAG>.tar.gz"
 rm -f "follow-update-<TAG>.tar.gz"
-```
-
-#### 3. 切换版本号并按顺序平滑重启
-
-```bash
-cd /opt/follow
-
-# 更新 .env 中的 FOLLOW_IMAGE_TAG
 sed -i 's/^FOLLOW_IMAGE_TAG=.*/FOLLOW_IMAGE_TAG=<TAG>/' .env
-grep '^FOLLOW_IMAGE_TAG=' .env
-
-# 校验配置
 docker compose -f docker-compose.release.yml config --quiet
 
-# （仅私有镜像仓库模式执行）拉取新镜像
-# docker compose -f docker-compose.release.yml pull api admin
+# 使用私有镜像仓库时先拉取镜像：
+# docker compose -f docker-compose.release.yml pull
 
-# 1) 先更新 API（自动执行 EF Core 迁移并等待 /health/ready 通过）
-docker compose -f docker-compose.release.yml up -d --no-deps api
-docker compose -f docker-compose.release.yml logs --tail=100 api
+# 删除旧容器与数据卷，再启动新版本
+docker compose -f docker-compose.release.yml down --volumes --remove-orphans
+docker compose -f docker-compose.release.yml up -d --wait
 
-# 2) 确认 api 状态为 healthy 后更新 admin（容器内 Nginx 会自动动态解析新 api 地址）
-docker compose -f docker-compose.release.yml up -d --no-deps admin
-docker compose -f docker-compose.release.yml ps
-docker compose -f docker-compose.release.yml images
-
-# 3) 更新后验收
-curl --fail http://127.0.0.1:5050/health/ready
-echo ""
-curl --fail https://music.yourdomain.com/health
-echo ""
-```
-
-*(若同时使用了 `-f docker-compose.import.yml` 或 `-f docker-compose.storage.yml`，请在所有 `docker compose` 命令中保持一致的 `-f` 参数列表。)*
-
-### 场景 B：基础设施镜像升级（MinIO / PostgreSQL 变更）
-
-若新版本更新了 `docker/minio/Dockerfile` 中的 MinIO 版本或 `postgres:18` 摘要：
-1. 本地打包改为 `--mode full`（需要离线更新 Postgres 时再加 `--include-postgres`）；
-2. 同步上传最新的 `docker-compose.release.yml`；
-3. 更新前**同时备份 PostgreSQL dump 与 MinIO 数据卷/目录**，再按顺序重启 `postgres` / `minio` -> `api` -> `admin`。
-
-### 场景 C：从含 Redis 的历史版本首次升级
-
-若服务器早先运行过包含 `redis` 服务的旧版 Compose，升级到当前无 Redis 架构时需执行一次清理孤儿容器：
-
-```bash
-docker compose -f docker-compose.release.yml up -d --remove-orphans
-```
-
-### 清理过期历史镜像
-
-确认新版本稳定运行后，可清理更早的旧镜像以释放磁盘空间（**建议始终保留最近 1~2 个稳定版本**用于秒级回滚）：
-
-```bash
-docker images | grep follow-
-# 按需删除确认不再需要的旧标签：
-# docker rmi follow-api:<旧TAG> follow-admin:<旧TAG>
-```
-
----
-
-## 七、异常回滚步骤
-
-若更新后出现数据库迁移失败、API 健康检查不通过或核心功能异常：
-
-```bash
-cd /opt/follow
-
-# 1) 立即停止对外入口与 API（保留数据卷和完整日志）
-docker compose -f docker-compose.release.yml stop admin api
-
-# 2) 若新版本包含不兼容的数据库迁移，先恢复更新前备份：
-docker compose -f docker-compose.release.yml exec -T postgres sh -lc \
-  'exec pg_restore --clean --if-exists --no-owner --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' \
-  < .local-backups/<更新前备份文件名>.dump
-
-# 3) 若曾覆盖 docker-compose.release.yml，按需恢复备份文件：
-# cp docker-compose.release.yml.bak docker-compose.release.yml
-
-# 4) 将 FOLLOW_IMAGE_TAG 改回上一稳定版本并重启
-sed -i 's/^FOLLOW_IMAGE_TAG=.*/FOLLOW_IMAGE_TAG=<上一个稳定TAG>/' .env
-docker compose -f docker-compose.release.yml up -d api
-docker compose -f docker-compose.release.yml logs --tail=100 api
-docker compose -f docker-compose.release.yml up -d admin
-
-# 5) 回滚后验收
 curl --fail http://127.0.0.1:5050/health/ready
 echo ""
 curl --fail https://music.yourdomain.com/health
 ```
 
+- 若同时使用了 `docker-compose.import.yml` 或 `docker-compose.storage.yml`，请在所有命令中保持一致的 `-f` 参数列表。
+- `--volumes` 只删除 Docker 命名卷。若按第四节情况 A 把 MinIO 数据放到了宿主机目录，还需在 `down` 之后手动清空该目录，否则旧文件会一直占用空间。
+- 旧镜像可用 `docker images | grep follow-` 查看，并用 `docker rmi` 删除。
+
+启动失败时，用 `docker compose -f docker-compose.release.yml logs --tail=200 api` 查看原因，修正后重新执行本节步骤。
+
 ---
 
-## 八、方案二：服务器直接从源码构建
+## 七、方案二：服务器直接从源码构建
 
 若希望直接在服务器拉取 Git 仓库并在本机编译镜像（需服务器网络可稳定访问 GitHub/NuGet/npm/MCR 且内存与磁盘充足），可使用仓库根目录的 [docker-compose.yml](../docker-compose.yml)（或内置只读目录挂载的 [docker-compose.prod.yml](../docker-compose.prod.yml)）：
 
@@ -613,19 +524,18 @@ docker compose up -d postgres minio
 docker compose up -d api
 docker compose up -d admin
 
-# 日常源码更新（更新前同样请先备份 PostgreSQL）
+# 部署新版本（清空旧数据）
 git pull --ff-only origin main
-docker compose config --quiet
-docker compose build api admin
-docker compose up -d --no-deps api
-docker compose up -d --no-deps admin
+docker compose build
+docker compose down --volumes --remove-orphans
+docker compose up -d --wait
 ```
 
-宿主机 Nginx 反向代理配置与第五节完全相同。若使用源码直建的 `docker-compose.yml`，且需要在生产反代下保留真实客户端 IP，请额外配置 `ForwardedHeaders__KnownNetworks__0=172.16.0.0/12`（通过覆盖 Compose 文件传入，切勿直接修改被 Git 追踪的默认配置文件）。详细边界与验收项参见 [follow-server/docs/deployment-guide.md](../follow-server/docs/deployment-guide.md)。
+宿主机 Nginx 反向代理配置与第五节完全相同。详细边界与验收项参见 [follow-server/docs/deployment-guide.md](../follow-server/docs/deployment-guide.md)。
 
 ---
 
-## 九、日常运维、定时备份与故障排查
+## 八、日常运维与故障排查
 
 ### 1. 常用运维命令
 
@@ -645,31 +555,7 @@ df -h
 docker system df -v
 ```
 
-### 2. 定期自动备份（宝塔「计划任务」或 Cron）
-
-可在宝塔面板「计划任务 → 添加任务 → Shell 脚本」（建议每天凌晨执行）填入以下脚本，自动备份数据库并保留最近 14 天：
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-cd /opt/follow
-mkdir -p .local-backups
-chmod 700 .local-backups
-
-BACKUP=".local-backups/follow-$(date +%Y%m%d-%H%M%S).dump"
-docker compose -f docker-compose.release.yml exec -T postgres sh -lc \
-  'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' \
-  > "$BACKUP"
-chmod 600 "$BACKUP"
-
-# 自动清理 14 天前的旧备份
-find .local-backups -name 'follow-*.dump' -type f -mtime +14 -delete
-```
-
-> **重要**：请定期将 `.local-backups`、加密后的 `.env` 以及 MinIO 数据卷/目录同步至异地存储，且**数据库备份与 MinIO 备份应尽量取自同一时间点**，避免元数据与对象文件不一致。
-
-### 3. 常见故障排查速查表
+### 2. 常见故障排查速查表
 
 | 现象 | 常见原因 | 排查与解决方法 |
 |---|---|---|
@@ -679,23 +565,24 @@ find .local-backups -name 'follow-*.dump' -type f -mtime +14 -delete
 | 上传单曲返回 `413` 或 `504` 超时 | 宿主机 Nginx 限制了请求体体积或读取超时 | 确认配置 `client_max_body_size 500M;`、`proxy_request_buffering off;`、`proxy_read_timeout 660s;` |
 | 文件夹上传中途报 `403` / `444` | 宝塔 WAF 误拦截二进制分片 `PUT` 请求 | 查看宝塔 WAF 日志，将 `/api/admin/music-imports/` 与 `/api/tracks/upload` 加入白名单 |
 | 文件夹上传提示浏览器不支持校验 / Web Crypto 报错 | 当前页面非安全上下文（非 HTTPS 且非 `localhost`） | 必须通过 HTTPS 域名打开管理后台 |
-| `api` 容器持续 `unhealthy` 或 `/health/ready` 返回 `503` | `JWT_SECRET` 不足 32 字节、数据库连接失败、MinIO 未就绪、`ADMIN_PASSWORD` 不合规或 `fpcalc 1.6.1` 异常 | 执行 `docker compose -f docker-compose.release.yml logs --tail=200 api` 定位具体报错 |
+| `api` 容器持续 `unhealthy` 或 `/health/ready` 返回 `503` | 查看响应中的 `errorCode`：`DATABASE_UNAVAILABLE` 为数据库无响应，`STORAGE_UNAVAILABLE` 为 MinIO 或本地存储不可用，`DIRECT_LIBRARY_UNAVAILABLE` 为音乐目录未挂载，`FINGERPRINT_` 开头为 `fpcalc 1.6.1` 异常 | 执行 `docker compose -f docker-compose.release.yml logs --tail=200 api` 定位具体报错 |
+| `api` 容器反复重启 | `JWT_SECRET` 不足 32 字节、`ADMIN_PASSWORD` 不合规或数据库连接失败 | 同上，查看启动日志 |
 | 修改 `.env`（如管理员密码）后未生效 | 使用了 `docker compose restart` 而非 `up -d` | 执行 `docker compose -f docker-compose.release.yml up -d --no-deps api` 重建容器 |
-| 多名家庭成员频繁触发 `429` 限流 | `FOLLOW_TRUSTED_PROXY_NETWORK` 未覆盖实际 Docker `web` 子网或 Nginx 未透传 `X-Forwarded-For` | 核对 `docker network inspect follow_web` 子网与 Nginx `X-Forwarded-For` 配置 |
+| 多名家庭成员频繁触发 `429` 限流 | `FOLLOW_TRUSTED_PROXY_NETWORK` 未覆盖实际 Docker 子网（仅自定义地址池时需要设置）或 Nginx 未透传 `X-Forwarded-For` | 核对 `docker network inspect follow_web` 子网与 Nginx `X-Forwarded-For` 配置 |
 
 ---
 
-## 十、本地运行验收与 Flutter Release 客户端打包
+## 九、本地运行验收与 Flutter Release 客户端打包
 
 ### 1. 本机完整 Docker 栈预览
 
 在开发机仓库根目录配置 `.env` 后：
 
 ```bash
-# 如需清理历史 Follow 容器后全新重建（不删除业务数据卷）
-docker compose down --remove-orphans
-docker compose build api admin minio
-docker compose up -d
+# 全新重建（会删除本机这套服务的数据卷）
+docker compose down --volumes --remove-orphans
+docker compose build
+docker compose up -d --wait
 ```
 
 - 管理后台本地地址：`http://127.0.0.1:3000`（建议使用 Chrome / Edge 访问：认证 Cookie 带 `Secure` 标记，Chromium 将 `127.0.0.1` / `localhost` 视为安全上下文，而部分浏览器在非 HTTPS 下会拒收 `Secure` Cookie）。
@@ -749,7 +636,7 @@ docker compose -f docker-compose.local.yml -f docker-compose.direct.yml up -d --
 
 管理后台的「曲库同步」可触发增量扫描或重新读取全部标签。每次提交会返回任务 ID，页面可用同一个链接查询排队、运行和最终结果。服务重启后继续处理排队任务，已开始但被意外中断的任务会记录为失败。源文件在容器内以只读方式挂载。只有已成功扫描的目录才会判定文件缺失，无法读取的文件或目录保留原有曲目状态。可用 `FOLLOW_LIBRARY_STARTUP_SCAN` 控制启动扫描，用 `FOLLOW_LIBRARY_SCAN_INTERVAL_MINUTES` 控制周期扫描，设为 0 时关闭周期扫描。
 
-部署时选定曲库模式。替换存储配置前需备份数据库及媒体，并迁移已有对象键对应的文件。更换配置本身不会搬运媒体。
+部署时选定曲库模式。更换模式请按第六节重新部署，已有媒体不会迁移。
 
 ### 旁车歌词与 LRCLIB
 
@@ -785,7 +672,7 @@ Flutter 的设置分别保存在线播放与下载音质。已下载文件按其
 
 ---
 
-## 十一、Mac mini（Apple Silicon 8G/256G）本地直读 + 云服务器域名中转部署指南
+## 十、Mac mini（Apple Silicon 8G/256G）本地直读 + 云服务器域名中转部署指南
 
 适用于在家庭 **Mac mini M2（8 GB 内存 / 256 GB SSD）** 上直接读取本地音乐目录（零冗余拷贝），并通过一台公网云服务器域名中转 HTTPS 流量以供外网随时听歌的场景。
 
@@ -813,7 +700,7 @@ Flutter 的设置分别保存在线播放与下载音质。已下载文件按其
      chmod -R a+rX "/Users/你的用户名/FollowMusic"
      ```
    - 若将音乐放在 `~/Music`、`~/Desktop`、`~/Documents` 或外接移动硬盘，请在 macOS「系统设置 → 隐私与安全性」中确保 OrbStack / Docker Desktop 已被授予对应的文件夹或**可移动宗卷 / 完全磁盘访问**权限。
-3. **准备 `.env`**：复制 `.env.example` 为 `.env`（`chmod 600 .env`），填写强密码、`JWT_SECRET`、`ADMIN_*`、**5 个必填实例发现变量**以及你的音乐目录路径（`FOLLOW_INSTANCE_ID` 可在终端执行 `uuidgen | tr '[:upper:]' '[:lower:]'` 生成后长期保留）：
+3. **准备 `.env`**：复制 `.env.example` 为 `.env`（`chmod 600 .env`），填写强密码、`JWT_SECRET`、`ADMIN_*`、**5 个必填实例发现变量**以及你的音乐目录路径（`FOLLOW_INSTANCE_ID` 可在终端执行 `uuidgen | tr '[:upper:]' '[:lower:]'` 生成）：
    ```dotenv
    FOLLOW_INSTANCE_ID=请替换为uuidgen生成的UUID
    FOLLOW_INSTANCE_NAME=Family Music
@@ -826,7 +713,7 @@ Flutter 的设置分别保存在线播放与下载音质。已下载文件按其
    ```
    - 直读模式现已支持 **`.mp3`、`.flac`、`.wav`、`.aac`、`.ogg`、`.m4a`、`.opus`、`.aiff`/`.aif`**，会自动忽略 macOS 生成的 `._*` AppleDouble 资源分叉、`.DS_Store`、`__MACOSX` 等隐藏元数据。
    - 若音频文件无内嵌封面，同步时会自动回退读取同目录的 `cover` / `folder` / `front` / `album`（`.jpg`/`.jpeg`/`.png`/`.webp`）；同名 `.lrc` 旁车歌词已兼容 macOS APFS 的中文/日文 NFD 文件名。
-4. **原生 `arm64` 构建并启动**（叠加 [docker-compose.macmini.yml](../docker-compose.macmini.yml) 自动启用容器内存上限、`.NET GC 60%` 堆硬限制为 FFmpeg 留出原生内存空间、数据库连接池上限 `35`、日志轮转、PostgreSQL 低内存参数、2 GiB 转码缓存上限、双网段可信反代与外网友好限流）：
+4. **原生 `arm64` 构建并启动**（叠加 [docker-compose.macmini.yml](../docker-compose.macmini.yml) 自动启用容器内存上限、`.NET GC 60%` 堆硬限制为 FFmpeg 留出原生内存空间、数据库连接池上限 `35`、日志轮转、PostgreSQL 低内存参数、2 GiB 转码缓存上限与外网友好限流）：
    ```bash
    docker compose \
      -f docker-compose.local.yml \
@@ -840,7 +727,6 @@ Flutter 的设置分别保存在线播放与下载音质。已下载文件按其
      ```
    - 三个容器总内存上限约 **1.64 GB**（`api 1g` + `postgres 512m` + `admin 128m`），且日志限制单文件 10 MB × 3 份，防止挤占 256 GB 硬盘。
    - **本机预览浏览器注意**：管理后台认证 Cookie 带 `Secure` 标记。本机通过 `http://127.0.0.1:3000` 访问时请使用 **Chrome / Edge**；macOS **Safari** 以及局域网非 HTTPS IP（如 `http://192.168.x.x:3000`）会拒收 `Secure` Cookie，外网及 Safari 请务必通过云服务器的 **HTTPS 域名**访问。
-   - `docker-compose.macmini.yml` 默认同时信任 `172.16.0.0/12` 与 `192.168.0.0/16`（覆盖标准 Docker、OrbStack 及 Docker Desktop for Mac 在 `follow_local` 与 `follow_web` 双网段的反代跳点）。若你的自定义网段不在此范围内，可通过 `docker network inspect follow_web follow_local --format '{{.Name}}: {{range .IPAM.Config}}{{.Subnet}}{{end}}'` 查看，并在 `.env` 中通过 `FOLLOW_TRUSTED_PROXY_NETWORK` / `FOLLOW_TRUSTED_PROXY_NETWORK_EXTRA`（也支持逗号分隔多个 CIDR）配置。
 
 ### 3. 外接硬盘与断电重启
 
@@ -856,46 +742,18 @@ scripts/macmini/install-library-watcher.sh
 - 硬盘离线期间，曲目、收藏和播放列表都会保留，已下载到客户端的歌曲仍可播放。请勿在此时确认缺失标记。
 - 如果你确实清空了音乐目录，`docker compose up -d` 会因 API 未就绪而不启动管理后台。可执行 `docker compose up -d --no-deps admin` 启动后台，再到「曲库同步」确认缺失。
 
-### 4. 备份与恢复
+### 4. 部署新版本
 
-音乐文件由你自行备份。Follow 自身的数据分为两部分，缺一不可：PostgreSQL（账号、收藏、播放列表、手工编辑）和 `follow_storage` 卷（封面与歌词）。在项目目录执行：
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-umask 077
-mkdir -p .local-backups
-STAMP=$(date +%Y%m%d-%H%M%S)
-
-docker compose exec -T postgres sh -c \
-  'exec pg_dump --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' \
-  > ".local-backups/follow-$STAMP.dump"
-docker compose run --rm --no-deps -T --entrypoint tar api \
-  -C /var/lib/follow/storage -czf - . > ".local-backups/storage-$STAMP.tar.gz"
-
-# 核验备份可以读取
-docker compose exec -T postgres pg_restore --list < ".local-backups/follow-$STAMP.dump" > /dev/null
-tar -tzf ".local-backups/storage-$STAMP.tar.gz" > /dev/null
-ls -lh .local-backups/*"$STAMP"*
-```
-
-请把 `.local-backups` 和加密后的 `.env` 复制到另一块硬盘或其他设备。Time Machine 只会备份这些导出的文件，不能代替上述步骤，因为直接复制运行中的数据库文件可能无法恢复。每次更新 Follow 前都应先备份。
-
-恢复会**覆盖当前数据**，请先确认文件名。在新机器上需先准备好 `.env` 并执行 `docker compose up -d postgres`：
+开发阶段每次部署都从空数据库开始。以下命令会删除账号、收藏、播放列表、手工编辑和封面，音乐目录是只读挂载，不受影响：
 
 ```bash
-#!/usr/bin/env bash
-set -euo pipefail
-STAMP=替换为备份时间，例如20261222-030000
-
-docker compose stop api admin
-docker compose exec -T postgres sh -c \
-  'exec pg_restore --clean --if-exists --no-owner --exit-on-error --single-transaction --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' \
-  < ".local-backups/follow-$STAMP.dump"
-docker compose run --rm --no-deps -T --entrypoint tar api \
-  -C /var/lib/follow/storage -xzf - < ".local-backups/storage-$STAMP.tar.gz"
-docker compose up -d
+git pull --ff-only origin main
+docker compose build
+docker compose down --volumes --remove-orphans
+docker compose up -d --wait
 ```
+
+启动后会自动重新扫描音乐目录。
 
 ### 5. 云服务器隧道与 Nginx 反向代理
 

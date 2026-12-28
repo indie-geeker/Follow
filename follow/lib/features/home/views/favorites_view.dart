@@ -12,7 +12,7 @@ import 'package:follow/shared/widgets/orbit/song_row.dart';
 import 'package:follow/shared/widgets/smart_track_tile.dart';
 import 'package:follow/shared/widgets/play_all_tile.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 
@@ -43,20 +43,12 @@ class FavoritesView extends ConsumerWidget {
     return favoritesAsync.when(
       data: (tracks) {
         if (tracks.isEmpty) {
-          return RefreshIndicator(
+          return RefreshableState(
             onRefresh: () => ref.refresh(favoritesProvider.future),
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  child: AppStateView(
-                    kind: AppStateKind.emptyLibrary,
-                    title: l10n.get('noFavorites'),
-                    description: l10n.get('noFavoritesDesc'),
-                  ),
-                ),
-              ),
+            child: AppStateView(
+              kind: AppStateKind.emptyLibrary,
+              title: l10n.get('noFavorites'),
+              description: l10n.get('noFavoritesDesc'),
             ),
           );
         }
@@ -111,16 +103,16 @@ class FavoritesView extends ConsumerWidget {
           ),
         );
       },
-      loading: () => const Padding(
-        padding: EdgeInsets.all(16),
-        child: AppContentSkeleton(),
-      ),
-      error: (e, _) => AppStateView(
-        kind: AppStateKind.failure,
-        title: l10n.get('favoritesLoadFailed'),
-        description: l10n.get('favoritesLoadFailedDesc'),
-        actionLabel: l10n.get('retry'),
-        onAction: () => ref.invalidate(favoritesProvider),
+      loading: () => const SafeArea(top: false, child: AppLoadingView()),
+      error: (e, _) => SafeArea(
+        top: false,
+        child: AppStateView(
+          kind: AppStateKind.failure,
+          title: l10n.get('favoritesLoadFailed'),
+          description: l10n.get('favoritesLoadFailedDesc'),
+          actionLabel: l10n.get('retry'),
+          onAction: () => ref.invalidate(favoritesProvider),
+        ),
       ),
     );
   }

@@ -120,6 +120,7 @@ import { ElMessage, type FormInstance } from 'element-plus'
 import { User, Lock, Sunny, Moon } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { safeRedirect } from '@/utils/redirect'
 import {
   loadRememberedIdentifier,
   persistRememberedIdentifier
@@ -233,12 +234,7 @@ const handleLogin = async () => {
     }
 
     ElMessage.success('登录成功')
-    const redirect = typeof route.query.redirect === 'string'
-      && route.query.redirect.startsWith('/')
-      && !route.query.redirect.startsWith('//')
-      ? route.query.redirect
-      : '/'
-    await router.push(redirect)
+    await router.push(safeRedirect(route.query.redirect))
   } catch (error: unknown) {
     ElMessage.error(getApiErrorMessage(error, '登录失败'))
     triggerShake('identifier')

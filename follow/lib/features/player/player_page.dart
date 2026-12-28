@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:auto_route/auto_route.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:follow/core/l10n/l10n.dart';
@@ -18,12 +19,14 @@ import 'package:follow/shared/widgets/lyrics/arc_lyrics_view.dart';
 import 'package:follow/shared/widgets/marquee_text.dart';
 import 'package:follow/shared/widgets/orbit/now_playing_ring.dart';
 import 'package:follow/shared/widgets/orbit/queue_page.dart';
+import 'package:follow/shared/widgets/orbit/spinning.dart';
 import 'package:follow/shared/widgets/player/arc_progress_ring.dart';
 import 'package:follow/shared/widgets/player/arc_track_switcher.dart';
 import 'package:follow/shared/widgets/player/audio_quality_menu.dart';
 import 'package:follow/shared/widgets/player/orbit_player_controls.dart';
 import 'package:follow/shared/widgets/player/player_volume_control.dart';
 import 'package:follow/shared/widgets/player/playlist_gallery_drawer.dart';
+import 'package:follow/shared/widgets/player/tonearm.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 import 'package:follow/shared/widgets/surfaces/app_sheet.dart';
@@ -49,6 +52,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   bool _showingLyrics = false;
   final _seekPreview = ValueNotifier<Duration?>(null);
 
+  /// How far the queue is open, with the record on its way there.
+  final _queueOpen = ValueNotifier<double>(0);
+  final _stageKey = GlobalKey();
+  final _lyricsRingKey = GlobalKey();
+
+  /// The size of the screen when the lyrics replaced the stage, and where the
+  /// record was on it.
+  (Size, Rect?)? _lastStage;
+
+  /// Where the record goes when the queue opens, measured on the stage.
+  Offset? _queueRecordCenter;
+
   /// The track in the middle of the arc, while it is not the playing one.
   int? _previewed;
 
@@ -59,6 +74,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   @override
   void dispose() {
     _seekPreview.dispose();
+    _queueOpen.dispose();
     super.dispose();
   }
 
@@ -71,10 +87,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     }
   }
 
-  void _setLyrics(bool visible) => setState(() {
-    _showingLyrics = visible;
-    _previewed = null;
-  });
+  void _setLyrics(bool visible) {
+    if (visible && !_showingLyrics) {
+      _lastStage = (MediaQuery.sizeOf(context), _stageRecord());
+    }
+    setState(() {
+      _showingLyrics = visible;
+      _previewed = null;
+    });
+  }
 
   void _dismissEnd(DragEndDetails details) {
     final dismiss = shouldCommitDrag(
@@ -90,7 +111,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     if (dismiss) _close();
   }
 
-  void _sideSwipeEnd(DragEndDetails details) {
+  void _sideSwipeEnd(DragEndDetails details, Animation<double> turns) {
     final distance = _sideSwipe;
     _sideSwipe = 0;
     if (!shouldCommitDrag(
@@ -105,11 +126,52 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     } else if (_showingLyrics) {
       _setLyrics(false);
     } else {
-      _showQueue();
+      unawaited(_showQueue(turns));
     }
   }
 
-  void _showQueue() => unawaited(showPlayQueue(context));
+  Future<void> _showQueue(Animation<double> turns) async {
+    final place = queueRecordRect(context);
+    final stage = _stageKey.currentContext?.findRenderObject() as RenderBox?;
+    if (place != null && stage != null) {
+      setState(() => _queueRecordCenter = stage.globalToLocal(place.center));
+    }
+    final onStage = !_showingLyrics;
+    await showPlayQueue(
+      context,
+      origin: place == null
+          ? null
+          : QueueRecordOrigin(
+              rect: onStage ? _stageRecord : _lyricsRecord,
+              turns: turns,
+              progress: _queueOpen,
+              onStage: onStage,
+              stage: onStage ? _stageRecord : _stageBeforeLyrics,
+            ),
+    );
+    if (mounted) _queueOpen.value = 0;
+  }
+
+  Rect? _stageRecord() {
+    final box = _stageKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return null;
+    final disc = RecordStageGeometry(box.size).discRect;
+    return box.localToGlobal(disc.topLeft) & disc.size;
+  }
+
+  Rect? _stageBeforeLyrics() {
+    final (screen, record) = _lastStage ?? (null, null);
+    return screen == MediaQuery.sizeOf(context) ? record : null;
+  }
+
+  Rect? _lyricsRecord() {
+    final box = _lyricsRingKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return null;
+    return Rect.fromCircle(
+      center: box.localToGlobal(box.size.center(Offset.zero)),
+      radius: NowPlayingRing.recordSizeFor(_LyricsHeader.coverSize) / 2,
+    );
+  }
 
   void _showOptions(Track track) {
     showAppSheet<void>(
@@ -200,7 +262,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       _seekPreview.value = null;
     });
     if (track == null) return _buildNothingPlaying(context);
+    // One record: it turns on from where it is on its way to the lyrics or
+    // the queue.
+    return SpinBuilder(
+      spinning: ref.watch(isPlayingProvider).value ?? false,
+      turn: recordTurn,
+      builder: (context, turns) => _buildPlayer(context, track, turns),
+    );
+  }
 
+  Widget _buildPlayer(
+    BuildContext context,
+    Track track,
+    Animation<double> turns,
+  ) {
     final tokens = context.followTokens;
     final service = ref.watch(audioPlayerServiceProvider);
     final queue = ref.watch(playQueueProvider);
@@ -230,7 +305,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     void togglePlay() =>
         unawaited(isPlaying || isBuffering ? service.pause() : service.play());
 
+    final queueRecordCenter = _queueRecordCenter;
+    final glide = queueRecordCenter == null
+        ? null
+        : RecordGlide(
+            progress: _queueOpen,
+            center: queueRecordCenter,
+            radius: queueRecordRadius,
+          );
     final visual = AnimatedSwitcher(
+      key: _stageKey,
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : tokens.motionStandard,
@@ -238,11 +322,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           ? _Lyrics(key: ValueKey('lyrics-${track.id}'), service: service)
           : CustomPaint(
               key: const ValueKey('record'),
-              painter: _RingsPainter(tokens, fadeOut: !_isLandscape(context)),
+              painter: _RingsPainter(
+                tokens,
+                fadeOut: !_isLandscape(context),
+                glide: glide,
+              ),
               child: ArcTrackSwitcher(
                 tracks: tracks,
                 current: current,
                 isPlaying: isPlaying,
+                turns: turns,
+                glide: glide,
                 onPreview: (index) {
                   if (mounted) setState(() => _previewed = index);
                 },
@@ -271,7 +361,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       onPlayPause: togglePlay,
       onPrevious: () => unawaited(service.playPrevious()),
       onNext: () => unawaited(service.playNext()),
-      onShowQueue: _showQueue,
+      onShowQueue: () => unawaited(_showQueue(turns)),
       onToggleLyrics: () => _setLyrics(!_showingLyrics),
     );
     final info = Semantics(
@@ -311,7 +401,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           },
           onHorizontalDragStart: (_) => _sideSwipe = 0,
           onHorizontalDragUpdate: (details) => _sideSwipe += details.delta.dx,
-          onHorizontalDragEnd: _sideSwipeEnd,
+          onHorizontalDragEnd: (details) => _sideSwipeEnd(details, turns),
           child: AnimatedContainer(
             key: playerPageTransformKey,
             duration:
@@ -323,7 +413,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             child: Scaffold(
               body: _isLandscape(context)
                   ? _buildLandscape(track, visual, info, failure, controls)
-                  : _buildPortrait(track, visual, info, failure, controls),
+                  : _buildPortrait(
+                      track,
+                      turns,
+                      visual,
+                      info,
+                      failure,
+                      controls,
+                    ),
             ),
           ),
         ),
@@ -338,6 +435,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   Widget _buildPortrait(
     Track track,
+    Animation<double> turns,
     Widget visual,
     Widget info,
     Widget failure,
@@ -350,6 +448,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           _LyricsHeader(
             track: track,
             seekPreview: _seekPreview,
+            turns: turns,
+            ringKey: _lyricsRingKey,
+            queueOpen: _queueOpen,
             onBack: () => _setLyrics(false),
           )
         else
@@ -409,26 +510,41 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             onPressed: _close,
           ),
           const Spacer(),
-          IconButton(
-            key: playerFavoriteKey,
-            tooltip: l10n.get(isFavorite ? 'unfavorite' : 'favorite'),
-            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-            icon: Icon(
-              isFavorite
-                  ? Icons.favorite_rounded
-                  : Icons.favorite_border_rounded,
-              size: 26,
-              color: tokens.brandPrimary,
+          ValueListenableBuilder(
+            valueListenable: _queueOpen,
+            builder: (context, open, child) =>
+                Opacity(opacity: playerOpacityAt(open), child: child),
+            child: Row(
+              children: [
+                IconButton(
+                  key: playerFavoriteKey,
+                  tooltip: l10n.get(isFavorite ? 'unfavorite' : 'favorite'),
+                  constraints: const BoxConstraints.tightFor(
+                    width: 48,
+                    height: 48,
+                  ),
+                  icon: Icon(
+                    isFavorite
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    size: 26,
+                    color: tokens.brandPrimary,
+                  ),
+                  onPressed: () => _toggleFavorite(track),
+                ),
+                IconButton(
+                  key: playerMoreKey,
+                  tooltip: l10n.get('moreOptions'),
+                  constraints: const BoxConstraints.tightFor(
+                    width: 48,
+                    height: 48,
+                  ),
+                  color: tokens.textPrimary,
+                  icon: const Icon(Icons.more_horiz_rounded, size: 26),
+                  onPressed: () => _showOptions(track),
+                ),
+              ],
             ),
-            onPressed: () => _toggleFavorite(track),
-          ),
-          IconButton(
-            key: playerMoreKey,
-            tooltip: l10n.get('moreOptions'),
-            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-            color: tokens.textPrimary,
-            icon: const Icon(Icons.more_horiz_rounded, size: 26),
-            onPressed: () => _showOptions(track),
           ),
         ],
       ),
@@ -581,11 +697,19 @@ class _LyricsHeader extends StatelessWidget {
   const _LyricsHeader({
     required this.track,
     required this.seekPreview,
+    required this.turns,
+    required this.ringKey,
+    required this.queueOpen,
     required this.onBack,
   });
 
+  static const coverSize = 56.0;
+
   final Track track;
   final ValueNotifier<Duration?> seekPreview;
+  final Animation<double> turns;
+  final Key ringKey;
+  final ValueListenable<double> queueOpen;
   final VoidCallback onBack;
 
   @override
@@ -610,12 +734,20 @@ class _LyricsHeader extends StatelessWidget {
               onPressed: onBack,
             ),
             const SizedBox(width: 10),
-            NowPlayingRing(
-              onTap: onBack,
-              label: l10n.get('backToRecord'),
-              size: 76,
-              coverSize: 56,
-              strokeWidth: 4,
+            ValueListenableBuilder(
+              valueListenable: queueOpen,
+              // The queue has the record while it is open.
+              builder: (context, open, child) =>
+                  Opacity(opacity: open > 0 ? 0 : 1, child: child),
+              child: NowPlayingRing(
+                key: ringKey,
+                onTap: onBack,
+                label: l10n.get('backToRecord'),
+                size: 76,
+                coverSize: coverSize,
+                strokeWidth: 4,
+                turns: turns,
+              ),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -707,9 +839,11 @@ class _FailureBanner extends ConsumerWidget {
 
 /// Faint rings around the record, reaching up behind the header.
 class _RingsPainter extends CustomPainter {
-  const _RingsPainter(this.tokens, {required this.fadeOut});
+  _RingsPainter(this.tokens, {required this.fadeOut, this.glide})
+    : super(repaint: glide?.progress);
 
   final FollowThemeTokens tokens;
+  final RecordGlide? glide;
 
   /// Whether the rings fade out at the bottom, where the title follows,
   /// instead of ending in a straight cut.
@@ -718,23 +852,21 @@ class _RingsPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final geometry = RecordStageGeometry(size);
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
     canvas
       ..save()
       ..clipRect(Rect.fromLTRB(-size.width * 2, -400, size.width, size.height));
-    for (final radius in const [200.0, 262.0, 330.0, 410.0]) {
-      canvas.drawCircle(
-        geometry.center,
-        radius * geometry.scale,
-        paint
-          ..color = radius == 262
-              // The covers travel on this one.
-              ? Color.lerp(tokens.outline, tokens.plankEdge, 0.42)!
-              : tokens.outline,
-      );
-    }
+    final center = glide?.centerFrom(geometry) ?? geometry.center;
+    paintRecordRings(
+      canvas,
+      center: center,
+      radii: recordRingRadii(
+        center: center,
+        scale: geometry.scale * (glide?.scaleFrom(geometry) ?? 1),
+        pivot: Tonearm.pivotFor(geometry.center, geometry.discRadius),
+        open: glide?.progress.value ?? 0,
+      ),
+      tokens: tokens,
+    );
     canvas.restore();
     if (!fadeOut) return;
     // One wash over all of them: the player draws every frame while the record
@@ -758,5 +890,7 @@ class _RingsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_RingsPainter oldDelegate) =>
-      tokens != oldDelegate.tokens || fadeOut != oldDelegate.fadeOut;
+      tokens != oldDelegate.tokens ||
+      fadeOut != oldDelegate.fadeOut ||
+      glide?.center != oldDelegate.glide?.center;
 }

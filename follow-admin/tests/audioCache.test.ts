@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   decodeSongList, formatBytes, GIB, precacheSummary, selectedTrackIds, type AudioCacheStatus, type TrackListLine
@@ -43,4 +44,11 @@ test('only clear matches and explicit choices are added, each once', () => {
     { line: 5, text: 'a', state: 'matched', candidates: [candidate('a1')] }
   ]
   assert.deepEqual(selectedTrackIds(lines, { 2: 'b2' }), ['a1', 'a2', 'b2'])
+})
+
+test('an emptied custom capacity is reported instead of saving the default', () => {
+  const view = readFileSync(new URL('../src/views/music/AudioCacheView.vue', import.meta.url), 'utf8')
+  assert.match(view, /capacityMissing = computed\(\(\) => !form\.useDefault && form\.gigabytes == null\)/)
+  assert.match(view, /capacityMissing\.value \|\| saving\.value\) return/)
+  assert.match(view, /:disabled="!dirty \|\| capacityMissing/)
 })

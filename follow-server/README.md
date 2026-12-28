@@ -29,7 +29,7 @@ docker compose up -d --build
 
 API 容器启动时会自动执行数据库迁移，并根据根目录 `.env` 中的 `ADMIN_USERNAME`、`ADMIN_EMAIL`、`ADMIN_PASSWORD` 创建或维护管理员账号。Docker 使用 Production 环境，不开放 Swagger。
 
-API 运行镜像固定使用官方 `fpcalc 1.6.1` 多架构发布包并校验 SHA-256，同时固定安装 FFmpeg 解码运行时。`AudioFingerprint` 的算法、最大分析长度、超时和输出上限在 Compose 中显式声明；`/health/ready` 会检查指纹运行时能力，版本不匹配或命令不可用时返回 `503`，目录初始化和浏览器上传也保持关闭。普通存活探针 `/health` 不承担该就绪判断。
+API 运行镜像固定使用官方 `fpcalc 1.6.1` 多架构发布包并校验 SHA-256，同时固定安装 FFmpeg 解码运行时。`AudioFingerprint` 的算法、最大分析长度、超时和输出上限在 Compose 中显式声明；`/health/ready` 会检查 PostgreSQL、对象存储和指纹运行时能力，任一项不可用时返回 `503` 及对应的 `errorCode`；指纹工具版本不匹配或不可用时，目录初始化和浏览器上传也保持关闭。普通存活探针 `/health` 不承担该就绪判断。
 
 ## API 模块
 
@@ -101,13 +101,13 @@ follow-server/
 | `MinioSettings.Endpoint` | MinIO 服务地址 |
 | `MinioSettings.UseSSL` | API 到 MinIO 的内部连接是否使用 TLS；这不会把 MinIO 暴露给客户端 |
 | `RateLimiting.*` | 注册、登录、刷新、普通 API、上传和并发播放的限制 |
-| `ForwardedHeaders.KnownProxies` / `KnownNetworks` | 上线时由运维显式配置的可信 HTTPS 反向代理地址或网络；本地 Compose 不默认信任转发头 |
+| `ForwardedHeaders.KnownProxies` / `KnownNetworks` | 上线时由运维显式配置的可信 HTTPS 反向代理地址或网络；Compose 默认信任 Docker 自动分配的 `172.16.0.0/12` 与 `192.168.0.0/16` |
 
 ## MinIO 存储位置
 
 ### 本地开发环境 (Docker)
 
-MinIO 数据保存在 Compose 管理的 `minio_data` 命名卷中。不要直接修改 Docker 虚拟机中的卷文件；备份和恢复应使用 MinIO/S3 工具，并与 PostgreSQL 备份保持同一时间点。
+MinIO 数据保存在 Compose 管理的 `minio_data` 命名卷中。不要直接修改 Docker 虚拟机中的卷文件。
 
 ### 生产服务器
 
@@ -135,7 +135,7 @@ FOLLOW_IMPORT_SOURCE_PATH=/srv/music-library
 
 该路径会以长语法只读绑定到 API 容器的 `/imports/library`，并设置 `bind.create_host_path: false`；路径不存在时 Compose 会失败，不会创建空目录。它是待扫描的源音乐库，不是 MinIO 的 `/data` 对象存储目录，也不能指向 `minio_data` 卷。
 
-部署者确认路径、备份和容量后，可在未来的人工验证窗口执行以下命令；自动化验证只运行 `config`，不会启动容器：
+部署者确认路径和容量后，可在未来的人工验证窗口执行以下命令；自动化验证只运行 `config`，不会启动容器：
 
 ```bash
 # 先检查变量插值、只读 bind 和合并后的完整配置
@@ -232,7 +232,7 @@ dotnet publish src/Follow.Api -c Release -o ./publish
 
 ### 生产环境运行
 
-仓库根目录 Compose 面向本机运行，API 和管理后台仅绑定 loopback。上线时在 `127.0.0.1:3000` 前配置独立的 HTTPS 反向代理，使用真实域名和公共可信证书；不得直接向公网发布 `3000`、`5050` 或 MinIO。升级前同时备份 PostgreSQL 与对象存储，检查迁移后再替换运行中的容器。
+仓库根目录 Compose 面向本机运行，API 和管理后台仅绑定 loopback。上线时在 `127.0.0.1:3000` 前配置独立的 HTTPS 反向代理，使用真实域名和公共可信证书；不得直接向公网发布 `3000`、`5050` 或 MinIO。当前处于开发阶段，每次部署都从空数据库开始，步骤见 [部署指南](docs/deployment-guide.md)。
 
 ### 环境变量覆盖配置
 

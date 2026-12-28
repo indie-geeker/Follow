@@ -57,16 +57,6 @@ public sealed class FingerprintRuntimeContractTests
     }
 
     [Fact]
-    public void ReadinessEndpoint_FailsClosedWhenFingerprintRuntimeIsUnavailable()
-    {
-        var program = Read("follow-server/src/Follow.Api/Program.cs");
-
-        Assert.Contains("/health/ready", program, StringComparison.Ordinal);
-        Assert.Contains("AudioFingerprintCapabilityState", program, StringComparison.Ordinal);
-        Assert.Contains("Status503ServiceUnavailable", program, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Compose_UsesExactRuntimeContractAndKeepsSourceMediaReadOnly()
     {
         var compose = Read("docker-compose.yml");

@@ -9,7 +9,7 @@ import 'package:follow/core/network/media_url.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/theme/player_palette.dart';
 import 'package:follow/data/models/track.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/states/app_state_kind.dart';
 import 'package:follow/shared/widgets/states/app_state_view.dart';
 import 'package:follow/shared/widgets/states/state_illustration_color_mapper.dart';
@@ -216,10 +216,7 @@ class _PlaylistGalleryDrawerState extends State<PlaylistGalleryDrawer> {
     final l10n = AppLocalizations.of(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return widget.playlists.when(
-      loading: () => const Padding(
-        padding: EdgeInsets.all(24),
-        child: AppContentSkeleton(itemCount: 3, itemHeight: 96),
-      ),
+      loading: () => const AppLoadingView(),
       error: (_, __) => AppStateView(
         kind: AppStateKind.failure,
         title: l10n.get('playlistLoadFailed'),

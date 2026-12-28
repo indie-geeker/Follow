@@ -81,10 +81,11 @@
             <p class="hint">新收藏的歌曲约一分钟内加入。容量不足时，预缓存列表优先，其次是收藏人数最多的歌曲。</p>
           </el-form-item>
           <div class="field-row">
-            <el-button type="primary" native-type="submit" :loading="saving" :disabled="!dirty || form.qualities.length === 0">
+            <el-button type="primary" native-type="submit" :loading="saving" :disabled="!dirty || capacityMissing || form.qualities.length === 0">
               保存设置
             </el-button>
             <el-button v-if="dirty" @click="resetForm">撤销修改</el-button>
+            <span v-if="capacityMissing" class="form-error" role="alert">请输入缓存容量，或选择部署默认</span>
             <span v-if="form.qualities.length === 0" class="form-error" role="alert">请至少选择一种音质</span>
           </div>
         </el-form>
@@ -316,8 +317,9 @@ const usedPercent = computed(() => status.value
 const stateLabel = (state: PrecacheTrackState) => trackStateLabels[state] ?? state
 const stateType = (state: PrecacheTrackState) => trackStateTypes[state] ?? 'info'
 
-const form = reactive({ useDefault: true, gigabytes: 4 as number | undefined, qualities: [] as string[], favorites: false })
-const formLimit = computed(() => form.useDefault || form.gigabytes === undefined
+const form = reactive({ useDefault: true, gigabytes: 4 as number | null | undefined, qualities: [] as string[], favorites: false })
+const capacityMissing = computed(() => !form.useDefault && form.gigabytes == null)
+const formLimit = computed(() => form.useDefault || form.gigabytes == null
   ? status.value?.defaultMaxCacheBytes ?? 0
   : Math.round(form.gigabytes * GIB))
 const maxGigabytes = computed(() => {
@@ -411,7 +413,7 @@ function followProgress(target = page.value) {
 
 async function save() {
   const current = status.value
-  if (!current || !dirty.value || saving.value) return
+  if (!current || !dirty.value || capacityMissing.value || saving.value) return
   const limitUnchanged = !form.useDefault && !current.usesDefaultMaxCacheBytes && savedGigabytes(current) === form.gigabytes
   const limit = limitUnchanged ? current.maxCacheBytes : formLimit.value
   if (limit < current.usedBytes) {

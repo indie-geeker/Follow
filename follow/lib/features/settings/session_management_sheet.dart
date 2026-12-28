@@ -3,7 +3,7 @@ import 'package:follow/core/l10n/l10n.dart';
 import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/core/utils/snackbar_helper.dart';
 import 'package:follow/data/models/user.dart';
-import 'package:follow/shared/widgets/loading/app_content_skeleton.dart';
+import 'package:follow/shared/widgets/loading/app_loading_view.dart';
 import 'package:follow/shared/widgets/orbit/form_page.dart';
 import 'package:follow/shared/widgets/orbit/pill_buttons.dart';
 import 'package:follow/shared/widgets/orbit/spinning.dart';
@@ -121,75 +121,82 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
     }
   }
 
-  Widget _buildPage(AppLocalizations l10n) => FormPage(
-    title: l10n.get('loginDevices'),
-    hint: l10n.get('sessionsSubtitle'),
-    busy: _busySessionId != null || _loggingOutAll,
-    children: [
-      FutureBuilder<List<SessionInfo>>(
-        future: _sessions,
-        builder: (context, snapshot) {
-          final loading = snapshot.connectionState != ConnectionState.done;
-          final sessions = snapshot.data;
-          // The list stays while it is read again after a change.
-          if (loading && sessions == null) {
-            return const AppContentSkeleton(itemCount: 3, itemHeight: 88);
-          }
-          if (snapshot.hasError || sessions == null) {
-            return AppStateView(
-              kind: AppStateKind.offline,
-              title: l10n.get('cannotConnectDeviceService'),
-              description: l10n.get('checkNetworkRetry'),
-              actionLabel: l10n.get('retry'),
-              onAction: _reload,
-              illustrationSize: 112,
-              padding: EdgeInsets.zero,
-            );
-          }
-          if (sessions.isEmpty) {
-            return AppStateView(
-              kind: AppStateKind.emptyLibrary,
-              title: l10n.get('noActiveDevices'),
-              description: l10n.get('noActiveDevicesDesc'),
-              illustrationSize: 112,
-              padding: EdgeInsets.zero,
-            );
-          }
-          final tokens = context.followTokens;
-          return Material(
-            color: tokens.surface,
-            clipBehavior: Clip.antiAlias,
-            shape: RoundedRectangleBorder(
-              side: BorderSide(color: tokens.plankEdge, width: 1.5),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              children: [
-                for (final (index, session) in sessions.indexed) ...[
-                  if (index > 0)
-                    Divider(height: 1.5, thickness: 1.5, color: tokens.outline),
-                  _DeviceRow(
-                    session: session,
-                    lastUsed: _formatTime(session.lastUsedAt),
-                    busy: _busySessionId == session.id,
-                    onRevoke: () => _revoke(session),
-                  ),
-                ],
-              ],
-            ),
-          );
-        },
-      ),
-      const SizedBox(height: 24),
-      OutlinedPill(
-        key: const ValueKey('logout-all-sessions'),
-        label: l10n.get('logoutAllDevices'),
-        icon: Icons.phonelink_erase_rounded,
-        busy: _loggingOutAll,
-        onPressed: _logoutAll,
-      ),
-    ],
+  Widget _buildPage(AppLocalizations l10n) => FutureBuilder<List<SessionInfo>>(
+    future: _sessions,
+    builder: (context, snapshot) {
+      final sessions = snapshot.data;
+      // The list stays while it is read again after a change.
+      final loading =
+          snapshot.connectionState != ConnectionState.done && sessions == null;
+      final Widget? state;
+      if (loading) {
+        state = const AppLoadingView();
+      } else if (snapshot.hasError || sessions == null) {
+        state = AppStateView(
+          kind: AppStateKind.offline,
+          title: l10n.get('cannotConnectDeviceService'),
+          description: l10n.get('checkNetworkRetry'),
+          actionLabel: l10n.get('retry'),
+          onAction: _reload,
+        );
+      } else if (sessions.isEmpty) {
+        state = AppStateView(
+          kind: AppStateKind.emptyLibrary,
+          title: l10n.get('noActiveDevices'),
+          description: l10n.get('noActiveDevicesDesc'),
+        );
+      } else {
+        state = null;
+      }
+      return FormPage(
+        title: l10n.get('loginDevices'),
+        hint: l10n.get('sessionsSubtitle'),
+        busy: _busySessionId != null || _loggingOutAll,
+        fill: state != null,
+        children: [
+          if (state != null)
+            state
+          else ...[
+            _deviceList(context, sessions!),
+            const SizedBox(height: 24),
+          ],
+          OutlinedPill(
+            key: const ValueKey('logout-all-sessions'),
+            label: l10n.get('logoutAllDevices'),
+            icon: Icons.phonelink_erase_rounded,
+            busy: _loggingOutAll,
+            onPressed: _logoutAll,
+          ),
+        ],
+      );
+    },
   );
+
+  Widget _deviceList(BuildContext context, List<SessionInfo> sessions) {
+    final tokens = context.followTokens;
+    return Material(
+      color: tokens.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: tokens.plankEdge, width: 1.5),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        children: [
+          for (final (index, session) in sessions.indexed) ...[
+            if (index > 0)
+              Divider(height: 1.5, thickness: 1.5, color: tokens.outline),
+            _DeviceRow(
+              session: session,
+              lastUsed: _formatTime(session.lastUsedAt),
+              busy: _busySessionId == session.id,
+              onRevoke: () => _revoke(session),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -232,10 +239,7 @@ class _SessionManagementSheetState extends State<SessionManagementSheet> {
                   future: _sessions,
                   builder: (context, snapshot) {
                     if (snapshot.connectionState != ConnectionState.done) {
-                      return const AppContentSkeleton(
-                        itemCount: 3,
-                        itemHeight: 64,
-                      );
+                      return const AppLoadingView();
                     }
                     if (snapshot.hasError) {
                       return AppStateView(

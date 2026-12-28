@@ -4,14 +4,14 @@ import 'package:follow/core/theme/follow_theme_tokens.dart';
 
 void main() {
   test('uses the approved light and dark semantic colors', () {
-    expect(FollowThemeTokens.light.background, const Color(0xFFF7F6FC));
-    expect(FollowThemeTokens.light.surface, const Color(0xFFFFFBFF));
-    expect(FollowThemeTokens.light.surfaceElevated, const Color(0xFFECEAF4));
-    expect(FollowThemeTokens.light.textPrimary, const Color(0xFF181720));
-    expect(FollowThemeTokens.light.textSecondary, const Color(0xFF5C5968));
-    expect(FollowThemeTokens.light.brandPrimary, const Color(0xFF5B46F0));
-    expect(FollowThemeTokens.light.brandSecondary, const Color(0xFFB62D71));
-    expect(FollowThemeTokens.light.auroraCyan, const Color(0xFF2A8EAF));
+    expect(FollowThemeTokens.light.background, const Color(0xFFEDF4F3));
+    expect(FollowThemeTokens.light.surface, const Color(0xFFFBFDFC));
+    expect(FollowThemeTokens.light.surfaceElevated, const Color(0xFFDFEAEA));
+    expect(FollowThemeTokens.light.textPrimary, const Color(0xFF08262E));
+    expect(FollowThemeTokens.light.textSecondary, const Color(0xFF45616A));
+    expect(FollowThemeTokens.light.brandPrimary, const Color(0xFFBA4122));
+    expect(FollowThemeTokens.light.brandSecondary, const Color(0xFFA35A12));
+    expect(FollowThemeTokens.light.auroraCyan, const Color(0xFF2F7F8C));
 
     expect(FollowThemeTokens.dark.background, const Color(0xFF08262E));
     expect(FollowThemeTokens.dark.surface, const Color(0xFF0F3640));
@@ -37,6 +37,24 @@ void main() {
       ),
     ]) {
       expect(_contrastRatio(pair.$1, pair.$2), greaterThanOrEqualTo(4.5));
+    }
+    for (final tokens in [FollowThemeTokens.light, FollowThemeTokens.dark]) {
+      for (final page in [tokens.background, tokens.surface]) {
+        for (final color in [
+          tokens.textSecondary,
+          tokens.brandPrimary,
+          tokens.error,
+          tokens.offline,
+        ]) {
+          expect(_contrastRatio(color, page), greaterThanOrEqualTo(4.5));
+        }
+      }
+    }
+    for (final box in FollowThemeTokens.shelfBoxes) {
+      expect(
+        _contrastRatio(FollowThemeTokens.spinePaper, box),
+        greaterThanOrEqualTo(4.5),
+      );
     }
   });
 

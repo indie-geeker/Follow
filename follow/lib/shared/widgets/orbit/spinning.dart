@@ -2,26 +2,29 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-/// Turns [child] like a record while [spinning], and stops where it is.
-class Spinning extends StatefulWidget {
-  const Spinning({
+/// How long the large record takes for one turn.
+const recordTurn = Duration(seconds: 16);
+
+/// Gives [builder] the turns of a record that runs while [spinning].
+class SpinBuilder extends StatefulWidget {
+  const SpinBuilder({
     super.key,
     required this.spinning,
     required this.turn,
-    required this.child,
+    required this.builder,
   });
 
   final bool spinning;
 
   /// How long one turn takes.
   final Duration turn;
-  final Widget child;
+  final Widget Function(BuildContext context, Animation<double> turns) builder;
 
   @override
-  State<Spinning> createState() => _SpinningState();
+  State<SpinBuilder> createState() => _SpinBuilderState();
 }
 
-class _SpinningState extends State<Spinning>
+class _SpinBuilderState extends State<SpinBuilder>
     with SingleTickerProviderStateMixin {
   late final _controller = AnimationController(
     vsync: this,
@@ -35,7 +38,7 @@ class _SpinningState extends State<Spinning>
   }
 
   @override
-  void didUpdateWidget(Spinning oldWidget) {
+  void didUpdateWidget(SpinBuilder oldWidget) {
     super.didUpdateWidget(oldWidget);
     _update();
   }
@@ -56,24 +59,53 @@ class _SpinningState extends State<Spinning>
   }
 
   @override
-  Widget build(BuildContext context) => RepaintBoundary(
-    child: RotationTransition(turns: _controller, child: widget.child),
+  Widget build(BuildContext context) => widget.builder(context, _controller);
+}
+
+/// Turns [child] like a record while [spinning], and stops where it is.
+class Spinning extends StatelessWidget {
+  const Spinning({
+    super.key,
+    required this.spinning,
+    required this.turn,
+    required this.child,
+  });
+
+  final bool spinning;
+
+  /// How long one turn takes.
+  final Duration turn;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SpinBuilder(
+    spinning: spinning,
+    turn: turn,
+    builder: (_, turns) => RepaintBoundary(
+      child: RotationTransition(turns: turns, child: child),
+    ),
   );
 }
 
 /// A small turning record, shown while waiting for the server.
 class RecordSpinner extends StatelessWidget {
-  const RecordSpinner({super.key, required this.disc, required this.lines});
+  const RecordSpinner({
+    super.key,
+    required this.disc,
+    required this.lines,
+    this.size = 24,
+  });
 
   final Color disc;
   final Color lines;
+  final double size;
 
   @override
   Widget build(BuildContext context) => Spinning(
     spinning: true,
     turn: const Duration(milliseconds: 1100),
     child: CustomPaint(
-      size: const Size.square(24),
+      size: Size.square(size),
       painter: _RecordPainter(disc: disc, lines: lines),
     ),
   );
@@ -87,7 +119,9 @@ class _RecordPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = size.center(Offset.zero);
+    // Drawn on a 24-unit grid.
+    canvas.scale(size.width / 24);
+    const center = Offset(12, 12);
     canvas.drawCircle(center, 11, Paint()..color = disc);
     final groove = Rect.fromCircle(center: center, radius: 7.5);
     final line = Paint()

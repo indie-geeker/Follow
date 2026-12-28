@@ -232,9 +232,11 @@ class _PlaylistShelfPageState extends ConsumerState<PlaylistShelfPage> {
                     )
                   : null)
             : tracks.isEmpty
-            ? ShelfMessage(
+            ? AppStateView(
+                kind: AppStateKind.emptyPlaylist,
+                illustrationSize: 120,
                 title: l10n.get('emptyPlaylist'),
-                text: canEdit
+                description: canEdit
                     ? l10n.get('emptyPlaylistEditableDesc')
                     : l10n.format('emptyPlaylistReadOnlyDesc', {
                         'owner':

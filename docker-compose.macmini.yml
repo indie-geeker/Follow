@@ -32,9 +32,6 @@ services:
       RateLimiting__Api__PermitLimit: "${FOLLOW_RATE_LIMIT_API:-300}"
       RateLimiting__Cover__PermitLimit: "${FOLLOW_RATE_LIMIT_COVER:-600}"
       RateLimiting__Stream__PermitLimit: "${FOLLOW_RATE_LIMIT_STREAM:-6}"
-      # Trust both standard Docker (172.16.0.0/12) and OrbStack / Docker Desktop for Mac (192.168.0.0/16) proxy hops across follow_local + follow_web.
-      ForwardedHeaders__KnownNetworks__0: "${FOLLOW_TRUSTED_PROXY_NETWORK:-172.16.0.0/12}"
-      ForwardedHeaders__KnownNetworks__1: "${FOLLOW_TRUSTED_PROXY_NETWORK_EXTRA:-192.168.0.0/16}"
 
   admin:
     mem_limit: 128m

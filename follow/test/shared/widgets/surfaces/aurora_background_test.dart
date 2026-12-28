@@ -5,33 +5,35 @@ import 'package:follow/core/theme/follow_theme_tokens.dart';
 import 'package:follow/shared/widgets/surfaces/aurora_background.dart';
 
 void main() {
-  testWidgets('uses semantic theme colors for two static aurora glows', (
+  testWidgets('is one flat color unless a caller brings accents', (
     tester,
   ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light,
-        home: const AuroraBackground(child: SizedBox()),
-      ),
-    );
-
-    final decorations = tester
+    Set<Color> glows() => tester
         .widgetList<DecoratedBox>(find.byType(DecoratedBox))
         .map((widget) => widget.decoration)
-        .whereType<BoxDecoration>();
-    final gradientColors = decorations
+        .whereType<BoxDecoration>()
         .expand((decoration) => decoration.gradient?.colors ?? const <Color>[])
         .toSet();
 
-    expect(gradientColors, contains(FollowThemeTokens.light.brandPrimary));
-    expect(gradientColors, contains(FollowThemeTokens.light.auroraCyan));
-    expect(
-      find.descendant(
-        of: find.byType(AuroraBackground),
-        matching: find.byType(AnimatedBuilder),
+    for (final theme in [AppTheme.light, AppTheme.dark]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: const AuroraBackground(child: SizedBox()),
+        ),
+      );
+      expect(glows(), isEmpty);
+    }
+
+    const accent = FollowThemeTokens.spinePaper;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: const AuroraBackground(primaryAccent: accent, child: SizedBox()),
       ),
-      findsNothing,
     );
+    expect(glows(), contains(accent));
+    expect(glows(), contains(FollowThemeTokens.light.auroraCyan));
   });
 
   testWidgets('reduced motion remains a complete static background', (

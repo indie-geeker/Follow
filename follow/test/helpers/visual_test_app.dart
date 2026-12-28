@@ -524,7 +524,7 @@ PlayerPalette paletteForVisual({
   final dark = themeMode == ThemeMode.dark;
   final tokens = dark ? FollowThemeTokens.dark : FollowThemeTokens.light;
   return PlayerPalette.guard(
-    candidatePrimary: dark ? const Color(0xFFA99CFF) : const Color(0xFF5B46F0),
+    candidatePrimary: dark ? const Color(0xFFA99CFF) : const Color(0xFFBA4122),
     candidateOnPrimary: dark ? const Color(0xFF21145F) : Colors.white,
     candidateSecondary: secondary,
     candidateAmbient: ambient,

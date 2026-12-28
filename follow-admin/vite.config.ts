@@ -32,25 +32,14 @@ export default defineConfig(({ mode }) => {
       }
     },
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         output: {
-          manualChunks(id) {
-            if (id.includes('/node_modules/element-plus/') || id.includes('/node_modules/@element-plus/')) {
-              return 'element-plus'
-            }
-
-            if (
-              id.includes('/node_modules/vue/') ||
-              id.includes('/node_modules/@vue/') ||
-              id.includes('/node_modules/vue-router/') ||
-              id.includes('/node_modules/pinia/')
-            ) {
-              return 'vue-vendor'
-            }
-
-            if (id.includes('/node_modules/axios/')) {
-              return 'http-vendor'
-            }
+          codeSplitting: {
+            groups: [
+              { name: 'vue-vendor', test: /\/node_modules\/(vue|@vue|vue-router|pinia)\//, priority: 3 },
+              { name: 'http-vendor', test: /\/node_modules\/axios\//, priority: 2 },
+              { name: 'element-plus', test: /\/node_modules\/@?element-plus\//, priority: 1 }
+            ]
           }
         }
       }

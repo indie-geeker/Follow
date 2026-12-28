@@ -513,6 +513,9 @@ public static class TrackEndpoints
         SetTrackTagsRequest request,
         ITrackService trackService)
     {
+        if (request.TagIds == null)
+            return Results.BadRequest(ApiResponse.Error(400, "tagIds 不能为空"));
+
         var success = await trackService.SetTrackTagsAsync(id, request.TagIds);
         return success ? Results.Ok() : Results.NotFound();
     }
@@ -541,4 +544,4 @@ public static class TrackEndpoints
     }
 }
 
-public record SetTrackTagsRequest(List<Guid> TagIds);
+public record SetTrackTagsRequest(List<Guid>? TagIds);
